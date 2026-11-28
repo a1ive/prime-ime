@@ -1,0 +1,625 @@
+# PRIME (PRe-boot Input MEthod) — Project Plan
+
+## 1. 项目定位
+
+实现一个轻量、可移植、支持多语言的输入法引擎，主要面向 UEFI Preboot Environment，同时支持在 Windows、Linux 等操作系统下运行和测试。
+
+项目目标：
+
+- 使用 C 语言实现，不依赖 C++ Runtime 或操作系统服务。
+- 支持静态链接和 EFI Protocol 两种使用方式。
+- 输入法核心与 GUI、键盘驱动、平台实现解耦。
+- 完全离线运行，不依赖 LLM 或网络服务。
+- 尽可能复用现有开源输入法词典和码表。
+- 中文输入达到智能 ABC 的基本转换水平。
+- 日语输入达到传统文节及简单连文节转换水平。
+- 提供基于 LVGL 的 Notepad，测试输入法和 Markdown 渲染。
+- 为未来的 UEFI LLM Agent 提供文本交互基础设施。
+
+许可证：代码采用 MPL-2.0（待定，见 §5.3），词典、码表、字体等数据作为独立文件分发，各自保留上游许可证。
+
+## 2. 总体架构
+
+```
+Application / Frontend
+ ├─ Notepad (Raw text + Markdown Preview), LVGL, MD4C
+ ├─ LLM Agent (Future plan)
+ └─ Other Apps (GRUB, ...)
+
+PRIME Binary
+ ├─ Static Library (libprime.a)
+ └─ EFI Protocol (PrimeDxe.efi)
+
+PRIME Core
+ ├─ Table (Wubi / Cangjie)
+ ├─ Phonetic (Pinyin / KKC)
+ ├─ Composition (Kana / Hangul)
+ └─ Dictionary, Trie, Lattice, Viterbi, Context, Preedit, Segment, Candidate
+
+Platform Abstraction / Keyboard Input
+ ├─ UEFI (main)
+ ├─ Desktop / SDL3 (test)
+ └─ TSF / IMM32 (for WinPE, TBD)
+```
+
+核心设计原则：
+
+- IME Core 不依赖 UEFI 和 LVGL。
+- EFI Protocol 不负责绘制候选窗口。
+- Keyboard Layout 与 Input Method 相互独立。
+- IME Core 只处理**逻辑动作**（如 `PRIME_ACTION_IME_TOGGLE`），物理按键到逻辑动作的映射由平台层根据配置完成（见 §7.2）。
+- 输入法算法与词典数据分离。词典、码表、字体、用户配置等外置，不嵌入 EFI binary。
+- 尽可能将复杂的数据处理放在离线构建阶段。
+- 应用内部统一使用 UTF-8。
+- Core 不持有全局状态，内存分配通过初始化时传入的分配器回调完成；转换代价全部使用整数，不使用浮点。
+
+## 3. 输入法支持范围
+
+括号内为优先级和数据来源。P0 为第一版核心功能，P1 为近期扩展，P2 为后续功能。
+
+| 语言 | 输入方式 | 优先级 | 数据来源 |
+|---|---|---|---|
+| 通用 | ASCII / Direct | P0 | — |
+| 日文 | 罗马字假名汉字转换 | P0 | Mozc |
+| 日文 | JIS 假名直接输入 | P2 | 键盘映射表 |
+| 简体中文 | 全拼 | P0 | Rime（luna_pinyin + rime-essay）+ OpenCC |
+| 简体中文 | 五笔86 | P0 | Rime |
+| 繁体中文 | 注音 | P1 | Rime / McBopomofo |
+| 繁体中文 | 仓颉 | P1 | Rime |
+| 繁体中文 | 速成 | P1 | 仓颉码表 |
+| 粤语 | 粤拼 | P1 | Rime Cantonese |
+| 韩语 | 两套式谚文输入 | P2 | Unicode / libhangul |
+| 韩语 | 汉字转换 | P2 | libhangul |
+| 其他 | 双拼 | P2 | 配置文件 |
+
+### 3.1 Table Engine（形码引擎）
+
+适用于五笔、仓颉、速成等输入法。
+
+实现内容为编码查询、前缀匹配、候选排序、词组输入、候选分页及选择。
+
+新增一种形码输入法，原则上只需要提供码表和配置，不需要修改 C 代码。
+
+### 3.2 Phonetic Engine（音码引擎）
+
+适用于全拼、双拼、注音、粤拼及日语假名汉字转换。
+
+核心算法：
+
+```
+Input Sequence
+      ↓
+Syllable / Kana Parsing
+      ↓
+Dictionary Prefix Lookup
+      ↓
+Lattice Construction
+      ↓
+Viterbi Decoding
+      ↓
+Candidate Generation
+```
+
+中文初期主要依赖词频和简单的切分代价。日语额外使用语法连接 ID 和连接代价矩阵。
+
+不实现神经网络语言模型。
+
+中文音节处理：
+
+- 拼音 Trie 以**音节 ID**（无声调约 410 个）作为字母表，而不是字母串。音节切分、隔音符（`xi'an` / `xian`）、简拼（`zg` → 中国，按声母展开）及模糊音（P2）都在音节层处理。
+- 主词典采用 **luna_pinyin**（Rime 的主力拼音方案，essay 正是为它设计的）。terra_pinyin 只保留作带声调数据的参考。
+- 词组和词频来自 **rime-essay**（约 44 万条，格式为"词 + 词频"，**不含读音**）。luna_pinyin 和 terra_pinyin 都通过 `use_preset_vocabulary: true` 引入 essay；terra_pinyin 本身只有约 1600 条带权重的条目。
+- essay 中没有读音的词，需要由单字读音自动编码。dictgen 参考 librime 的 `src/rime/dict/entry_collector.cc` 实现这一步，包括多音字的取舍规则。
+- luna_pinyin 和 essay 都是**繁体字形**（例如 essay 中只有"中國"，没有"中国"）。简体词典在离线阶段用 OpenCC 的 t2s 数据（`TSCharacters.txt`、`TSPhrases.txt`）转换，转换后合并重复词条的权重（例如 乾 / 幹 → 干）。繁体方案直接使用原始数据。
+
+### 3.3 Composition Engine（字符组合引擎）
+
+适用于日语罗马字转假名、韩语 Jamo 转 Hangul 等具有确定性转换规则的输入方式。
+
+采用表驱动状态机，实现组合、拆解、退格以及未完成输入的处理。
+
+日语 Composition Engine 的结果可以继续传入 Phonetic Engine。
+
+## 4. 日语输入法专项设计
+
+日语是整个输入法项目中算法最复杂的部分，采用简化版 Mozc 的技术路线。
+
+| 功能 | 实现方式 |
+|---|---|
+| 罗马字转换 | 复用 Mozc 转换规则（`data/preedit/romanji-hiragana.tsv`） |
+| 动词、形容词活用 | 复用预展开词典 |
+| 音读、训读、熟字训 | 词典映射 |
+| 送り仮名 | 词条及语法连接 |
+| 词语切分 | Lattice + Viterbi |
+| 语法约束 | Left ID / Right ID |
+| 文节转换 | 最优路径及文节边界规则 |
+| 候选选择 | 局部 K-best 搜索 |
+| 文节长度调整 | 限定范围重新解码 |
+| 未知词 | 原始假名回退 |
+| 片假名转换 | Unicode 字符转换（F7 / F8） |
+| 全角、半角转换 | 字符映射（F9 / F10） |
+
+第一版不实现完整的全句 N-best 搜索，只生成最优转换路径以及当前文节的候选。尽量避免自行实现日语活用规则，将语言学上的复杂性留给词典和离线构建工具。
+
+### 4.1 Mozc 数据导入
+
+| 数据 | 文件（`src/data/`） | 说明 |
+|---|---|---|
+| 词典 | `dictionary_oss/dictionary0*.txt` | 约 128 万行，文本约 58 MB |
+| POS ID | `dictionary_oss/id.def` | 2672 个 ID |
+| 连接代价 | `dictionary_oss/connection_single_column.txt` | 2672 × 2672 ≈ 714 万项 |
+| 文节边界 | `rules/segmenter.def`、`rules/boundary.def` | Mozc 离线生成 bit array，dictgen 需重新实现 |
+| POS 匹配 | `rules/pos_matcher_rule.def`、`rules/user_pos.def` | 用户词典及特殊词性 |
+| 罗马字规则 | `preedit/romanji-hiragana.tsv` | Composition Engine 直接使用 |
+| 评测集 | `dictionary_oss/evaluation.tsv` | 日语转换回归测试 |
+
+数据规模控制：
+
+- 连接矩阵原始 int16 约 13.6 MB，需参考 Mozc 做量化或稀疏压缩。
+- dictgen 支持生成 **full** 与 **lite** 两个版本。lite 版裁剪低频词和专有名词，用于读取速度较慢的固件。
+- 需在实机上测量从 ESP 读取 20–40 MB 词典的耗时（见 §12）。
+
+## 5. 词典系统
+
+### 5.1 数据来源
+
+| 项目 | 用途 | 许可证 |
+|---|---|---|
+| Mozc | 日语词典及转换规则 | BSD-3 + IPAdic (NAIST) |
+| rime-luna-pinyin | 普通话拼音主词典 | LGPL-3.0 |
+| rime-terra-pinyin | 带声调的普通话词典（参考） | LGPL-3.0 |
+| rime-essay | 中文词组及词频 | LGPL-3.0 |
+| rime-bopomofo | 注音映射规则 | LGPL-3.0 |
+| rime-wubi | 五笔码表 | LGPL-3.0 |
+| rime-cangjie | 仓颉码表 | LGPL-3.0 |
+| rime-cantonese | 粤语词典 | CC-BY 4.0 + ODbL |
+| McBopomofo | 台湾地区词汇及词频 | MIT |
+| OpenCC | 简繁及地区词汇转换 | Apache-2.0 |
+| GNU Unifont 18.0.01 | M0 起的默认字体 | 字形：GPL-2.0+（含字体嵌入例外）或 OFL-1.1 双许可；工具源码：GPL-2.0+ |
+
+代码参考与依赖（同样位于 `ref/`）：
+
+| 项目 | 用途 | 许可证 |
+|---|---|---|
+| librime | 算法参考（词典编译、自动编码），不链接 | BSD-3 |
+| LVGL | GUI | MIT |
+| MD4C | Markdown Parser | MIT |
+| SDL3 | Desktop Backend | zlib |
+| FreeType | 阶段二字体渲染 | FTL / GPL-2.0 二选一，选用 FTL |
+| EDK2 stable202611 | UEFI 头文件（只用 `MdePkg/Include`，位于 `ref/edk2-stable202611`） | BSD-2-Clause-Patent |
+
+以上项目克隆到 `ref/` 目录下（被 .gitignore 忽略，不入库）。
+
+### 5.4 本地测试环境
+
+`qemu/` 目录不入库（被 .gitignore 忽略），内容如下：
+
+- QEMU Windows binary（x86_64 / aarch64）。
+- OVMF 固件：`X64_EFI.fd`、`IA32_EFI.fd`、`AA64_EFI.qcow2`。
+- `qemu/uefi/` 作为 ESP 根目录，内含 EFI Shell（`EFI/BOOT/BOOTX64.EFI`）。构建产物和数据部署到 `qemu/uefi/EFI/PRIME/`。
+- `run_qemu.bat`：q35 + vmware-svga（GOP）+ USB 键盘 / 平板，ESP 通过 `-drive file=fat:"uefi",snapshot=on` 挂载。
+
+注意事项：
+
+- `snapshot=on` 时，guest 对虚拟 FAT 的写入不会落盘。测试 Notepad 保存文件和用户词典写回时，需要另配一个不带 snapshot 的 FAT 镜像。
+- vvfat 有容量上限（FAT16 约 500 MB），完整词典加 Noto 字体之后需要留意。
+- 当前配置只覆盖 USB 键盘路径。测试 PS/2 键盘需去掉 `usb-kbd`。JIS 键位的上报方式需要另行验证，最终以实机为准。
+
+不引入 GPL-3 的词库（如 rime-ice），以免影响分发策略。
+
+### 5.2 离线词典编译器
+
+dictgen 分为两部分：
+
+- **前端（Python）**：解析上游数据、规范化编码、生成词语代价（Rime 词频转换为 −log 代价，Mozc 直接使用 cost）、裁剪词表，并保留上游许可证和版本信息。
+- **构建器（C，host tool）**：构建 Double-array Trie，序列化为二进制词典。构建器与运行时**共用格式头文件和校验代码**，避免 Python 和 C 各维护一份格式实现。纯 Python 构建百万级 key 的双数组也太慢。
+
+词典格式设计要求：
+
+- 明确的 Magic、Version、Byte Order。
+- 使用相对偏移量而非指针。
+- 支持直接加载和查询。
+- 字符串使用 UTF-8。
+- 支持 Unicode Supplementary Plane。
+- 支持按语言及输入方案独立加载。
+- 对文件大小、索引和偏移量进行完整检查。
+
+数据结构优先考虑 Double-array Trie。若后续确实需要进一步压缩，再考虑 LOUDS Trie 或 Minimal FST。
+
+第一版不在 UEFI 运行时解析 YAML、JSON 或大型文本词典。
+
+### 5.3 许可证管理
+
+- 代码：MPL-2.0（待定）。MPL-2.0 是文件级 copyleft，并且通过 Secondary License 条款与 GPL 兼容，GRUB 可以静态链接 libprime。因此**不得**标注 "Incompatible With Secondary Licenses"。如将来目标是进入 edk2-platforms 或被固件厂商采用，再评估 BSD-2-Clause-Patent。
+- LGPL-3.0 数据：编译后的 `.dict` 属于衍生作品，按 LGPL-3.0 分发，并提供"对应源码"，即 dictgen 及上游版本信息。
+- ODbL 数据：由 rime-cantonese 编译的 `jyutping.dict` 必须以 ODbL 分发。
+- Unifont：字形以 GPL-2.0+（含字体嵌入例外）与 SIL OFL-1.1 双许可（见 Unifont `NEWS`、`ChangeLog` 及 `OFL-1.1.txt`）。由 fontgen 转换得到的 `unifont.bin` 属于格式转换后的 Modified Version，选择以 **OFL-1.1** 分发：
+  - 附带 OFL 全文及版权声明；
+  - 衍生字体保持 OFL；
+  - 不单独出售字体。
+
+  Unifont 未声明 Reserved Font Name，可以沿用名称。OFL 允许字体与任何软件捆绑分发，不影响 PRIME 代码的许可证。Unifoundry 2021 年的法律备忘录强调，衍生作品不得以其他条款发布或置于公有领域。fontgen 是我们自己编写的工具，不复用 Unifont 的 GPL 工具源码。
+- FreeType：选用 FTL，需要在文档中致谢。
+- 每个 `.dict` 文件头记录上游项目、版本及许可证标识。部署目录 `licenses/` 收录全部上游许可证原文。
+
+## 6. Static Library 与 EFI Protocol
+
+- **Static Library**：直接集成到应用，支持非 UEFI 平台，应用自行管理词典，无外部 Driver 依赖。
+- **EFI Protocol**：Boot Service Driver，多个应用共享引擎和已加载的词典，每个应用有独立的 IME Context。
+
+建议的 Protocol 名称：`EFI_PRIME_PROTOCOL`
+
+公开接口需要覆盖以下操作：
+
+| API | 功能 |
+|---|---|
+| EnumMethods | 枚举可用输入法 |
+| CreateContext | 创建输入会话 |
+| DestroyContext | 销毁输入会话 |
+| SetMethod | 切换输入法 |
+| ProcessKey | 处理标准化按键 / 逻辑动作 |
+| GetState | 获取输入状态快照 |
+| GetPreedit | 获取未确认文本 |
+| GetSegments | 获取文节信息 |
+| GetCandidates | 按页获取候选词 |
+| SelectCandidate | 选择候选词 |
+| ResizeSegment | 调整文节边界 |
+| Commit | 确认输入 |
+| Reset | 重置状态 |
+
+ABI 设计：
+
+- 采用 Opaque Context Handle、EFIAPI、EFI_STATUS 和 Revision，由调用者提供 Buffer。
+- Buffer 不足时返回 `EFI_BUFFER_TOO_SMALL` 并写回所需大小。
+- 所有结构体带 `Size` / `Revision` 字段，以便向后兼容。
+- 字符串统一使用 **UTF-8 加显式长度**，不使用 CHAR16。UCS-2 无法表示补充平面。
+- 候选按页批量获取，避免逐个调用。
+
+生命周期：
+
+- 所有可变输入状态保存在独立 Context 中，只读词典由 Driver 共享。存在活动 Context 时不允许卸载 Driver。
+- 不接管系统 Console，不提供 Runtime Services。
+- 调用方执行 `ExitBootServices` 后，Protocol 及所有 Context 失效。
+- 客户端（`client.c`）连接顺序：`LocateProtocol` → 从同目录 `LoadImage` 加载 PrimeDxe.efi → 回退到静态链接。
+
+用户词典：
+
+- 写回 ESP 存在 FAT 断电损坏、只读介质、多 Context 并发写入等风险。学习功能默认关闭。
+- 开启后采用"写临时文件 → 改名"的方式保存，由 Driver 统一串行写入，并做节流。
+
+其他：
+
+- Secure Boot 开启时，未签名的 PrimeDxe.efi / Notepad.efi 无法加载。用户文档需说明 shim/MOK 签名或关闭 Secure Boot 的步骤。
+- 为无 GOP、仅有串口控制台的场景（硬件排障常见）预留纯文本前端。Protocol 与 UI 无关，可以直接支持。
+
+## 7. 键盘输入及平台抽象
+
+Keyboard Abstraction Layer 必须区分：
+
+- Physical Key
+- Logical Key / Logical Action
+- Unicode Character
+- Modifier State
+- IME Composition
+
+### 7.1 UEFI 后端
+
+| 功能 | 优先级 |
+|---|---|
+| Simple Text Input Ex | P0 |
+| Simple Text Input fallback | P0 |
+| Ctrl、Shift、Alt 状态处理 | P0 |
+| ASCII Control Code 兼容 | P0 |
+| 自研 LVGL indev（见下） | P0 |
+| Keyboard Inspector | P0 |
+| HII Keyboard Layout | P1 |
+| ANSI / JIS 布局支持 | P1 |
+| US → JIS 字符补偿 | P1 |
+| 自定义 USB HID Driver | P2（日语用户需要时可提前） |
+| 自定义 PS/2 Driver | P2 |
+
+需要重点测试 JIS 特殊符号、日元符号与反斜杠、Ctrl 控制字符、AltGr、修饰键有效性以及 Firmware 自动重复按键。
+
+不假设 Firmware 提供完整的物理键位及 Key Up 事件。
+
+已知限制：
+
+- 半角/全角、変換、無変換、かな等键在 EFI 中**没有 ScanCode**，绝大多数固件会直接丢弃。
+- `KeyShiftState` 仅在 `EFI_SHIFT_STATE_VALID` 置位时有效，许多固件不置位。此时 Ctrl+Space 与 Space、Shift+← 与 ← 无法区分。
+- LVGL 自带的 `lv_uefi_indev_keyboard` 只映射方向键、Enter、Esc、Tab 等，会丢失修饰键、F 键和 PageUp/PageDown。因此需要**自研 indev**，在 LVGL 之前把按键交给 IME。
+
+### 7.2 逻辑动作与功能键映射
+
+IME Core 只接收逻辑动作。平台层根据 `layouts/*.ini` 中的 keymap 把物理键映射为逻辑动作。
+
+UEFI 默认映射**只使用单独的 F 键**（`SCAN_F1`…`SCAN_F12` 由所有固件上报，且不依赖 Shift 状态），不使用 Shift+F 组合。
+
+| 逻辑动作 | SDL / HID 物理键 | UEFI 默认 |
+|---|---|---|
+| IME 开 / 关 | 半角/全角 | **F12** |
+| 切换输入法 | 可配置 | **F11** |
+| 转平假名 | F6 | F6 |
+| 转全角片假名 | F7 / 無変換 | F7 |
+| 转半角片假名 | F8 | F8 |
+| 转全角英数 | F9 | F9 |
+| 转半角英数 | F10 | F10 |
+| 转换 / 下一候选 | Space / 変換 | Space |
+| 确认 | Enter | Enter |
+| 取消 | Esc | Esc |
+| 文节移动 | ← / → | ← / → |
+| 文节缩短 / 伸长 | Shift+← / Shift+→ | Shift+←/→；Shift 状态无效时用 Ctrl+K / Ctrl+L（以 ASCII 控制码 0x0B / 0x0C 识别） |
+| 候选翻页 | PageUp / PageDown | PageUp / PageDown |
+| 候选选择 | 1–9 | 1–9 |
+
+约定：
+
+- F6–F10 沿用微软 IME、Mozc、ATOK 的日语转换约定，**不得**分配给其他功能。
+- F1–F5 留给应用（Notepad：F1 帮助，F2/F3 查找等）。
+- 変換和無変換不单独占用 F 键：Space 承担转换，F7 承担片假名转换。
+- 笔记本可能需要 Fn 才能输入 F 键。Notepad 状态栏需显示当前 IME 开关键。
+- QEMU GTK 窗口会抢占 F10（菜单栏），测试时注意。
+
+### 7.3 Desktop 后端
+
+使用 SDL3 提供 Windows/Linux 下的显示、键盘、鼠标及调试支持。桌面端可直接映射真实的半角/全角、変換、無変換键。
+
+所有 IME 算法、词典及 Markdown 渲染测试应尽可能在桌面环境完成，只有 Firmware 相关功能才需要进入 QEMU 或实体机。
+
+## 8. Notepad 测试应用
+
+Notepad 是第一阶段的集成测试程序，也是未来 LLM Agent GUI 的原型。
+
+### 8.1 Raw Mode
+
+支持基本纯文本编辑功能，包括：
+
+- 新建、打开及保存文件。
+- UTF-8 多行编辑。
+- 光标移动、文本选择。
+- 剪切、复制、粘贴。
+- 撤销、重做。
+- IME Preedit、候选窗口、文节调整。
+- 输入语言及输入法切换。
+- 行列号、字符编码、IME 开关键状态栏。
+- Keyboard Inspector。
+
+编辑控件自研（`widgets/textedit`），不使用 `lv_textarea`：
+
+- `lv_textarea` 把全部文本放在一个 label 中，大文件编辑很慢，而且不支持按文节绘制下划线。
+- 文本存储采用 gap buffer 或 piece table，按行布局与渲染。
+
+### 8.2 Preview Mode
+
+使用 MD4C 解析 Markdown，通过原生 LVGL Widget 渲染，不经过 HTML。
+
+| Markdown 功能 | 优先级 |
+|---|---|
+| 标题、段落 | P0 |
+| 粗体、斜体 | P0 |
+| 有序、无序列表 | P0 |
+| Inline Code | P0 |
+| Fenced Code Block | P0 |
+| GFM Table | P0 |
+| Blockquote | P0 |
+| Horizontal Rule | P0 |
+| 链接、代码复制 | P1 |
+| 任务列表 | P1 |
+| 语法高亮 | 不实现 |
+| 图片、LaTeX、Mermaid | 不实现 |
+| HTML/CSS | 不支持 |
+
+- Raw 和 Preview 共用同一份源文本。
+- GFM Table 使用 grid 布局加 spangroup 实现，因为 `lv_table` 的单元格不支持行内样式。
+- 使用 Unifont 期间的样式变通：标题用整数倍放大，粗体通过横向偏移 1px 重绘伪造，斜体暂以颜色区分。
+- Markdown Renderer 封装为独立的 LVGL 组件，预留 `set_text()`、`append_text()` 和 `clear()` 接口，供未来 Agent 的流式输出使用。
+- 第一版采用完整文档解析，不实现增量解析及 WYSIWYG 编辑。
+
+## 9. 第三方依赖与工具链
+
+### 9.1 第三方依赖
+
+| 项目 | 用途 |
+|---|---|
+| LVGL | GUI |
+| MD4C | Markdown Parser |
+| SDL3 | Desktop Backend |
+| GNU Unifont | 默认位图字体（M0 起） |
+| FreeType（后期） | CFF/OTF 字体渲染 |
+| Noto Sans CJK Super OTC（后期） | 中日韩地区字形 |
+| Mozc Data | 日语转换数据 |
+| Rime Data | 中文转换数据 |
+| libhangul（后期参考） | 韩文输入 |
+
+第三方依赖尽量保持最少。Mozc 和 librime 只作为算法及数据来源，不直接引入其完整运行时。
+
+### 9.2 字体策略
+
+**阶段一：Unifont（M0 起）**
+
+- 选择原因：
+  - BMP 全部字形约 2 MB，覆盖假名、汉字、谚文和注音。
+  - 位图字体，不需要栅格化器，因此不需要 FreeType 和 `setjmp`。
+  - 宽度只有 8px / 16px 两种，与 East Asian Width 对应，便于计算列号、对齐候选窗口。
+  - GRUB 使用同一字体。
+- 字体变体（来自 `font/precompiled/`）：
+  - `unifont` + `unifont_upper` 合并为 `unifont.bin`。前者覆盖 Plane 0 共 57086 个字形；后者覆盖 Plane 1 共 49903 个、Plane 2 共 6586 个、Plane 3 共 1110 个。
+  - `unifont_jp` 合并 `unifont_upper` 后生成 `unifont_jp.bin`。它用公有领域的 Izumi 字体（JIS X 0213）替换了 Plane 0 中约 9880 个字形，另含 Plane 2 的 1778 个字形，可在阶段一提供日本字形。
+  - 按界面语言或当前输入法选择 `unifont.bin` 或 `unifont_jp.bin`。
+- 接入方式：
+  - 离线工具 `tools/fontgen` 把 `.hex` 转换为 `fonts/unifont*.bin`（码点 → 偏移的索引，1bpp 位图）。
+  - 运行时由自定义 `lv_font_t`（实现 `get_glyph_dsc` / `get_glyph_bitmap`）加载。整数倍放大（如 2x = 32px）在加载器中完成。
+  - 不使用 lv_font_conv 把字体编译成 C 数组，以保持字体外置。
+- 已知局限：
+  - 原生只有 16px，高分辨率 GOP 需要整数倍放大。
+  - 除 `unifont_jp` 外没有 SC/TC/HK/KR 地区字形差异，默认汉字多为大陆字形。
+  - 补充平面覆盖不完整：CJK 扩展 B 约有 4.2 万字，Unifont 只覆盖 Plane 2 的 6586 个。
+  - 没有粗体、斜体及多种字号。
+
+**阶段二：FreeType + Noto Sans CJK（随繁体/粤语里程碑引入）**
+
+- 使用 Super OTC（单个 TTC 文件，按 face index 选择地区），不分别部署 5 个地区的 OTF（合计约 80 MB）。
+- 实现基于 `EFI_FILE_PROTOCOL` 的 `FT_Stream`，按需读取字体文件。
+- Unifont 通过 `font->fallback` 作为缺字兜底保留。
+- 需要考虑普通字体与等宽字体的区别。
+
+### 9.3 UEFI 工具链
+
+- 使用 CMake + clang + lld-link，目标三元组 `x86_64-unknown-windows` / `aarch64-unknown-windows`。
+- 编译参数：`-ffreestanding -fshort-wchar -mno-red-zone`（x86_64）。
+- 子系统：应用使用 `efi_application`，PrimeDxe 使用 `efi_boot_service_driver`。
+- UEFI 头文件使用 EDK2 的 `MdePkg/Include`，只用头文件，不使用 EDK2 的构建系统和库。LVGL 的 UEFI 驱动通过 `LV_USE_UEFI_INCLUDE` 指向一个包装头文件。
+- 自带精简 libc shim（`libc/`），提供 MD4C 以及后期 FreeType 需要的 `mem*`、`str*`、`qsort`、`setjmp`/`longjmp` 等函数。LVGL 配置为使用内置的 stdlib（`LV_STDLIB_BUILTIN`，包括 TLSF 分配器、`lv_snprintf` 和字符串函数），尽量减少 shim 的范围。FreeType 引入后，shim 的工作量会明显增加。
+
+## 10. 项目目录结构
+
+```
+prime-ime/
+├── CMakeLists.txt
+├── README.md
+├── plan.md
+├── progress.md
+├── AGENTS.md
+├── LICENSE
+├── include/
+│   ├── prime.h
+│   ├── prime_types.h
+│   └── prime_dict_format.h   # 运行时与 dicttool 共用
+├── core/
+│   ├── context.c
+│   ├── dictionary.c
+│   ├── trie.c
+│   ├── lattice.c
+│   ├── viterbi.c
+│   ├── candidate.c
+│   └── keymap.c              # 逻辑动作定义
+├── engines/
+│   ├── table/
+│   ├── phonetic/
+│   └── composition/
+├── methods/
+│   ├── direct/
+│   ├── pinyin/
+│   ├── wubi/
+│   ├── bopomofo/
+│   ├── cangjie/
+│   ├── jyutping/
+│   ├── japanese/
+│   └── hangul/
+├── platform/
+│   ├── uefi/                 # 含自研 LVGL indev、按键映射
+│   └── sdl/
+├── libc/                     # UEFI 精简 libc shim
+├── protocol/
+│   ├── prime_protocol.h
+│   ├── driver.c
+│   └── client.c
+├── widgets/
+│   ├── ime/
+│   ├── textedit/
+│   ├── markdown/
+│   └── font/                 # Unifont 加载器，后期 FreeType
+├── apps/
+│   └── notepad/
+├── third_party/
+├── data/
+├── tools/
+│   ├── dictgen/              # Python 前端
+│   ├── dicttool/             # C host tool：Trie 构建与序列化
+│   └── fontgen/              # Unifont .hex → unifont.bin
+└── tests/
+    └── harness/              # 命令行测试：按键序列 → 转换结果
+```
+
+建议的部署目录：
+
+```
+EFI/
+└── PRIME/
+    ├── PrimeDxe.efi
+    ├── Notepad.efi
+    ├── prime.ini
+    ├── notepad.ini
+    │
+    ├── dict/
+    │   ├── pinyin.dict
+    │   ├── wubi86.dict
+    │   ├── japanese.dict          # full
+    │   └── japanese-lite.dict     # lite
+    │
+    ├── tables/
+    │   ├── romaji.tsv
+    │   └── shuangpin.tsv
+    │
+    ├── fonts/
+    │   ├── unifont.bin            # unifont + unifont_upper
+    │   ├── unifont_jp.bin         # unifont_jp + unifont_upper
+    │   └── cjk.ttc                # 阶段二：Noto Sans CJK Super OTC
+    │
+    ├── layouts/                   # 布局及逻辑动作 keymap
+    │   ├── ansi.ini
+    │   ├── jis109.ini
+    │   └── iso.ini
+    │
+    ├── locale/
+    │   ├── en.ini
+    │   ├── zh_CN.ini
+    │   ├── zh_TW.ini
+    │   └── ja_JP.ini
+    │
+    ├── user/
+    │   ├── pinyin.dict
+    │   ├── japanese.dict
+    │   └── history.dat
+    │
+    └── licenses/
+```
+
+## 11. 开发路线图
+
+先用最简单的五笔贯通数据、算法、API 和 UI。IME Core 与 GUI 并行推进，Markdown 渲染器放到 Protocol 之后，避免前期时间都花在 GUI 上。
+
+**M0：基础运行环境**
+clang/lld 工具链、libc shim、UEFI / SDL3 平台层、自研 LVGL indev、逻辑动作与 F 键映射、Unifont 加载器、Keyboard Inspector。
+
+**M1：IME Core + 五笔**（可与 M2 并行）
+dictgen 与 dicttool、Dictionary、Table Engine、Context。命令行测试 harness（按键序列 → 转换结果）在桌面和 CI 上运行。
+
+**M2：Notepad 基础功能**
+自研 textedit、文件读写、基本快捷键、Preedit 与候选窗口、输入法切换。
+
+**M3：中文全拼**
+引入 rime-essay。Phonetic Engine、音节 ID Trie、Lattice、Viterbi、简拼，达到智能 ABC 级别的音节切分及词组转换。
+
+**M4：日文输入法**
+Mozc 数据导入（full / lite）、Romaji、KKC、文节边界、文节调整、F6–F10 转换。以 `evaluation.tsv` 做回归测试。
+
+**M5：EFI Protocol**
+PrimeDxe.efi 与 Protocol Client，验证静态链接与共享 Driver 两种使用方式，以及用户词典写入策略。
+
+**M6：Markdown Renderer**
+MD4C 与 LVGL Widgets，实现 Raw / Preview 模式及表格、代码块渲染（Unifont 样式变通）。
+
+**M7：繁体中文、粤语与地区字形**
+Bopomofo / Cangjie / Quick / Jyutping 复用现有引擎。引入 FreeType 和 Noto Sans CJK Super OTC，实现地区字形选择。
+
+**M8：兼容性与发布**
+OVMF、实体机、CI，覆盖不同 Firmware、键盘及 CPU 架构；Secure Boot 签名说明。
+
+**M9：后续扩展**
+Hangul、自定义 USB HID 驱动、其他输入方案，向 LLM Agent 提供组件，以及串口文本前端。
+
+## 12. 待验证的技术决策
+
+| 项目 | 内容 |
+|---|---|
+| 项目许可证 | MPL-2.0 与上游代码及词典数据的兼容性；是否改用 BSD-2-Clause-Patent |
+| 拼音词典质量 | essay 自动编码的多音字准确率；OpenCC t2s 转换后的权重合并 |
+| Mozc 数据导入 | 活用词形、连接矩阵压缩、segmenter / boundary 规则生成 |
+| 词典加载性能 | 实机上从 ESP 读取 20–40 MB 词典的耗时；lite 版裁剪策略 |
+| 词典格式 | Double-array Trie 的空间及查询性能 |
+| LVGL 自研 textedit | Preedit、文节下划线及候选窗口定位 |
+| LVGL Spangroup | CJK 混排、换行及富文本性能 |
+| 字体 | Unifont 放大效果；阶段二按需加载与地区字形选择 |
+| EFI Protocol ABI | Buffer、Context、生命周期管理 |
+| Firmware 键盘 | F 键上报、`EFI_SHIFT_STATE_VALID` 支持情况、Ctrl 控制码、JIS 及不同厂商兼容性 |
+| 用户词典写入 | FAT 写入可靠性、只读介质处理 |
