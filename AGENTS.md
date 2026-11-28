@@ -1,0 +1,27 @@
+# AGENTS.md
+
+给在本仓库中工作的编码代理（及人类贡献者）的约定。设计以 [plan.md](plan.md) 为准，进度记录在 [progress.md](progress.md)。
+
+## 构建与测试
+
+```powershell
+scripts/build.ps1 sdl -Test            # 主机单元测试（每次改动后运行）
+scripts/build.ps1 uefi-x64 -Deploy     # EFI 镜像 → qemu/uefi/EFI/PRIME
+scripts/build.ps1 uefi-aa64
+python tools/qemu/qemu_smoke.py --arch x64 --steps "wait:25;shot:a;key:ctrl-q;wait:3"
+```
+
+UEFI 构建应当没有任何警告。修改平台层或 UI 后，要用 `qemu_smoke.py` 截图检查。
+
+## 规则
+
+- **IME Core（`core/`、`include/`）**：不依赖 UEFI、LVGL 和平台层；不使用全局可变状态；内存通过调用者传入的分配器获得；只用整数，不用浮点；字符串一律 UTF-8 加显式长度。
+- **UEFI 目标是 freestanding**：只能使用 `libc/include` 中已有的函数（没有 `sscanf`、文件 I/O 和浮点 printf）。缺少的函数加到 `libc/`，并在 `tests/test_core.c` 中补充测试。
+- **EDK2 头文件**只通过 `platform/uefi/prime_efi.h` 引入。
+- **`ref/` 是只读的上游源码**，不修改；需要绕过上游问题时，在本仓库中写 shim（例如 `platform/uefi/efi.h`）。
+- **LVGL 是 master（v10 开发版）**：API 以 `ref/lvgl/include/lvgl` 为准，许多 v9 API 已删除或改名。
+- `data/layouts/ansi.ini` 必须与 `core/keymap.c` 中的内置默认值逐字一致（有测试检查）。
+- `tools/fontgen/fontgen.py` 与 `widgets/font/prime_unifont_format.h` 同步修改，格式变化时提升 `PRIME_UFNT_VERSION`。
+- F6–F10 固定用于日语转换；F1–F5 留给应用（plan.md §7.2）。
+- 新文件加 `SPDX-License-Identifier: MPL-2.0` 头；代码注释用英文。
+- 构建产物只出现在 `build/`；`ref/`、`qemu/`、`build/` 不入库。

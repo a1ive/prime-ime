@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * Force-included when the UEFI libc shim is compiled for the host tests:
+ * renames every public symbol with a prime_t_ prefix so it can coexist
+ * with the host C library.
+ */
+#define memcpy prime_t_memcpy
+#define memmove prime_t_memmove
+#define memset prime_t_memset
+#define memcmp prime_t_memcmp
+#define memchr prime_t_memchr
+#define strlen prime_t_strlen
+#define strnlen prime_t_strnlen
+#define strcmp prime_t_strcmp
+#define strncmp prime_t_strncmp
+#define strcasecmp prime_t_strcasecmp
+#define strncasecmp prime_t_strncasecmp
+#define strcpy prime_t_strcpy
+#define strncpy prime_t_strncpy
+#define strcat prime_t_strcat
+#define strncat prime_t_strncat
+#define strchr prime_t_strchr
+#define strrchr prime_t_strrchr
+#define strstr prime_t_strstr
+#define strspn prime_t_strspn
+#define strcspn prime_t_strcspn
+#define strpbrk prime_t_strpbrk
+#define strdup prime_t_strdup
+#define strndup prime_t_strndup
+#define strerror prime_t_strerror
+#define qsort prime_t_qsort
+#define bsearch prime_t_bsearch
+#define abs prime_t_abs
+#define labs prime_t_labs
+#define llabs prime_t_llabs
+#define div prime_t_div
+#define ldiv prime_t_ldiv
+#define lldiv prime_t_lldiv
+#define strtol prime_t_strtol
+#define strtoul prime_t_strtoul
+#define strtoll prime_t_strtoll
+#define strtoull prime_t_strtoull
+#define atoi prime_t_atoi
+#define atol prime_t_atol
+#define atoll prime_t_atoll
+#define rand prime_t_rand
+#define srand prime_t_srand
+#define getenv prime_t_getenv
+#define errno prime_t_errno
+#define vsnprintf prime_t_vsnprintf
+#define snprintf prime_t_snprintf
+#define vsprintf prime_t_vsprintf
+#define sprintf prime_t_sprintf
+#define malloc prime_t_malloc
+#define free prime_t_free
+#define calloc prime_t_calloc
+#define realloc prime_t_realloc
+#define abort prime_t_abort
+#define exit prime_t_exit
+#define printf prime_t_printf
+#define vprintf prime_t_vprintf
+#define fprintf prime_t_fprintf
+#define vfprintf prime_t_vfprintf
+#define puts prime_t_puts
+#define putchar prime_t_putchar
+#define fputs prime_t_fputs
+#define fputc prime_t_fputc
+#define stdout prime_t_stdout
+#define stderr prime_t_stderr
+#define div_t prime_t_div_t
+#define ldiv_t prime_t_ldiv_t
+#define lldiv_t prime_t_lldiv_t
+#define FILE prime_t_FILE

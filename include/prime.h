@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * PRIME (PRe-boot Input MEthod) public API.
+ *
+ * The core is freestanding C: it depends on neither UEFI nor LVGL, holds no
+ * global state and never touches the platform directly.
+ */
+#ifndef PRIME_H
+#define PRIME_H
+
+#include "prime_types.h"
+#include "prime_utf8.h"
+#include "prime_ini.h"
+#include "prime_keymap.h"
+
+#endif

@@ -1,0 +1,42 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "uefi-x64",
+      "inherits": "base",
+      "displayName": "UEFI x86_64 (clang + lld-link)",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-uefi-x64.cmake"
+    },
+    {
+      "name": "uefi-aa64",
+      "inherits": "base",
+      "displayName": "UEFI AArch64 (clang + lld-link)",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-uefi-aa64.cmake"
+    },
+    {
+      "name": "sdl",
+      "inherits": "base",
+      "displayName": "Desktop SDL3 test build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "uefi-x64", "configurePreset": "uefi-x64" },
+    { "name": "uefi-aa64", "configurePreset": "uefi-aa64" },
+    { "name": "sdl", "configurePreset": "sdl" }
+  ],
+  "testPresets": [
+    { "name": "sdl", "configurePreset": "sdl", "output": { "outputOnFailure": true } }
+  ]
+}
