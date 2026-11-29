@@ -33,7 +33,9 @@ typedef struct {
 
 static struct {
     prime_keymap_t keymap;
+    prime_layout_t layout;
     char layout_file[64];
+    char firmware_layout[16];
     char font_file[64];
     int32_t res_w, res_h;
     int scale;
@@ -96,6 +98,8 @@ static bool config_cb(void *user, prime_span_t section, prime_span_t key, prime_
         snprintf(app.font_file, sizeof(app.font_file), "%s", v);
     } else if (prime_span_eq(section, "keyboard") && prime_span_eq(key, "layout") && n) {
         snprintf(app.layout_file, sizeof(app.layout_file), "layouts/%s.ini", v);
+    } else if (prime_span_eq(section, "keyboard") && prime_span_eq(key, "firmware_layout")) {
+        snprintf(app.firmware_layout, sizeof(app.firmware_layout), "%s", v);
     }
     return true;
 }
@@ -116,15 +120,7 @@ static void load_config(void)
         prime_platform_log("prime.ini not found, using defaults");
     }
 
-    if (prime_platform_read_file(app.layout_file, &data, &size) == PRIME_OK) {
-        if (prime_keymap_load_ini(&app.keymap, data, size, prime_platform_name()) != PRIME_OK)
-            prime_platform_log("%s: %u bad entries (first at line %u)", app.layout_file,
-                               app.keymap.errors, app.keymap.first_error_line);
-        prime_platform_free_file(data);
-    } else {
-        prime_platform_log("%s not found, using the built-in keymap", app.layout_file);
-        prime_keymap_load_default(&app.keymap, prime_platform_name());
-    }
+    prime_platform_load_keyboard(app.layout_file, app.firmware_layout, &app.keymap, &app.layout);
 }
 
 /* ------------------------------------------------------------------ IME --- */
@@ -274,6 +270,8 @@ static bool load_font(const char *file)
 
 /* ------------------------------------------------------------ formatting --- */
 
+static void format_raw_source(const prime_key_event_t *ev, char *buf, size_t size);
+
 static void format_mods(unsigned mods, char *buf, size_t size)
 {
     snprintf(buf, size, "%s%s%s%s%s%s%s%s%s",
@@ -300,6 +298,17 @@ static void format_text(const prime_key_event_t *ev, char *buf, size_t size)
 }
 
 static void format_raw(const prime_key_event_t *ev, char *buf, size_t size)
+{
+    size_t n;
+
+    format_raw_source(ev, buf, size);
+    n = strlen(buf);
+    if ((ev->flags & PRIME_KEYF_REMAPPED) && n < size)
+        snprintf(buf + n, size - n, "\nRemapped by layout (firmware typed U+%04X)",
+                 (unsigned)ev->raw_char);
+}
+
+static void format_raw_source(const prime_key_event_t *ev, char *buf, size_t size)
 {
     switch (ev->source) {
     case PRIME_KEY_SOURCE_UEFI_TEXT_INPUT_EX:
@@ -358,13 +367,14 @@ static void update_status(void)
         prime_client_method_info(app.ime, st.method, &info);
     }
     lv_label_set_text_fmt(app.lbl_status,
-                          "IME: %s (%s)   Method: %s (%s, %s, loaded in %u ms)   Layout: %s   "
-                          "Font: %s (F2)   Quit: Ctrl+Q",
+                          "IME: %s (%s)   Method: %s (%s, %s, loaded in %u ms)   Layout: %s "
+                          "(firmware: %s)   Font: %s (F2)   Quit: Ctrl+Q",
                           st.enabled ? "ON" : "OFF", toggle[0] ? toggle : "unbound",
                           info.name ? info.name : "-", method[0] ? method : "unbound",
                           app.ime ? prime_client_mode_name(prime_client_mode(app.ime)) : "none",
                           (unsigned)app.ime_load_ms,
-                          app.keymap.name[0] ? app.keymap.name : app.layout_file, app.font_file);
+                          app.keymap.name[0] ? app.keymap.name : app.layout_file,
+                          prime_platform_firmware_layout_name(), app.font_file);
 }
 
 static void update_stats(void)
@@ -408,13 +418,14 @@ static void show_event(const prime_key_event_t *ev)
 
     lv_label_set_text(app.lbl_key, key);
     lv_label_set_text_fmt(app.lbl_detail,
-                          "key       %s\nmodifiers %s\ntext      %s\naction    %s\nflags     %s%s%s%s",
+                          "key       %s\nmodifiers %s\ntext      %s\naction    %s\nflags     %s%s%s%s%s",
                           prime_key_name((prime_key_t)ev->key), mods, text,
                           ev->action ? prime_action_name((prime_action_t)ev->action) : "-",
                           ev->flags & PRIME_KEYF_CTRL_CODE ? "ctrl-code " : "",
                           ev->flags & PRIME_KEYF_REPEAT ? "repeat " : "",
                           ev->flags & PRIME_KEYF_PARTIAL ? "partial " : "",
-                          ev->flags & PRIME_KEYF_KEYPAD ? "keypad " : "");
+                          ev->flags & PRIME_KEYF_KEYPAD ? "keypad " : "",
+                          ev->flags & PRIME_KEYF_REMAPPED ? "remapped " : "");
     lv_label_set_text(app.lbl_raw, raw);
 }
 

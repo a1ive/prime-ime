@@ -52,6 +52,24 @@ const char *prime_platform_keyboard_backend(void)
     return "SDL3 keyboard events";
 }
 
+/* SDL reports the characters of the system's keyboard layout. */
+void prime_platform_set_keyboard_layout(const prime_layout_t *keyboard,
+                                        prime_firmware_layout_t firmware)
+{
+    (void)keyboard;
+    (void)firmware;
+}
+
+const char *prime_platform_firmware_layout_name(void)
+{
+    return "system";
+}
+
+const prime_layout_t *prime_platform_firmware_layout(void)
+{
+    return NULL;
+}
+
 uint32_t prime_platform_ticks_ms(void)
 {
     return (uint32_t)SDL_GetTicks();

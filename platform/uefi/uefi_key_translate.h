@@ -8,6 +8,7 @@
 #define PRIME_UEFI_KEY_TRANSLATE_H
 
 #include "prime_types.h"
+#include "prime_layout.h"
 
 #define PRIME_EFI_SHIFT_STATE_VALID     0x80000000u
 #define PRIME_EFI_RIGHT_SHIFT_PRESSED   0x00000001u
@@ -36,5 +37,14 @@
 bool prime_uefi_translate_key(uint16_t scan, uint16_t unicode, uint32_t shift_state,
                               uint8_t toggle_state, prime_key_source_t source,
                               prime_key_event_t *ev);
+
+/*
+ * EFI_HII_KEYBOARD_LAYOUT (UEFI spec, EFI_HII_DATABASE_PROTOCOL.
+ * GetKeyboardLayout(); packed, little-endian) -> HID-usage layout table.
+ * Only character keys are taken (EFI_NULL_MODIFIER / EFI_NS_KEY_MODIFIER
+ * descriptors outside the keypad). Returns PRIME_E_FORMAT for a truncated or
+ * inconsistent buffer and PRIME_E_NOT_FOUND if it defines no character key.
+ */
+prime_status_t prime_uefi_layout_from_hii(const void *data, size_t len, prime_layout_t *out);
 
 #endif

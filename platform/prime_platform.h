@@ -14,6 +14,8 @@
 
 #include <stdarg.h>
 #include "prime_types.h"
+#include "prime_keymap.h"
+#include "prime_layout.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -79,6 +81,38 @@ const char *prime_platform_arg(uint32_t index);
  * not filled in (see prime_keymap_apply()).
  */
 bool prime_platform_poll_key(prime_key_event_t *ev);
+
+/* Layout the firmware turns keys into characters with ([keyboard] firmware_layout). */
+typedef enum prime_firmware_layout {
+    PRIME_FIRMWARE_LAYOUT_AUTO = 0, /* the firmware's HII layout, else US */
+    PRIME_FIRMWARE_LAYOUT_US,       /* assume EDK2's US layout */
+    PRIME_FIRMWARE_LAYOUT_OFF,      /* no compensation */
+} prime_firmware_layout_t;
+
+/*
+ * Compensate characters for the user's keyboard layout (prime_layout.h).
+ * UEFI only: keyboard must stay valid while set; NULL turns compensation
+ * off. The desktop platforms get characters from the system layout and
+ * ignore it.
+ */
+void prime_platform_set_keyboard_layout(const prime_layout_t *keyboard,
+                                        prime_firmware_layout_t firmware);
+
+/*
+ * The firmware layout in use ("HII", "US (built-in)", "off", "system"), and
+ * the table itself (NULL when not compensating).
+ */
+const char *prime_platform_firmware_layout_name(void);
+const prime_layout_t *prime_platform_firmware_layout(void);
+
+/*
+ * Load layouts/NAME.ini (path relative to the data root) into km and layout,
+ * falling back to the built-in US defaults, log what is wrong with it, and
+ * install the layout with prime_platform_set_keyboard_layout(). firmware is
+ * the [keyboard] firmware_layout value ("auto", "us", "off"; NULL = auto).
+ */
+void prime_platform_load_keyboard(const char *path, const char *firmware, prime_keymap_t *km,
+                                  prime_layout_t *layout);
 
 /* Sleep until input arrives or max_ms elapses. */
 void prime_platform_wait(uint32_t max_ms);

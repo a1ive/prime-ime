@@ -365,13 +365,21 @@ Keyboard Abstraction Layer 必须区分：
 | ASCII Control Code 兼容 | P0 |
 | 自研 LVGL indev（见下） | P0 |
 | Keyboard Inspector | P0 |
-| HII Keyboard Layout | P1 |
-| ANSI / JIS 布局支持 | P1 |
-| US → JIS 字符补偿 | P1 |
+| HII Keyboard Layout（读取固件布局） | P1 |
+| ANSI / JIS / ISO 布局支持 | P1 |
+| 固件布局 → 键盘布局字符补偿（含死键） | P1 |
 | 自定义 USB HID Driver | P2（日语用户需要时可提前） |
 | 自定义 PS/2 Driver | P2 |
 
 需要重点测试 JIS 特殊符号、日元符号与反斜杠、Ctrl 控制字符、AltGr、修饰键有效性以及 Firmware 自动重复按键。
+
+**键盘布局与字符补偿**（`include/prime_layout.h`、`core/layout.c`）：
+
+- 布局表放在 `layouts/*.ini` 的 `[keys]` 段，**按 HID usage 定义**，每个键有 4 个层级（基本、Shift、AltGr、Shift+AltGr），也可以是死键（`dead:^`）或不产生字符的键（`Zenkaku`）。`[compose]` 段定义死键组合。`ansi.ini` 的 `[keys]` 与 EDK2 UsbKbDxe 的默认 US 布局一致。
+- 固件布局：`[keyboard] firmware_layout = auto` 时，用 `EFI_HII_DATABASE_PROTOCOL.GetKeyboardLayout()` 读取当前布局（`EFI_KEY` → HID usage），读不到就用内置 US；`us` 表示总按内置 US 处理；`off` 表示不补偿。
+- 补偿：先用固件布局反查字符，得到键位和层级（同时撤销固件对 Caps Lock 的处理），再在键盘布局里查出该位置的字符。固件忽略了 AltGr 时（`RIGHT_ALT_PRESSED` 有效，但固件的这个键没有 AltGr 字符），改用键盘布局的 AltGr 层。Ctrl / Alt 组合键只有在键盘布局里那个键是 ASCII 字母时才改写（AZERTY 上的 Ctrl+A 按标着 A 的键），数字等保持固件的字符。死键状态由调用方保存，没有组合时依次输出重音符和字符。
+- 固件丢弃的键（UsbKbDxe 只认 0x04–0x65；OVMF 的 US 布局也不给 0x64 分配字符）：对应字符由布局补到空闲层级上。JIS：Shift+0 = `_`，AltGr+^ = `\`、AltGr+Shift+^ = `|`，AltGr+/ = `\`、AltGr+Shift+/ = `_`；JIS 的半角/全角（0x35）以 `` ` `` / `~` 上报，查表后识别为 `Zenkaku`。ISO 布局（de、fr、uk）把 0x64 键的字符补到 AltGr 层。`prime_layout_unreachable()` 列出补不到的字符，启动时写入日志。
+- 小键盘不参与补偿：固件上报的小键盘数字与主键区数字无法区分（AZERTY 上小键盘数字因此会变成主键区的 `&é"…`）。
 
 不假设 Firmware 提供完整的物理键位及 Key Up 事件。
 
@@ -692,10 +700,12 @@ EFI/
     │   ├── unifont_jp.bin         # unifont_jp + unifont_upper
     │   └── cjk.ttc                # 阶段二：Noto Sans CJK Super OTC
     │
-    ├── layouts/                   # 布局及逻辑动作 keymap
+    ├── layouts/                   # 布局（[keys]）及逻辑动作 keymap
     │   ├── ansi.ini
     │   ├── jis109.ini
-    │   └── iso.ini
+    │   ├── de.ini
+    │   ├── fr.ini
+    │   └── uk.ini
     │
     ├── locale/
     │   ├── en.ini

@@ -331,3 +331,39 @@ SDL 的 11 组 CTest 全部通过，共 46695 项主机检查；拼音整句评�
 - 学习关闭（多进程用户词典待做）；没有 UILess 模式和安全桌面（`TIPCAP_SECUREMODE`）支持。
 - 应用自己终止组字时，文档保留显示的 preedit（如拼音字母）。
 - 托盘按钮的右键菜单以隐藏的候选窗为所有者，点击菜单外部时可能不会立即关闭。
+
+## 键盘布局与字符补偿（plan.md §7.1）— 完成（2026-11-29）
+
+| plan.md 条目 | 实现 |
+|---|---|
+| 布局表 | `include/prime_layout.h`、`core/layout.c`：`layouts/*.ini` 的 `[keys]`（HID usage → 4 个层级 / 死键 / 非字符键）和 `[compose]`；`ansi.ini` 的 `[keys]` 与 UsbKbDxe 默认 US 布局一致，并作为内置默认 |
+| HII Keyboard Layout | `platform/uefi/uefi_key_translate.c` `prime_uefi_layout_from_hii()`（`EFI_KEY` → usage，主机可测）；`uefi_platform.c` 在启动时用 `GetKeyboardLayout()` 读取 |
+| 字符补偿 | `prime_layout_remap()`：固件字符反查键位 → 键盘布局字符；Caps Lock、固件忽略的 AltGr、Ctrl 组合键、死键 |
+| 布局 | `jis109.ini`（补 `[keys]`，UEFI 下 `ime_toggle = Zenkaku, F12`）、新增 `de.ini`、`fr.ini`、`uk.ini` |
+| 配置 | `prime.ini` `[keyboard] firmware_layout = auto / us / off`；应用通过 `prime_platform_load_keyboard()` 加载 keymap 和布局 |
+| 诊断 | 事件标志 `PRIME_KEYF_REMAPPED`（协议同步追加 `EFI_PRIME_KEYF_REMAPPED`）；Keyboard Inspector 显示固件布局来源和补偿前的字符；启动日志列出无法输入的字符 |
+
+### 验证
+
+- 主机单元测试新增 `test_layout`：语法与错误行、内置 US 与 UsbKbDxe 一致、所有随附布局在 US 固件下没有无法输入的字符、US→US 不改动任何 ASCII 字符、德语 / 法语 / 英国 / JIS 的逐键补偿、Caps Lock、AltGr、死键（组合、空格、重复、Backspace 取消、不组合时输出两个事件）、Ctrl 组合键、HII 布局解析与损坏输入。共 51640 项通过；SDL 的 11 组 CTest 全部通过。
+- `uefi-x64`、`uefi-aa64` 构建无警告。
+- QEMU x64（OVMF，`layout = de`）：日志显示固件布局来自 HII；在 Notepad 中按 US 键位发送按键，得到 `zy éô "öäüß @<>|€ Ö´x`，ISO 键（`less`）被 OVMF 丢弃，符合预期。
+- QEMU x64（`layout = jis109`）：Shift+0、AltGr+^、AltGr+Shift+^、AltGr+/、AltGr+Shift+/、Shift+2、@、Shift+@、]、:、Shift+7 得到 `_\|\_"@`]:'`；半角/全角（`` ` ``）打开 IME，状态栏显示 `Zenkaku, F12: ON`。
+- QEMU AArch64（AAVMF，`layout = de`）：固件布局同样来自 HII，得到 `zy éö@<`。
+- `PrimeTest.efi learn`：32 项通过。
+
+### 与 plan.md 的差异 / 实现决定
+
+- 补偿放在 Core（`prime_layout_remap()` 只处理归一化后的 `prime_key_event_t`），平台层只负责读取固件布局并保存死键状态；SDL / Windows 由系统布局产生字符，不做补偿。
+- 固件布局优先取 HII（OVMF / AAVMF 中即 UsbKbDxe 安装的 US 布局，与内置表一致）；若厂商 USB 栈不遵守 HII，可设 `firmware_layout = us` 或 `off`。
+- 固件丢弃的键（JIS ろ / ¥、ISO 0x64）不能恢复，改为把字符补到该布局里空闲的层级，见各 `layouts/*.ini` 的注释。
+- 没有 `[keys]` 段的布局文件（旧版）不做补偿。
+
+### 未完成 / 已知限制
+
+- 固件不置位 `EFI_SHIFT_STATE_VALID` 时无法识别 AltGr，各布局的 AltGr 层（包括上述替代字符）都不可用；JIS 的 `_` 仍可用 Shift+0 输入。
+- 小键盘不参与补偿：AZERTY 上小键盘数字会变成主键区的 `&é"…`。
+- 若固件布局中两个键产生同一字符（如厂商把 0x64 也映射为 `\ |`），只能按第一个键补偿。
+- `layout = ansi`（默认）而固件已本地化时，字符会被补偿回 US；这种情况需设 `firmware_layout = off`。
+- 韩文 한/영、한자 键同样被丢弃，尚无韩文布局文件；用 F12 开关。
+- 只在 QEMU 中验证，尚未在实机和厂商固件上测试。

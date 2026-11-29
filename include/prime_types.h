@@ -123,6 +123,7 @@ typedef enum prime_key {
 #define PRIME_KEYF_PARTIAL    0x0002u /* modifier-only report, no key */
 #define PRIME_KEYF_CTRL_CODE  0x0004u /* derived from an ASCII control code */
 #define PRIME_KEYF_KEYPAD     0x0008u /* key on the numeric keypad */
+#define PRIME_KEYF_REMAPPED   0x0010u /* character replaced by layout compensation */
 
 /* Which platform produced an event (for decoding the raw_* fields). */
 typedef enum prime_key_source {

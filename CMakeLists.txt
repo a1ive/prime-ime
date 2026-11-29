@@ -138,6 +138,7 @@ add_library(prime STATIC
   core/dictionary.c
   core/ini.c
   core/keymap.c
+  core/layout.c
   core/punct.c
   core/trie.c
   core/userdict.c
@@ -366,6 +367,9 @@ set(_stage_files
   "notepad.ini|${CMAKE_SOURCE_DIR}/data/notepad.ini"
   "layouts/ansi.ini|${CMAKE_SOURCE_DIR}/data/layouts/ansi.ini"
   "layouts/jis109.ini|${CMAKE_SOURCE_DIR}/data/layouts/jis109.ini"
+  "layouts/de.ini|${CMAKE_SOURCE_DIR}/data/layouts/de.ini"
+  "layouts/fr.ini|${CMAKE_SOURCE_DIR}/data/layouts/fr.ini"
+  "layouts/uk.ini|${CMAKE_SOURCE_DIR}/data/layouts/uk.ini"
   "licenses/PRIME-MPL-2.0.txt|${CMAKE_SOURCE_DIR}/LICENSES/MPL-2.0.txt"
   "licenses/PRIME-BSD-2-Clause.txt|${CMAKE_SOURCE_DIR}/LICENSES/BSD-2-Clause.txt"
   "licenses/Unifont-OFL-1.1.txt|${PRIME_UNIFONT_DIR}/OFL-1.1.txt"

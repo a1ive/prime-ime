@@ -23,6 +23,7 @@
 #include <Protocol/LoadedImage.h>
 #include <Protocol/EdidActive.h>
 #include <Protocol/DevicePath.h>
+#include <Protocol/HiiDatabase.h>
 #include <Guid/FileInfo.h>
 
 #endif

@@ -39,7 +39,9 @@ typedef enum { AFTER_NONE, AFTER_NEW, AFTER_OPEN, AFTER_QUIT } after_t;
 static struct {
     /* configuration */
     prime_keymap_t keymap;
+    prime_layout_t layout;
     char layout_file[64];
+    char firmware_layout[16];
     char font_file[64];
     int32_t res_w, res_h;
     int scale;
@@ -111,6 +113,8 @@ static bool config_cb(void *user, prime_span_t section, prime_span_t key, prime_
         snprintf(app.font_file, sizeof(app.font_file), "%s", v);
     } else if (prime_span_eq(section, "keyboard") && prime_span_eq(key, "layout") && n) {
         snprintf(app.layout_file, sizeof(app.layout_file), "layouts/%s.ini", v);
+    } else if (prime_span_eq(section, "keyboard") && prime_span_eq(key, "firmware_layout")) {
+        snprintf(app.firmware_layout, sizeof(app.firmware_layout), "%s", v);
     } else if (prime_span_eq(section, "editor") && prime_span_eq(key, "tab_width")) {
         long t = strtol(v, NULL, 10);
         if (t >= 1 && t <= 16)
@@ -135,9 +139,6 @@ static void read_ini(const char *file)
 
 static void load_config(void)
 {
-    void *data;
-    size_t size;
-
     snprintf(app.layout_file, sizeof(app.layout_file), "layouts/ansi.ini");
     snprintf(app.font_file, sizeof(app.font_file), "fonts/unifont.bin");
     app.tab_width = 4;
@@ -145,14 +146,7 @@ static void load_config(void)
     read_ini("prime.ini");
     read_ini("notepad.ini");
 
-    prime_keymap_init(&app.keymap);
-    if (prime_platform_read_file(app.layout_file, &data, &size) == PRIME_OK) {
-        if (prime_keymap_load_ini(&app.keymap, data, size, prime_platform_name()) != PRIME_OK)
-            prime_platform_log("%s: %u bad entries", app.layout_file, app.keymap.errors);
-        prime_platform_free_file(data);
-    } else {
-        prime_keymap_load_default(&app.keymap, prime_platform_name());
-    }
+    prime_platform_load_keyboard(app.layout_file, app.firmware_layout, &app.keymap, &app.layout);
 }
 
 /* ----------------------------------------------------------------- font --- */

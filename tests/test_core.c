@@ -444,6 +444,268 @@ static void test_uefi_translate(void)
     CHECK(ev.raw_scan == 5 && ev.raw_shift == 0x1234 && ev.raw_toggle == 0x56 && ev.source == ex);
 }
 
+/* --------------------------------------------------- layout compensation */
+
+static prime_layout_t g_us, g_kb;
+static prime_layout_state_t g_dead_state;
+static prime_key_event_t g_ev, g_extra;
+
+static bool load_layout_file(const char *name, prime_layout_t *l, prime_keymap_t *km)
+{
+    char path[256];
+    size_t len;
+
+    snprintf(path, sizeof(path), "%s/data/layouts/%s", PRIME_SOURCE_DIR, name);
+    char *text = read_text_file(path, &len);
+    if (!text)
+        return false;
+    bool ok = prime_layout_load_ini(l, text, len) == PRIME_OK && l->errors == 0;
+    if (!ok)
+        fprintf(stderr, "%s: %u layout errors, first at line %u\n", name, l->errors,
+                l->first_error_line);
+    if (km && prime_keymap_load_ini(km, text, len, "uefi") != PRIME_OK)
+        ok = false;
+    free(text);
+    return ok;
+}
+
+/* Firmware keystroke (US layout) -> events; returns how many. */
+static unsigned fw_key(uint16_t unicode, uint32_t shift, uint8_t toggle)
+{
+    if (!prime_uefi_translate_key(0, unicode, shift, toggle, PRIME_KEY_SOURCE_UEFI_TEXT_INPUT_EX,
+                                  &g_ev))
+        return 0;
+    return prime_layout_remap(&g_us, &g_kb, &g_dead_state, &g_ev, &g_extra);
+}
+
+/* One keystroke that types exactly one character. */
+static uint32_t typed(uint16_t unicode)
+{
+    return fw_key(unicode, 0, 0) == 1 ? g_ev.text : 0xffffffffu;
+}
+
+static uint32_t typed_altgr(uint16_t unicode, bool shift)
+{
+    uint32_t s = PRIME_EFI_SHIFT_STATE_VALID | PRIME_EFI_RIGHT_ALT_PRESSED |
+                 (shift ? PRIME_EFI_LEFT_SHIFT_PRESSED : 0);
+    return fw_key(unicode, s, 0) == 1 ? g_ev.text : 0xffffffffu;
+}
+
+static uint32_t typed_caps(uint16_t unicode)
+{
+    return fw_key(unicode, 0, PRIME_EFI_TOGGLE_STATE_VALID | PRIME_EFI_CAPS_LOCK_ACTIVE) == 1
+               ? g_ev.text
+               : 0xffffffffu;
+}
+
+static void put_hii_key(uint8_t *d, uint32_t efi_key, const uint16_t ch[4], uint16_t modifier,
+                        uint16_t affected)
+{
+    d[0] = (uint8_t)efi_key;
+    d[1] = d[2] = d[3] = 0;
+    for (unsigned j = 0; j < 4; j++) {
+        d[4 + 2 * j] = (uint8_t)ch[j];
+        d[5 + 2 * j] = (uint8_t)(ch[j] >> 8);
+    }
+    d[12] = (uint8_t)modifier;
+    d[13] = (uint8_t)(modifier >> 8);
+    d[14] = (uint8_t)affected;
+    d[15] = (uint8_t)(affected >> 8);
+}
+
+static void test_layout(void)
+{
+    static prime_keymap_t km;
+    static prime_layout_t l;
+    unsigned u, lvl;
+    uint32_t lost[16];
+
+    /* Built-in US = EDK2's UsbKbDxe default layout. */
+    prime_layout_load_default(&g_us);
+    CHECK(g_us.errors == 0);
+    CHECK_STR(g_us.name, "US ANSI");
+    CHECK(g_us.keys[0x04].ch[0] == 'a' && g_us.keys[0x04].ch[1] == 'A');
+    CHECK(g_us.keys[0x04].flags & PRIME_LAYOUT_KEY_CAPS);
+    CHECK(!(g_us.keys[0x1e].flags & PRIME_LAYOUT_KEY_CAPS));
+    CHECK(g_us.keys[0x20].ch[1] == '#' && g_us.keys[0x33].ch[0] == ';');
+    CHECK(g_us.keys[0x34].ch[1] == '"' && g_us.keys[0x2e].ch[0] == '=');
+    CHECK(!(g_us.keys[0x64].flags & PRIME_LAYOUT_KEY_DEFINED));
+    CHECK(prime_layout_find(&g_us, '?', NULL, &u, &lvl) && u == 0x38 && lvl == 1);
+    CHECK(prime_layout_find(&g_us, '\\', NULL, &u, &lvl) && u == 0x31 && lvl == 0);
+    CHECK(!prime_layout_find(&g_us, 0xe9, NULL, &u, &lvl));
+
+    /* Syntax: key names, dead keys, U+XXXX, none, errors. */
+    static const char text[] =
+        "[layout]\nname = Test\n[keys]\n"
+        "0x04 = a A U+00E1 none\n"
+        "0x05 = Zenkaku\n"
+        "0x06 = dead:^ dead:U+00A8\n"
+        "0x07 = é É\n"
+        "0x08 = x\n"
+        "0x59 = 1 1\n"       /* keypad: rejected */
+        "0x100 = a\n"        /* out of range */
+        "0x09 = a b c d e\n" /* too many levels */
+        "0x0a = ab\n"        /* not one character */
+        "0x0b = F12+\n"
+        "[compose]\n^ = aâ eê\nU+00A8 = aä\n~ = x\n";
+    CHECK(prime_layout_load_ini(&l, text, sizeof(text) - 1) == PRIME_E_FORMAT);
+    CHECK(l.errors == 6);
+    CHECK(l.first_error_line == 9);
+    CHECK_STR(l.name, "Test");
+    CHECK(l.keys[0x04].ch[2] == 0xe1 && l.keys[0x04].ch[3] == 0);
+    CHECK(l.keys[0x05].key == PRIME_KEY_ZENKAKU_HANKAKU && l.keys[0x05].ch[0] == 0);
+    CHECK(l.keys[0x06].ch[0] == (PRIME_LAYOUT_DEAD | '^'));
+    CHECK(l.keys[0x06].ch[1] == (PRIME_LAYOUT_DEAD | 0xa8));
+    CHECK(l.keys[0x07].flags & PRIME_LAYOUT_KEY_CAPS);
+    CHECK(l.keys[0x08].ch[0] == 'x' && l.keys[0x08].ch[1] == 0);
+    CHECK(!(l.keys[0x08].flags & PRIME_LAYOUT_KEY_CAPS));
+    CHECK(!(l.keys[0x59].flags & PRIME_LAYOUT_KEY_DEFINED));
+    CHECK(!(l.keys[0x09].flags & PRIME_LAYOUT_KEY_DEFINED));
+    CHECK(l.compose_count == 3);
+    CHECK(prime_layout_compose(&l, '^', 'e') == 0xea);
+    CHECK(prime_layout_compose(&l, 0xa8, 'a') == 0xe4);
+    CHECK(prime_layout_compose(&l, '^', 'x') == 0);
+    CHECK(!prime_layout_find(&l, '^', NULL, &u, &lvl)); /* dead keys are not searched */
+
+    /* Shipped layouts load cleanly, and every character stays typeable under
+     * EDK2's US layout (keys it drops have substitutes). */
+    static const char *const files[] = { "ansi.ini", "jis109.ini", "de.ini", "fr.ini", "uk.ini" };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        CHECK(load_layout_file(files[i], &l, &km));
+        CHECK(l.name[0] != '\0');
+        size_t n = prime_layout_unreachable(&g_us, &l, lost, 16);
+        CHECK(n == 0);
+        if (n)
+            fprintf(stderr, "%s: U+%04X not typeable under the US firmware layout\n", files[i],
+                    (unsigned)lost[0]);
+        CHECK(km.count > 0);
+    }
+
+    /* Without substitutes the ISO key and the JIS Ro / Yen keys are lost. */
+    static const char iso[] = "[keys]\n0x04 = a A\n0x64 = < > |\n0x87 = \\ _\n";
+    CHECK(prime_layout_load_ini(&l, iso, sizeof(iso) - 1) == PRIME_OK);
+    CHECK(prime_layout_unreachable(&g_us, &l, lost, 16) == 5);
+    CHECK(lost[0] == '<' && lost[2] == '|' && lost[3] == '\\' && lost[4] == '_');
+    CHECK(prime_layout_unreachable(&g_us, &l, lost, 2) == 2);
+
+    /* US keyboard, US firmware: nothing changes. */
+    prime_layout_load_default(&g_kb);
+    for (uint16_t c = 0x21; c < 0x7f; c++) {
+        CHECK(fw_key(c, 0, 0) == 1 && g_ev.text == c && !(g_ev.flags & PRIME_KEYF_REMAPPED));
+    }
+    /* Characters the firmware layout does not type pass through. */
+    CHECK(typed(0xe9) == 0xe9);
+    g_ev = (prime_key_event_t){ .key = PRIME_KEY_CHAR, .code = 'a', .text = 'a' };
+    CHECK(prime_layout_remap(NULL, &g_kb, &g_dead_state, &g_ev, &g_extra) == 1 && g_ev.text == 'a');
+
+    /* German QWERTZ. */
+    CHECK(load_layout_file("de.ini", &g_kb, NULL));
+    g_dead_state.dead = 0;
+    CHECK(typed('y') == 'z' && typed('z') == 'y' && typed('Y') == 'Z');
+    CHECK(g_ev.flags & PRIME_KEYF_REMAPPED);
+    CHECK(g_ev.raw_char == 'Y' && g_ev.code == 'z');
+    CHECK(typed('a') == 'a' && !(g_ev.flags & PRIME_KEYF_REMAPPED));
+    CHECK(typed('@') == '"' && typed('#') == 0xa7 && typed('^') == '&' && typed('&') == '/');
+    CHECK(typed(';') == 0xf6 && typed(':') == 0xd6 && typed('[') == 0xfc && typed('\'') == 0xe4);
+    CHECK(typed('-') == 0xdf && typed('_') == '?' && typed(']') == '+' && typed('}') == '*');
+    CHECK(typed('\\') == '#' && typed('|') == '\'' && typed('/') == '-' && typed('?') == '_');
+    CHECK(typed('<') == ';' && typed('>') == ':');
+    /* Caps Lock: letters (also the umlauts) shift; Caps+Shift undoes it. */
+    CHECK(typed_caps(';') == 0xd6 && typed_caps('Y') == 'Z' && typed_caps('y') == 'z');
+    CHECK(typed_caps('1') == '1');
+    /* AltGr levels (right Alt with a valid shift state). */
+    CHECK(typed_altgr('q', false) == '@' && typed_altgr('e', false) == 0x20ac);
+    CHECK(typed_altgr('7', false) == '{' && typed_altgr('-', false) == '\\');
+    CHECK(typed_altgr(',', false) == '<' && typed_altgr('.', false) == '>');
+    CHECK(typed_altgr('/', false) == '|' && typed_altgr('2', false) == 0xb2);
+    CHECK(typed_altgr('a', false) == 'a'); /* nothing on AltGr: the plain level */
+    /* Dead keys. */
+    CHECK(fw_key('=', 0, 0) == 0 && g_dead_state.dead == 0xb4);
+    CHECK(typed('e') == 0xe9 && g_dead_state.dead == 0);
+    CHECK(fw_key('+', 0, 0) == 0 && typed('A') == 0xc0);
+    CHECK(fw_key('`', 0, 0) == 0 && typed('o') == 0xf4);
+    CHECK(fw_key('=', 0, 0) == 0 && fw_key(' ', 0, 0) == 1 && g_ev.key == PRIME_KEY_CHAR &&
+          g_ev.text == 0xb4);
+    CHECK(fw_key('=', 0, 0) == 0 && fw_key('x', 0, 0) == 2 && g_ev.text == 0xb4 &&
+          g_extra.text == 'x');
+    CHECK(fw_key('=', 0, 0) == 0 && fw_key('=', 0, 0) == 1 && g_ev.text == 0xb4 &&
+          g_dead_state.dead == 0);
+    CHECK(fw_key('=', 0, 0) == 0 && fw_key('`', 0, 0) == 1 && g_ev.text == 0xb4 &&
+          g_dead_state.dead == '^');
+    CHECK(fw_key(0x08, 0, 0) == 0 && g_dead_state.dead == 0); /* Backspace cancels */
+    CHECK(fw_key('`', 0, 0) == 0 && fw_key(0x0d, 0, 0) == 1 && g_ev.key == PRIME_KEY_ENTER &&
+          g_dead_state.dead == 0);
+    /* Ctrl chords follow the key labels when they are letters. */
+    CHECK(fw_key(0x19, 0, 0) == 1 && g_ev.code == 'z' && (g_ev.mods & PRIME_MOD_CTRL));
+    CHECK(fw_key(0x1a, 0, 0) == 1 && g_ev.code == 'y');
+    CHECK(fw_key('y', PRIME_EFI_SHIFT_STATE_VALID | PRIME_EFI_LEFT_CONTROL_PRESSED, 0) == 1 &&
+          g_ev.code == 'z' && g_ev.text == 0);
+    CHECK(fw_key(';', PRIME_EFI_SHIFT_STATE_VALID | PRIME_EFI_LEFT_CONTROL_PRESSED, 0) == 1 &&
+          g_ev.code == ';');
+
+    /* French AZERTY. */
+    CHECK(load_layout_file("fr.ini", &g_kb, NULL));
+    g_dead_state.dead = 0;
+    CHECK(typed('1') == '&' && typed('!') == '1' && typed('2') == 0xe9 && typed('0') == 0xe0);
+    CHECK(typed('q') == 'a' && typed('a') == 'q' && typed('w') == 'z' && typed('z') == 'w');
+    CHECK(typed(';') == 'm' && typed('m') == ',' && typed('M') == '?' && typed(',') == ';');
+    CHECK(typed('3') == '"' && typed('#') == '3' && typed('\'') == 0xf9 && typed('`') == 0xb2);
+    CHECK(typed_altgr('3', false) == '#' && typed_altgr('0', false) == '@');
+    CHECK(typed_altgr(',', false) == '<' && typed_altgr('.', false) == '>');
+    CHECK(fw_key('[', 0, 0) == 0 && typed('e') == 0xea);
+    CHECK(fw_key('{', 0, 0) == 0 && typed('i') == 0xef);
+    CHECK(fw_key('{', 0, 0) == 0 && typed('Y') == 0x178);
+    CHECK(fw_key(0x11, 0, 0) == 1 && g_ev.code == 'a'); /* Ctrl+A */
+    CHECK(fw_key('1', PRIME_EFI_SHIFT_STATE_VALID | PRIME_EFI_LEFT_CONTROL_PRESSED, 0) == 1 &&
+          g_ev.code == '1');
+
+    /* United Kingdom. */
+    CHECK(load_layout_file("uk.ini", &g_kb, NULL));
+    CHECK(typed('@') == '"' && typed('#') == 0xa3 && typed('"') == '@' && typed('\\') == '#');
+    CHECK(typed('|') == '~' && typed('~') == 0xac && typed('`') == '`');
+    CHECK(typed_altgr('\\', false) == '\\' && typed_altgr('|', true) == '|');
+    CHECK(typed_altgr('e', false) == 0xe9 && typed_altgr('E', true) == 0xc9);
+
+    /* Japanese JIS: Zenkaku arrives as ` / ~; Ro and Yen have substitutes. */
+    CHECK(load_layout_file("jis109.ini", &g_kb, &km));
+    CHECK(fw_key('`', 0, 0) == 1 && g_ev.key == PRIME_KEY_ZENKAKU_HANKAKU && g_ev.text == 0);
+    prime_keymap_apply(&km, &g_ev);
+    CHECK(g_ev.action == PRIME_ACTION_IME_TOGGLE);
+    CHECK(fw_key('~', 0, 0) == 1 && g_ev.key == PRIME_KEY_ZENKAKU_HANKAKU);
+    CHECK(typed('@') == '"' && typed('^') == '&' && typed('&') == '\'' && typed(')') == '_');
+    CHECK(typed('[') == '@' && typed('{') == '`' && typed(']') == '[' && typed('}') == '{');
+    CHECK(typed('\\') == ']' && typed('|') == '}' && typed('=') == '^' && typed('+') == '~');
+    CHECK(typed('\'') == ':' && typed('"') == '*' && typed(':') == '+' && typed(';') == ';');
+    CHECK(typed_altgr('=', false) == '\\' && typed_altgr('+', true) == '|');
+    CHECK(typed_altgr('/', false) == '\\' && typed_altgr('?', true) == '_');
+    CHECK(typed('k') == 'k');
+
+    /* EFI_HII_KEYBOARD_LAYOUT -> table. */
+    uint8_t hii[23 + 5 * 16];
+    memset(hii, 0, sizeof(hii));
+    hii[0] = sizeof(hii);
+    hii[22] = 5;
+    put_hii_key(hii + 23, 32, (const uint16_t[4]){ 'a', 'A', 0xe1, 0 }, 0, 3);  /* C1 */
+    put_hii_key(hii + 39, 70, (const uint16_t[4]){ '2', '"', 0xb2, 0 }, 0, 1); /* E2 */
+    put_hii_key(hii + 55, 13, (const uint16_t[4]){ 0x0d, 0x0d, 0, 0 }, 0, 0);  /* Enter */
+    put_hii_key(hii + 71, 86, (const uint16_t[4]){ '/', '/', 0, 0 }, 0, 0);    /* keypad */
+    put_hii_key(hii + 87, 68, (const uint16_t[4]){ 0xe0, 0, 0, 0 }, 0x15, 0); /* NS dependency */
+    CHECK(prime_uefi_layout_from_hii(hii, sizeof(hii), &l) == PRIME_OK);
+    CHECK(l.keys[0x04].ch[0] == 'a' && l.keys[0x04].ch[2] == 0xe1);
+    CHECK(l.keys[0x04].flags & PRIME_LAYOUT_KEY_CAPS);
+    CHECK(l.keys[0x1f].ch[1] == '"' && !(l.keys[0x1f].flags & PRIME_LAYOUT_KEY_CAPS));
+    CHECK(!(l.keys[0x28].flags & PRIME_LAYOUT_KEY_DEFINED));
+    CHECK(!(l.keys[0x54].flags & PRIME_LAYOUT_KEY_DEFINED));
+    CHECK(!(l.keys[0x35].flags & PRIME_LAYOUT_KEY_DEFINED));
+    CHECK(prime_uefi_layout_from_hii(hii, 22, &l) == PRIME_E_FORMAT);
+    CHECK(prime_uefi_layout_from_hii(hii, sizeof(hii) - 1, &l) == PRIME_E_FORMAT);
+    hii[22] = 6;
+    CHECK(prime_uefi_layout_from_hii(hii, sizeof(hii), &l) == PRIME_E_FORMAT);
+    hii[22] = 1; /* only Enter */
+    put_hii_key(hii + 23, 13, (const uint16_t[4]){ 0x0d, 0x0d, 0, 0 }, 0, 0);
+    CHECK(prime_uefi_layout_from_hii(hii, sizeof(hii), &l) == PRIME_E_NOT_FOUND);
+}
+
 /* ---------------------------------------------------- Windows translation */
 
 static bool win32_key(uint32_t vk, uint32_t text, bool extended, const uint8_t *ks,
@@ -666,6 +928,7 @@ int main(void)
     RUN(test_ini);
     RUN(test_keymap);
     RUN(test_uefi_translate);
+    RUN(test_layout);
     RUN(test_win32_translate);
     RUN(test_utf16);
     RUN(test_unifont);

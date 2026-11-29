@@ -20,6 +20,7 @@ static EFI_BOOT_SERVICES *g_bs;
 static EFI_GUID guid_loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
 static EFI_GUID guid_text_input_ex = EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID;
 static EFI_GUID guid_gop = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+static EFI_GUID guid_hii_database = EFI_HII_DATABASE_PROTOCOL_GUID;
 
 /* Graphics started: stop echoing the log to ConOut (it would draw over GOP). */
 static bool g_graphics_active;
@@ -190,7 +191,62 @@ const char *prime_platform_keyboard_backend(void)
     return "none";
 }
 
-bool prime_platform_poll_key(prime_key_event_t *ev)
+/* Layout compensation (prime_layout.h). */
+static prime_layout_t g_fw_layout;
+static const prime_layout_t *g_kb_layout; /* NULL: off */
+static const char *g_fw_layout_name = "off";
+static prime_layout_state_t g_dead;
+static prime_key_event_t g_pending; /* second event of a dead key that did not compose */
+static bool g_has_pending;
+
+/* The current keyboard layout of the HII database (EDK2 UsbKbDxe sets one). */
+static bool load_hii_layout(prime_layout_t *out)
+{
+    EFI_HII_DATABASE_PROTOCOL *db;
+    UINT16 len = 0;
+
+    if (g_bs->LocateProtocol(&guid_hii_database, NULL, (VOID **)&db) != EFI_SUCCESS)
+        return false;
+    if (db->GetKeyboardLayout(db, NULL, &len, NULL) != EFI_BUFFER_TOO_SMALL || len == 0)
+        return false;
+    void *buf = malloc(len);
+    if (!buf)
+        return false;
+    bool ok = db->GetKeyboardLayout(db, NULL, &len, buf) == EFI_SUCCESS &&
+              prime_uefi_layout_from_hii(buf, len, out) == PRIME_OK;
+    free(buf);
+    return ok;
+}
+
+void prime_platform_set_keyboard_layout(const prime_layout_t *keyboard,
+                                        prime_firmware_layout_t firmware)
+{
+    g_kb_layout = NULL;
+    g_dead.dead = 0;
+    g_has_pending = false;
+    g_fw_layout_name = "off";
+    if (!keyboard || firmware == PRIME_FIRMWARE_LAYOUT_OFF)
+        return;
+    if (firmware == PRIME_FIRMWARE_LAYOUT_AUTO && load_hii_layout(&g_fw_layout)) {
+        g_fw_layout_name = "HII";
+    } else {
+        prime_layout_load_default(&g_fw_layout);
+        g_fw_layout_name = "US (built-in)";
+    }
+    g_kb_layout = keyboard;
+}
+
+const char *prime_platform_firmware_layout_name(void)
+{
+    return g_fw_layout_name;
+}
+
+const prime_layout_t *prime_platform_firmware_layout(void)
+{
+    return g_kb_layout ? &g_fw_layout : NULL;
+}
+
+static bool read_key(prime_key_event_t *ev)
 {
     for (;;) {
         if (g_tin_ex) {
@@ -218,6 +274,25 @@ bool prime_platform_poll_key(prime_key_event_t *ev)
         }
         return false;
     }
+}
+
+bool prime_platform_poll_key(prime_key_event_t *ev)
+{
+    if (g_has_pending) {
+        *ev = g_pending;
+        g_has_pending = false;
+        return true;
+    }
+    while (read_key(ev)) {
+        if (!g_kb_layout)
+            return true;
+        unsigned n = prime_layout_remap(&g_fw_layout, g_kb_layout, &g_dead, ev, &g_pending);
+        if (n == 0)
+            continue; /* dead key, or nothing on that level */
+        g_has_pending = n == 2;
+        return true;
+    }
+    return false;
 }
 
 void prime_platform_wait(uint32_t max_ms)

@@ -124,6 +124,7 @@ typedef VOID *EFI_PRIME_CONTEXT;
 #define EFI_PRIME_KEYF_PARTIAL   0x0002 /* modifier-only report */
 #define EFI_PRIME_KEYF_CTRL_CODE 0x0004 /* derived from an ASCII control code */
 #define EFI_PRIME_KEYF_KEYPAD    0x0008
+#define EFI_PRIME_KEYF_REMAPPED  0x0010 /* character replaced by layout compensation */
 
 /* EFI_PRIME_KEY_EVENT.Action: the logical action the application's keymap
  * assigned to the key (plan.md §7.2). */

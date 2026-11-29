@@ -5,6 +5,7 @@
 
 #include "prime_platform_lv.h"
 #include "prime_platform_internal.h"
+#include "prime_utf8.h"
 
 /* ------------------------------------------------------------------ log --- */
 
@@ -78,6 +79,65 @@ void prime_platform_lv_setup(void)
 {
     lv_tick_set_cb(prime_platform_ticks_ms);
     lv_log_register_print_cb(lv_log_cb);
+}
+
+/* ------------------------------------------------------------ keyboard --- */
+
+static bool has_keys(const prime_layout_t *l)
+{
+    for (unsigned u = 0; u < PRIME_LAYOUT_KEYS; u++) {
+        if (l->keys[u].flags & PRIME_LAYOUT_KEY_DEFINED)
+            return true;
+    }
+    return false;
+}
+
+void prime_platform_load_keyboard(const char *path, const char *firmware, prime_keymap_t *km,
+                                  prime_layout_t *layout)
+{
+    void *data;
+    size_t size;
+    prime_firmware_layout_t fw = PRIME_FIRMWARE_LAYOUT_AUTO;
+
+    if (prime_platform_read_file(path, &data, &size) == PRIME_OK) {
+        if (prime_keymap_load_ini(km, data, size, prime_platform_name()) != PRIME_OK)
+            prime_platform_log("%s: %u bad keymap entries (first at line %u)", path, km->errors,
+                               km->first_error_line);
+        if (prime_layout_load_ini(layout, data, size) != PRIME_OK)
+            prime_platform_log("%s: %u bad [keys] / [compose] entries (first at line %u)", path,
+                               layout->errors, layout->first_error_line);
+        prime_platform_free_file(data);
+    } else {
+        prime_platform_log("%s not found, using the built-in US layout", path);
+        prime_keymap_load_default(km, prime_platform_name());
+        prime_layout_load_default(layout);
+    }
+
+    if (firmware && strcmp(firmware, "us") == 0)
+        fw = PRIME_FIRMWARE_LAYOUT_US;
+    else if (firmware && strcmp(firmware, "off") == 0)
+        fw = PRIME_FIRMWARE_LAYOUT_OFF;
+    else if (firmware && firmware[0] && strcmp(firmware, "auto") != 0)
+        prime_platform_log("firmware_layout = %s: expected auto, us or off", firmware);
+
+    /* A layout file without [keys] (an older one) leaves characters alone. */
+    prime_platform_set_keyboard_layout(has_keys(layout) ? layout : NULL, fw);
+
+    const prime_layout_t *fwl = prime_platform_firmware_layout();
+    if (fwl && has_keys(layout)) {
+        uint32_t lost[16];
+        char text[96];
+        size_t n = prime_layout_unreachable(fwl, layout, lost, 16), len = 0;
+        for (size_t i = 0; i < n && len + 5 < sizeof(text); i++) {
+            len += prime_utf8_encode(lost[i], text + len);
+            text[len++] = ' ';
+        }
+        text[len] = '\0';
+        prime_platform_log("keyboard: %s, firmware layout %s%s%s",
+                           layout->name[0] ? layout->name : path,
+                           prime_platform_firmware_layout_name(),
+                           n ? "; cannot type: " : "", text);
+    }
 }
 
 /* ----------------------------------------------------------- main loop --- */
