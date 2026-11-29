@@ -52,4 +52,6 @@ wq- -> | wq | 你 您 低
 # IME on/off (F12) and method_next (F11).
 wq{F12}wq -> wqwq
 {F12}wq{F12}wq{Space} -> wq你
+# Raw commit (used by Notepad Save) leaves no pending code.
+wq{Enter}wq{Space} -> wq你
 {F12}{F11}wq{Space} -> 你

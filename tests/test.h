@@ -30,6 +30,7 @@ extern int g_failures, g_checks;
 void test_dict(void);
 void test_ime(void);
 void test_phonetic(void);
+void test_textbuf_fail_after(int n);
 void test_textbuf(void);
 void test_textcodec(void);
 

@@ -258,6 +258,10 @@ else()
   set(_essay_license "${PRIME_RIME_ESSAY_DIR}/LICENSE")
 endif()
 if(EXISTS "${_luna}" AND EXISTS "${_essay}" AND EXISTS "${_t2s}/TSCharacters.txt")
+  # Older OpenCC trees omit this optional input. Track its addition/removal too.
+  file(GLOB _normalization_table CONFIGURE_DEPENDS "${_t2s}/CJK_Compatibility_Ideographs.txt")
+  set(_normalization_inputs "${CMAKE_BINARY_DIR}/dictgen/normalization-inputs.txt")
+  file(GENERATE OUTPUT "${_normalization_inputs}" CONTENT "${_normalization_table}\n")
   set(_tsv "${CMAKE_BINARY_DIR}/dictgen/pinyin.tsv")
   add_custom_command(
     OUTPUT "${_tsv}"
@@ -265,7 +269,7 @@ if(EXISTS "${_luna}" AND EXISTS "${_essay}" AND EXISTS "${_t2s}/TSCharacters.txt
             --vocabulary "${_essay}" ${_essay_args} --opencc "${_t2s}" -o "${_tsv}"
             --name pinyin --source rime-luna-pinyin --license LGPL-3.0-only
     DEPENDS "${_dictgen}" "${_luna}" "${_essay}" "${_t2s}/TSCharacters.txt"
-            "${_t2s}/TSPhrases.txt"
+            "${_t2s}/TSPhrases.txt" "${_normalization_inputs}" ${_normalization_table}
     COMMENT "dictgen: pinyin.tsv"
     VERBATIM)
   add_custom_command(
@@ -364,7 +368,7 @@ if(NOT PRIME_UEFI)
     tests/test_core.c
     tests/test_ime.c
     tests/test_textbuf.c
-    widgets/textedit/prime_textbuf.c
+    tests/textbuf_alloc.c
     widgets/textedit/prime_textcodec.c
     platform/uefi/uefi_key_translate.c
     $<TARGET_OBJECTS:prime_libc_host>)
@@ -396,6 +400,25 @@ if(NOT PRIME_UEFI)
       COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method wubi86
               --cases "${CMAKE_SOURCE_DIR}/tests/harness/wubi86.txt")
   endif()
+  if(PRIME_HAVE_PINYIN AND EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/notepad-test")
+    add_executable(test_notepad tests/test_notepad.c tests/textbuf_alloc.c)
+    target_link_libraries(test_notepad PRIVATE prime_platform SDL3::SDL3-static)
+    target_compile_definitions(test_notepad PRIVATE PRIME_TEST_DIR="${CMAKE_BINARY_DIR}/notepad-test")
+    prime_warnings(test_notepad)
+    add_dependencies(test_notepad prime_data)
+    add_test(NAME notepad COMMAND test_notepad --data "${PRIME_STAGE_DIR}")
+    set_tests_properties(notepad PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy" TIMEOUT 30)
+  endif()
+
+  if(PRIME_HAVE_PINYIN AND CMAKE_GENERATOR STREQUAL "Ninja" AND
+     EXISTS "${_t2s}/CJK_Compatibility_Ideographs.txt")
+    add_test(NAME pinyin_normalization_dependency
+      COMMAND "${CMAKE_MAKE_PROGRAM}" -t query dictgen/pinyin.tsv)
+    set_tests_properties(pinyin_normalization_dependency PROPERTIES
+      PASS_REGULAR_EXPRESSION "CJK_Compatibility_Ideographs[.]txt")
+  endif()
+
   if(PRIME_HAVE_PINYIN)
     add_test(NAME harness_pinyin
       COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method pinyin

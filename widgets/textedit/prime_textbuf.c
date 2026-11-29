@@ -232,18 +232,15 @@ static void raw_delete(prime_textbuf_t *tb, size_t start, size_t end)
 
 bool prime_textbuf_set(prime_textbuf_t *tb, const char *text, size_t len)
 {
-    free_ops(tb, 0);
-    tb->gap_start = 0;
-    tb->gap_end = tb->cap;
-    tb->line_count = 0;
-    if (!ensure_lines(tb, 1))
+    prime_textbuf_t next;
+    prime_textbuf_init(&next);
+    if (len && !raw_insert(&next, 0, text, len)) {
+        prime_textbuf_free(&next);
         return false;
-    tb->lines[0] = 0;
-    tb->line_count = 1;
-    bool ok = raw_insert(tb, 0, text, len);
-    tb->saved = 0;
-    prime_textbuf_break(tb);
-    return ok;
+    }
+    prime_textbuf_free(tb);
+    *tb = next;
+    return true;
 }
 
 /* ----------------------------------------------------------------- undo */

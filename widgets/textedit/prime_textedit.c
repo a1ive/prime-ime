@@ -618,7 +618,8 @@ void prime_textedit_set_active(lv_obj_t *obj, bool active)
 bool prime_textedit_set_text(lv_obj_t *obj, const char *text, size_t len)
 {
     te_t *te = get(obj);
-    bool ok = prime_textbuf_set(&te->tb, text, len);
+    if (!prime_textbuf_set(&te->tb, text, len))
+        return false;
     te->cursor = te->anchor = 0;
     te->top_line = 0;
     te->scroll_x = 0;
@@ -626,7 +627,7 @@ bool prime_textedit_set_text(lv_obj_t *obj, const char *text, size_t len)
     te->pre_len = 0;
     te->last_edit = EDIT_OTHER;
     changed(te);
-    return ok;
+    return true;
 }
 
 char *prime_textedit_get_text(lv_obj_t *obj, size_t *len)

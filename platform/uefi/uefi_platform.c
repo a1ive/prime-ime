@@ -140,8 +140,9 @@ static void files_init(void)
             for (size_t i = 0; i < chars && p[i]; i++) {
                 if (n > 0 && g_data_dir[n - 1] == L'\\' && p[i] == L'\\')
                     continue;
-                if (n + 1 < sizeof(g_data_dir) / sizeof(g_data_dir[0]))
-                    g_data_dir[n++] = p[i];
+                if (n + 1 >= sizeof(g_data_dir) / sizeof(g_data_dir[0]))
+                    return;
+                g_data_dir[n++] = p[i];
             }
         }
         dp = (EFI_DEVICE_PATH_PROTOCOL *)((UINT8 *)dp + len);
@@ -162,20 +163,32 @@ static void files_init(void)
 
 /* Data-root relative (or volume-absolute with a leading '/' or '\') UTF-8
  * path -> UEFI path. */
-static void uefi_path(const char *path, CHAR16 *name, size_t size)
+static bool uefi_path(const char *path, CHAR16 *name, size_t size)
 {
     size_t n = 0;
     if (path[0] != '/' && path[0] != '\\') {
-        for (size_t i = 0; g_data_dir[i] && n + 2 < size; i++)
+        for (size_t i = 0; g_data_dir[i]; i++) {
+            if (n + 2 >= size)
+                return false;
             name[n++] = g_data_dir[i];
+        }
         name[n++] = L'\\';
     }
-    for (size_t i = 0, len = strlen(path); i < len && n + 2 < size;) {
+    for (size_t i = 0, len = strlen(path); i < len;) {
         uint32_t cp;
         i += prime_utf8_decode(path + i, len - i, &cp);
-        name[n++] = cp == '/' ? L'\\' : cp > 0xffff ? L'?' : (CHAR16)cp;
+        if (n + (cp > 0xffff ? 2u : 1u) >= size)
+            return false;
+        if (cp > 0xffff) {
+            cp -= 0x10000;
+            name[n++] = (CHAR16)(0xd800 + (cp >> 10));
+            name[n++] = (CHAR16)(0xdc00 + (cp & 0x3ff));
+        } else {
+            name[n++] = cp == '/' ? L'\\' : (CHAR16)cp;
+        }
     }
     name[n] = 0;
+    return true;
 }
 
 prime_status_t prime_platform_read_file(const char *path, void **data, size_t *size)
@@ -187,10 +200,12 @@ prime_status_t prime_platform_read_file(const char *path, void **data, size_t *s
     *size = 0;
     if (!g_root)
         return PRIME_E_UNSUPPORTED;
-    uefi_path(path, name, sizeof(name) / sizeof(name[0]));
+    if (!uefi_path(path, name, sizeof(name) / sizeof(name[0])))
+        return PRIME_E_INVALID;
 
-    if (g_root->Open(g_root, &f, name, EFI_FILE_MODE_READ, 0) != EFI_SUCCESS)
-        return PRIME_E_NOT_FOUND;
+    EFI_STATUS opened = g_root->Open(g_root, &f, name, EFI_FILE_MODE_READ, 0);
+    if (opened != EFI_SUCCESS)
+        return opened == EFI_NOT_FOUND ? PRIME_E_NOT_FOUND : PRIME_E_IO;
 
     prime_status_t st = PRIME_E_IO;
     UINT8 info_buf[SIZE_OF_EFI_FILE_INFO + 512];
@@ -240,7 +255,8 @@ prime_status_t prime_platform_write_file(const char *path, const void *data, siz
 
     if (!g_root)
         return PRIME_E_UNSUPPORTED;
-    uefi_path(path, name, sizeof(name) / sizeof(name[0]));
+    if (!uefi_path(path, name, sizeof(name) / sizeof(name[0])))
+        return PRIME_E_INVALID;
     EFI_STATUS s = g_root->Open(g_root, &f, name,
                                 EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
     if (s != EFI_SUCCESS)

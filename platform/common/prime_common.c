@@ -83,6 +83,20 @@ void prime_platform_lv_setup(void)
 /* ----------------------------------------------------------- main loop --- */
 
 static bool quit_requested;
+static void (*close_handler)(void);
+
+void prime_platform_set_close_handler(void (*handler)(void))
+{
+    close_handler = handler;
+}
+
+void prime_platform_request_close(void)
+{
+    if (close_handler)
+        close_handler();
+    else
+        prime_platform_quit();
+}
 
 void prime_platform_quit(void)
 {

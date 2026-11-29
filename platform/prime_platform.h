@@ -71,6 +71,9 @@ bool prime_platform_poll_key(prime_key_event_t *ev);
 /* Sleep until input arrives or max_ms elapses. */
 void prime_platform_wait(uint32_t max_ms);
 
+/* An application may intercept a window close to confirm unsaved edits. */
+void prime_platform_set_close_handler(void (*handler)(void));
+
 /* Ask the main loop (prime_platform_run) to return. */
 void prime_platform_quit(void);
 bool prime_platform_quit_requested(void);

@@ -90,6 +90,23 @@ static void test_dict_corruption(const uint8_t *good, size_t size)
     prime_dict_t d;
     static const char *const keys[] = { "a", "aa", "aaaa", "abcd", "b", "bn", "中文", "zz" };
 
+    /* Check metadata arithmetic on its own, without constructing a file. */
+    prime_dict_section_t trie = { .count = 1, .size = sizeof(prime_dict_da_unit_t) };
+    prime_dict_section_t link = { .count = 1, .size = 2 };
+    prime_dict_section_t index = { .count = 2, .size = 8 };
+    CHECK(prime_dict_index_sizes_valid(1, 1, &trie, &link, &index));
+    CHECK(!prime_dict_index_sizes_valid(1, 410, &trie, &link, &index));
+    link.size = 4;
+    CHECK(prime_dict_index_sizes_valid(1, 410, &trie, &link, &index));
+    index.count = UINT32_MAX / 4 + 3;
+    CHECK(!prime_dict_index_sizes_valid(index.count - 1, 1, &trie, &link, &index));
+    index.count = index.size = 0;
+    CHECK(!prime_dict_index_sizes_valid(UINT32_MAX, 1, &trie, &link, &index));
+    index.count = 2;
+    index.size = 8;
+    trie.count = link.count = UINT32_MAX / 4 + 2;
+    CHECK(!prime_dict_index_sizes_valid(1, 410, &trie, &link, &index));
+
     /* Truncation and checksum. */
     memcpy(buf, good, size);
     CHECK(prime_dict_open(&d, buf, size - 1, 0) == PRIME_E_FORMAT);
@@ -372,8 +389,16 @@ static const char test_method_ini[] =
 
 #define S(lit) lit, strlen(lit)
 
+static int fail_after = -1;
+
 static void *t_alloc(void *u, size_t n)
 {
+    if (fail_after == 0) {
+        fail_after = -1;
+        return NULL;
+    }
+    if (fail_after > 0)
+        fail_after--;
     (*(int *)u)++;
     return malloc(n);
 }
@@ -924,6 +949,38 @@ void test_phonetic(void)
                                   pdict, psize) == PRIME_OK); /* bad option: ignored */
     CHECK(prime_context_create(e, &ctx) == PRIME_OK);
     prime_context_set_enabled(ctx, true);
+
+    /* Fail a partial selection, then fail the final commit. Both must be
+     * retryable with the original candidate and no duplicate output. */
+    run(ctx, &km, "zhongguoren");
+    fail_after = 0;
+    CHECK(prime_context_select_candidate(ctx, 1) & PRIME_RESULT_NOMEM);
+    CHECK_STR(preedit(ctx), "zhong guo ren");
+    CHECK_STR(page(ctx), "中国人 中国 中");
+    CHECK(prime_context_select_candidate(ctx, 1) & PRIME_RESULT_UPDATE);
+    fail_after = 0;
+    CHECK(prime_context_select_candidate(ctx, 0) & PRIME_RESULT_NOMEM);
+    CHECK_STR(preedit(ctx), "中国ren");
+    size_t pending;
+    prime_context_commit_text(ctx, &pending);
+    CHECK(pending == 0);
+    fail_after = 0;
+    CHECK(prime_context_set_enabled(ctx, false) & PRIME_RESULT_NOMEM);
+    prime_context_get_state(ctx, &st);
+    CHECK(st.enabled && st.composing);
+    CHECK(prime_context_select_candidate(ctx, 0) & PRIME_RESULT_COMMIT);
+    CHECK_STR(prime_context_commit_text(ctx, &pending), "中国人");
+
+    run(ctx, &km, "zhongguoren{Down}");
+    prime_key_event_t comma = { .key = PRIME_KEY_CHAR, .code = ',', .text = ',' };
+    prime_keymap_apply(&km, &comma);
+    fail_after = 0;
+    CHECK(prime_context_process_key(ctx, &comma) & PRIME_RESULT_NOMEM);
+    CHECK_STR(preedit(ctx), "zhong guo ren");
+    prime_context_get_state(ctx, &st);
+    CHECK(st.highlight == 1);
+    CHECK(prime_context_process_key(ctx, &comma) & PRIME_RESULT_COMMIT);
+    CHECK_STR(prime_context_commit_text(ctx, &pending), "中国人，");
 
     /* Sentence first, then words by input length and cost; syllable
      * boundaries of the best path in the preedit. */

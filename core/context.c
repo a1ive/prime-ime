@@ -514,6 +514,8 @@ uint32_t prime_context_set_enabled(prime_context_t *c, bool enabled)
         return 0;
     if (!enabled && composing(c)) {
         r = c->method->cls->commit(c);
+        if (r & PRIME_RESULT_NOMEM)
+            return r;
         engine_reset(c);
         r |= PRIME_RESULT_UPDATE;
         if (c->commit.len)

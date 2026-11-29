@@ -622,7 +622,10 @@ static void build_lattice(prime_context_t *c)
         while (n) {
             uint32_t j = stack[--n];
             const ph_edge_t *g = &s->edge[s->from[j]][j];
-            prime_buf_append(c->engine, &s->sentence, g->text, g->text_len);
+            if (!prime_buf_append(c->engine, &s->sentence, g->text, g->text_len)) {
+                s->sentence.len = 0; /* Never offer an incomplete sentence as a full conversion. */
+                break;
+            }
             s->path_bounds |= g->bounds;
         }
     }
@@ -784,15 +787,25 @@ static uint32_t clear(prime_context_t *c)
     return PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE;
 }
 
-/* Commit the converted text and the rest of the input as typed. */
+/* Reserve the complete result before changing the input state. Allow room
+ * for the punctuation key that can finish a composition in the same call. */
+static uint32_t finish(prime_context_t *c, const char *tail, size_t len)
+{
+    ph_state_t *s = S(c);
+    if (!prime_buf_reserve(c->engine, &c->commit,
+                           s->selected.len + len + PRIME_PUNCT_OUT_MAX + 1))
+        return PRIME_RESULT_CONSUMED | PRIME_RESULT_NOMEM;
+    prime_ctx_commit_append(c, s->selected.data, s->selected.len);
+    prime_ctx_commit_append(c, tail, len);
+    return clear(c);
+}
+
 static uint32_t ph_commit(prime_context_t *c)
 {
     ph_state_t *s = S(c);
     if (!composing(c))
         return 0;
-    prime_ctx_commit_append(c, s->selected.data, s->selected.len);
-    prime_ctx_commit_append(c, s->input + s->consumed, s->len - s->consumed);
-    return clear(c);
+    return finish(c, s->input + s->consumed, s->len - s->consumed);
 }
 
 /* Convert the input covered by candidate index; commit when all is done. */
@@ -805,34 +818,45 @@ static uint32_t ph_select(prime_context_t *c, uint32_t index)
     uint32_t end = k->node;
     if (end <= s->consumed || end > s->len || s->nundo >= PH_MAX_INPUT)
         return 0;
+    if (end == s->len)
+        return finish(c, k->text, k->text_len);
+
+    /* A partial selection redraws the selected prefix and decodes a new
+     * suffix. Reserve its text buffers while the old candidates are valid. */
+    size_t remaining = s->len - end;
+    size_t preedit_size = s->selected.len + k->text_len + 2 * remaining + 1;
+    if (!prime_buf_reserve(c->engine, &s->preedit, preedit_size) ||
+        !prime_buf_reserve(c->engine, &c->preedit, preedit_size) ||
+        !prime_buf_reserve(c->engine, &s->selected, s->selected.len + k->text_len + 1) ||
+        !prime_buf_reserve(c->engine, &s->sentence, remaining * PRIME_DICT_MAX_TEXT_LEN + 1))
+        return PRIME_RESULT_CONSUMED | PRIME_RESULT_NOMEM;
+
     s->undo[s->nundo].consumed = (uint8_t)s->consumed;
     s->undo[s->nundo].text_len = (uint32_t)s->selected.len;
-    s->nundo++;
     prime_buf_append(c->engine, &s->selected, k->text, k->text_len);
+    s->nundo++;
     s->consumed = end;
-    if (s->consumed >= s->len) {
-        prime_ctx_commit_append(c, s->selected.data, s->selected.len);
-        return clear(c);
-    }
     update(c);
     return PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE;
 }
 
-/* Commit what the composition stands for: the highlighted candidate, then
- * the best sentence for whatever is left. */
-static void commit_current(prime_context_t *c)
+/* Commit the highlighted candidate, then the best sentence for the rest. */
+static uint32_t commit_current(prime_context_t *c)
 {
-    for (int guard = 0; composing(c) && guard < PH_MAX_INPUT + 1; guard++) {
-        if (!c->cand_count) {
-            ph_commit(c);
-            return;
-        }
-        uint32_t i = guard == 0 ? c->highlight : 0;
-        if (!ph_select(c, i))
-            ph_select(c, 0);
+    if (!c->cand_count)
+        return ph_commit(c);
+    ph_state_t *s = S(c);
+    const prime_cand_t *k = &c->cands[c->highlight];
+    if (k->node < s->len) {
+        size_t max_tail = (s->len - k->node) * PRIME_DICT_MAX_TEXT_LEN;
+        if (!prime_buf_reserve(c->engine, &c->commit,
+                               s->selected.len + k->text_len + max_tail + PRIME_PUNCT_OUT_MAX + 1))
+            return PRIME_RESULT_CONSUMED | PRIME_RESULT_NOMEM;
     }
-    if (composing(c))
-        ph_commit(c);
+    uint32_t r = ph_select(c, c->highlight);
+    if ((r & PRIME_RESULT_NOMEM) || !composing(c))
+        return r;
+    return c->cand_count ? ph_select(c, 0) : ph_commit(c);
 }
 
 static bool append(ph_state_t *s, char ch)
@@ -856,8 +880,11 @@ static uint32_t type_other_char(prime_context_t *c, uint32_t ch)
     size_t plen;
     bool was_composing = composing(c);
 
-    if (was_composing)
-        commit_current(c);
+    if (was_composing) {
+        uint32_t result = commit_current(c);
+        if (result & PRIME_RESULT_NOMEM)
+            return result;
+    }
     if (!prime_ctx_punct(c, ch, &punct, &plen)) {
         if (!was_composing)
             return 0; /* typed by the application */

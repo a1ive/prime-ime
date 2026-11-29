@@ -15,7 +15,7 @@ void prime_free(prime_engine_t *e, void *p)
         e->host.free(e->host.user, p);
 }
 
-static bool buf_reserve(prime_engine_t *e, prime_buf_t *b, size_t need)
+bool prime_buf_reserve(prime_engine_t *e, prime_buf_t *b, size_t need)
 {
     if (need <= b->cap)
         return true;
@@ -42,7 +42,7 @@ bool prime_buf_set(prime_engine_t *e, prime_buf_t *b, const char *s, size_t n)
 bool prime_buf_append(prime_engine_t *e, prime_buf_t *b, const char *s, size_t n)
 {
     /* Keep one byte for a terminating NUL (convenient for debugging). */
-    if (!buf_reserve(e, b, b->len + n + 1))
+    if (!prime_buf_reserve(e, b, b->len + n + 1))
         return false;
     if (n)
         memmove(b->data + b->len, s, n);

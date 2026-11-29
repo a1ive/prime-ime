@@ -98,6 +98,7 @@ uint32_t prime_engine_find_method(const prime_engine_t *engine, const char *id);
 #define PRIME_RESULT_COMMIT   0x0002u /* text to insert: prime_context_commit_text() */
 #define PRIME_RESULT_UPDATE   0x0004u /* preedit, segments or candidates changed */
 #define PRIME_RESULT_STATE    0x0008u /* IME on/off or input method changed */
+#define PRIME_RESULT_NOMEM    0x0010u /* operation could not finish; retry the key */
 
 typedef enum prime_segment_status {
     PRIME_SEGMENT_INPUT = 0, /* raw input (code, kana) */

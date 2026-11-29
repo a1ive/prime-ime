@@ -31,13 +31,13 @@ void prime_ime_ui_set_font(prime_ime_ui_t *ui, const lv_font_t *font);
  * The prime_textedit that receives commits and shows the preedit. A
  * composition in the previous target is committed there first.
  */
-void prime_ime_ui_set_target(prime_ime_ui_t *ui, lv_obj_t *textedit);
+bool prime_ime_ui_set_target(prime_ime_ui_t *ui, lv_obj_t *textedit);
 
 /* Offer a key to the IME. Returns true if it was consumed. */
 bool prime_ime_ui_key(prime_ime_ui_t *ui, const prime_key_event_t *ev);
 
 /* Commit the composition (as Enter would) into the target. */
-void prime_ime_ui_commit(prime_ime_ui_t *ui);
+bool prime_ime_ui_commit(prime_ime_ui_t *ui);
 
 /* Called after the IME was turned on/off or the method changed. */
 void prime_ime_ui_set_state_cb(prime_ime_ui_t *ui, void (*cb)(void *user), void *user);

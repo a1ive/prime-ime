@@ -274,7 +274,8 @@ static uint32_t table_commit(prime_context_t *c)
 {
     if (!T(c)->input_len)
         return 0;
-    prime_ctx_commit_append(c, T(c)->input, T(c)->input_len);
+    if (!prime_ctx_commit_append(c, T(c)->input, T(c)->input_len))
+        return PRIME_RESULT_CONSUMED | PRIME_RESULT_NOMEM;
     return clear(c);
 }
 

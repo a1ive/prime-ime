@@ -2,7 +2,7 @@
 /* *.dict loading and validation (format: include/prime_dict_format.h). */
 #include <string.h>
 
-#include "prime_dict.h"
+#include "prime_internal.h"
 
 /* Nibble-wise CRC-32: a 16-entry constant table, no mutable state. */
 static const uint32_t crc_nibble[16] = {
@@ -33,6 +33,26 @@ static const prime_dict_section_t *find_section(const prime_dict_header_t *h, co
             return &s[i];
     }
     return NULL;
+}
+
+bool prime_dict_index_sizes_valid(uint32_t keys, uint32_t alphabet_count,
+                                  const prime_dict_section_t *trie,
+                                  const prime_dict_section_t *link,
+                                  const prime_dict_section_t *kidx)
+{
+    /* Widen before multiplying: all on-disk counts and sizes are uint32. */
+    if (!trie->count || trie->size != (uint64_t)trie->count * sizeof(prime_dict_da_unit_t))
+        return false;
+    if (link->count != trie->count)
+        return false;
+    if (link->size == (uint64_t)link->count * 2) {
+        if (alphabet_count > PRIME_DICT_LINK8_MAX_ALPHABET)
+            return false;
+    } else if (link->size != (uint64_t)link->count * 4) {
+        return false;
+    }
+    return keys && kidx->count == (uint64_t)keys + 1 &&
+           kidx->size == (uint64_t)kidx->count * sizeof(uint32_t);
 }
 
 static bool spelling_char(char c)
@@ -152,16 +172,7 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
             return PRIME_E_FORMAT;
     }
 
-    /* Trie: at least the root; sizes must allow int32 arithmetic. */
-    if (trie->count == 0 || trie->count > 0x7fff0000u ||
-        trie->size != trie->count * (uint32_t)sizeof(prime_dict_da_unit_t))
-        return PRIME_E_FORMAT;
-
-    /* Links: one pair per unit; 8-bit pairs only for small alphabets. Their
-     * values are checked where they are used (core/trie.c). */
-    if (link->count != trie->count ||
-        (link->size != link->count * 2u && link->size != link->count * 4u) ||
-        (link->size == link->count * 2u && alph->count > PRIME_DICT_LINK8_MAX_ALPHABET))
+    if (!prime_dict_index_sizes_valid(h->key_count, alph->count, trie, link, kidx))
         return PRIME_E_FORMAT;
 
     /* Entries. */
@@ -177,10 +188,7 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
             return PRIME_E_FORMAT;
     }
 
-    /* Key index: count + 1 monotonic offsets from 0 to the entry count. */
-    if (h->key_count == 0 || kidx->count != h->key_count + 1 ||
-        kidx->size != kidx->count * 4u)
-        return PRIME_E_FORMAT;
+    /* Key index: monotonic offsets from 0 to the entry count. */
     const uint32_t *ki = (const uint32_t *)(p + kidx->offset);
     if (ki[0] != 0 || ki[h->key_count] != entr->count)
         return PRIME_E_FORMAT;

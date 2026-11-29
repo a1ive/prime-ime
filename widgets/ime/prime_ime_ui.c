@@ -14,6 +14,7 @@ struct prime_ime_ui {
     prime_engine_t *engine;
     prime_context_t *ctx;
     lv_obj_t *target;
+    bool commit_pending;
     const lv_font_t *font;
     uint32_t load_ms;
     void (*state_cb)(void *user);
@@ -204,21 +205,34 @@ static void refresh(prime_ime_ui_t *ui)
     update_window(ui);
 }
 
-static void apply(prime_ime_ui_t *ui, uint32_t r)
+/* The core retains the commit until the next mutating call. If the editor
+ * runs out of space, deliver the same bytes before accepting another key. */
+static bool deliver_commit(prime_ime_ui_t *ui)
 {
-    if (r & PRIME_RESULT_COMMIT) {
-        size_t n;
-        const char *t = prime_context_commit_text(ui->ctx, &n);
-        if (ui->target && n) {
-            /* Hide the preedit first so the commit lands at the caret. */
-            prime_textedit_set_preedit(ui->target, "", 0, NULL, 0, 0);
-            prime_textedit_insert(ui->target, t, n);
-        }
+    if (!ui->commit_pending)
+        return true;
+    size_t n;
+    const char *text = prime_context_commit_text(ui->ctx, &n);
+    if (!prime_textedit_insert(ui->target, text, n))
+        return false;
+    ui->commit_pending = false;
+    return true;
+}
+
+static bool apply(prime_ime_ui_t *ui, uint32_t r)
+{
+    if (r & PRIME_RESULT_NOMEM)
+        return false;
+    if ((r & PRIME_RESULT_COMMIT) && ui->target) {
+        ui->commit_pending = true;
+        if (!deliver_commit(ui))
+            return false;
     }
     if (r & (PRIME_RESULT_COMMIT | PRIME_RESULT_UPDATE | PRIME_RESULT_STATE))
         refresh(ui);
     if ((r & PRIME_RESULT_STATE) && ui->state_cb)
         ui->state_cb(ui->state_user);
+    return true;
 }
 
 static void before_click(lv_obj_t *obj, void *user)
@@ -285,11 +299,12 @@ void prime_ime_ui_set_font(prime_ime_ui_t *ui, const lv_font_t *font)
     update_window(ui);
 }
 
-void prime_ime_ui_set_target(prime_ime_ui_t *ui, lv_obj_t *textedit)
+bool prime_ime_ui_set_target(prime_ime_ui_t *ui, lv_obj_t *textedit)
 {
     if (ui->target == textedit)
-        return;
-    prime_ime_ui_commit(ui);
+        return true;
+    if (!prime_ime_ui_commit(ui))
+        return false;
     if (ui->target) {
         prime_textedit_set_preedit(ui->target, "", 0, NULL, 0, 0);
         prime_textedit_set_before_click(ui->target, NULL, NULL);
@@ -298,20 +313,31 @@ void prime_ime_ui_set_target(prime_ime_ui_t *ui, lv_obj_t *textedit)
     if (textedit)
         prime_textedit_set_before_click(textedit, before_click, ui);
     refresh(ui);
+    return true;
 }
 
 bool prime_ime_ui_key(prime_ime_ui_t *ui, const prime_key_event_t *ev)
 {
+    if (ui->commit_pending) {
+        if (!deliver_commit(ui))
+            return true;
+        refresh(ui);
+    }
     uint32_t r = prime_context_process_key(ui->ctx, ev);
     apply(ui, r);
     return (r & PRIME_RESULT_CONSUMED) != 0;
 }
 
-void prime_ime_ui_commit(prime_ime_ui_t *ui)
+bool prime_ime_ui_commit(prime_ime_ui_t *ui)
 {
+    if (ui->commit_pending) {
+        if (!deliver_commit(ui))
+            return false;
+        refresh(ui);
+    }
     if (!prime_ime_ui_composing(ui))
-        return;
-    apply(ui, prime_context_commit(ui->ctx) | PRIME_RESULT_UPDATE);
+        return true;
+    return apply(ui, prime_context_commit(ui->ctx) | PRIME_RESULT_UPDATE);
 }
 
 void prime_ime_ui_set_state_cb(prime_ime_ui_t *ui, void (*cb)(void *user), void *user)
@@ -331,7 +357,7 @@ bool prime_ime_ui_composing(const prime_ime_ui_t *ui)
 {
     prime_state_t st;
     prime_context_get_state(ui->ctx, &st);
-    return st.composing;
+    return ui->commit_pending || st.composing;
 }
 
 uint32_t prime_ime_ui_method_count(const prime_ime_ui_t *ui)

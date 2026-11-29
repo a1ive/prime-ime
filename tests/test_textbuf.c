@@ -171,6 +171,19 @@ void test_textbuf(void)
     free(d);
     prime_textbuf_free(&tb);
 
+    prime_textbuf_init(&tb);
+    CHECK(prime_textbuf_set(&tb, "saved", 5));
+    CHECK(prime_textbuf_insert(&tb, 5, "\nedit", 5));
+    for (int n = 0; n < 2; n++) {
+        test_textbuf_fail_after(n); /* text allocation, then line allocation */
+        CHECK(!prime_textbuf_set(&tb, "new\ndocument", 12));
+        CHECK_STR(text_of(&tb), "saved\nedit");
+        CHECK(lines_ok(&tb) && prime_textbuf_modified(&tb));
+    }
+    CHECK(prime_textbuf_undo(&tb, &cur) && !prime_textbuf_modified(&tb));
+    CHECK_STR(text_of(&tb), "saved");
+    prime_textbuf_free(&tb);
+
     test_textbuf_random();
 }
 

@@ -143,10 +143,16 @@ struct prime_context {
 
 /* ---------------------------------------------------------- helpers */
 
+bool prime_dict_index_sizes_valid(uint32_t keys, uint32_t alphabet_count,
+                                  const prime_dict_section_t *trie,
+                                  const prime_dict_section_t *link,
+                                  const prime_dict_section_t *kidx);
+
 void *prime_alloc(prime_engine_t *e, size_t size);
 void prime_free(prime_engine_t *e, void *p);
 void prime_log(prime_engine_t *e, const char *a, const char *b, const char *c);
 
+bool prime_buf_reserve(prime_engine_t *e, prime_buf_t *b, size_t capacity);
 bool prime_buf_set(prime_engine_t *e, prime_buf_t *b, const char *s, size_t n);
 bool prime_buf_append(prime_engine_t *e, prime_buf_t *b, const char *s, size_t n);
 void prime_buf_free(prime_engine_t *e, prime_buf_t *b);

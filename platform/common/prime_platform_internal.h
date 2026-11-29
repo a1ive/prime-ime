@@ -5,6 +5,9 @@
 
 #include <stddef.h>
 
+/* Deliver a pending window close after earlier keys. */
+void prime_platform_request_close(void);
+
 /* Write one log line to the platform's debug output (console, stderr). */
 void prime_platform_log_sink(const char *line, size_t len);
 

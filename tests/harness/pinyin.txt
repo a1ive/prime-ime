@@ -70,3 +70,6 @@ nihaoA -> 你好A
 ' -> ‘
 # Turning the IME off commits the raw input.
 ni{F12} -> ni
+# Commit the chosen prefix exactly once, including when punctuation finishes the suffix.
+zhongguoren2{Space}. -> 中国人。
+zhongguoren{Down}, -> 中国人，

@@ -122,6 +122,7 @@ static unsigned g_keyq_head, g_keyq_tail;
 
 static int32_t g_mouse_x, g_mouse_y;
 static bool g_mouse_down;
+static bool g_close_pending;
 
 static void keyq_push(const prime_key_event_t *ev)
 {
@@ -145,12 +146,12 @@ static void pump_events(void)
 {
     SDL_Event e;
 
-    while (SDL_PollEvent(&e)) {
+    while (!g_close_pending && SDL_PollEvent(&e)) {
         if (g_renderer)
             SDL_ConvertEventToRenderCoordinates(g_renderer, &e);
         switch (e.type) {
         case SDL_EVENT_QUIT:
-            prime_platform_quit();
+            g_close_pending = true;
             break;
         case SDL_EVENT_KEY_DOWN: {
             prime_key_event_t ev;
@@ -183,8 +184,13 @@ static void pump_events(void)
 bool prime_platform_poll_key(prime_key_event_t *ev)
 {
     pump_events();
-    if (g_keyq_head == g_keyq_tail)
+    if (g_keyq_head == g_keyq_tail) {
+        if (g_close_pending) {
+            g_close_pending = false;
+            prime_platform_request_close();
+        }
         return false;
+    }
     *ev = g_keyq[g_keyq_head];
     g_keyq_head = (g_keyq_head + 1) % KEYQ_SIZE;
     return true;

@@ -277,10 +277,20 @@ static void update_inspector(const prime_key_event_t *ev)
 
 /* ----------------------------------------------------------------- files --- */
 
+static bool valid_path(const char *path)
+{
+    if (strlen(path) < sizeof(app.path))
+        return true;
+    message("Path too long (maximum %u UTF-8 bytes)", (unsigned)sizeof(app.path) - 1);
+    return false;
+}
+
 static bool load_file(const char *path)
 {
     void *data;
     size_t size;
+    if (!valid_path(path))
+        return false;
     prime_status_t st = prime_platform_read_file(path, &data, &size);
 
     if (st == PRIME_E_NOT_FOUND) {
@@ -304,8 +314,12 @@ static bool load_file(const char *path)
         message("Out of memory");
         return false;
     }
-    prime_textedit_set_text(app.editor, text, len);
+    bool loaded = prime_textedit_set_text(app.editor, text, len);
     free(text);
+    if (!loaded) {
+        message("Out of memory");
+        return false;
+    }
     app.fmt = fmt;
     snprintf(app.path, sizeof(app.path), "%s", path);
     message("Opened %s (%u bytes, %u lines, %u ms)", base_name(path), (unsigned)size,
@@ -314,11 +328,11 @@ static bool load_file(const char *path)
     return true;
 }
 
-static bool save_file(void)
+static bool save_file(const char *path)
 {
     size_t len, size;
-    if (app.ime)
-        prime_ime_ui_commit(app.ime);
+    if (!valid_path(path))
+        return false;
     char *text = prime_textedit_get_text(app.editor, &len);
     if (!text) {
         message("Out of memory");
@@ -330,13 +344,14 @@ static bool save_file(void)
         message("Out of memory");
         return false;
     }
-    prime_status_t st = prime_platform_write_file(app.path, data, size);
+    prime_status_t st = prime_platform_write_file(path, data, size);
     free(data);
     if (st != PRIME_OK) {
-        message("Cannot save %s (error %d%s)", app.path, st,
+        message("Cannot save %s (error %d%s)", path, st,
                 st == PRIME_E_IO ? ", read-only media?" : "");
         return false;
     }
+    memmove(app.path, path, strlen(path) + 1);
     prime_textedit_mark_saved(app.editor);
     message("Saved %s (%u bytes)", base_name(app.path), (unsigned)size);
     return true;
@@ -353,39 +368,46 @@ static void new_file(void)
 
 /* --------------------------------------------------------------- dialogs --- */
 
-static void set_target(lv_obj_t *te)
+static bool set_target(lv_obj_t *te)
 {
+    if (app.ime && !prime_ime_ui_set_target(app.ime, te)) {
+        message("Out of memory committing composition");
+        return false;
+    }
     prime_textedit_set_active(app.editor, te == app.editor);
     if (app.dlg_input)
         prime_textedit_set_active(app.dlg_input, te == app.dlg_input);
-    if (app.ime)
-        prime_ime_ui_set_target(app.ime, te);
+    return true;
 }
 
-static void close_dialog(void)
+static bool close_dialog(void)
 {
+    if (!set_target(app.editor))
+        return false;
     app.dlg = DLG_NONE;
     lv_obj_set_hidden(app.dlg_overlay, true);
-    set_target(app.editor);
     update_status();
+    return true;
 }
 
 static void open_dialog(dialog_t kind, const char *title, const char *initial, const char *hint)
 {
+    bool input = kind != DLG_CONFIRM && kind != DLG_HELP;
+    if (input && !prime_textedit_set_text(app.dlg_input, initial, strlen(initial))) {
+        message("Out of memory");
+        return;
+    }
+    if (!set_target(input ? app.dlg_input : NULL))
+        return;
     app.dlg = kind;
     lv_label_set_text(app.dlg_title, title);
     lv_label_set_text(app.dlg_hint, hint);
-    bool input = kind != DLG_CONFIRM && kind != DLG_HELP;
     lv_obj_set_hidden(app.dlg_input, !input);
     lv_obj_set_hidden(app.dlg_overlay, false);
     lv_obj_move_foreground(app.dlg_overlay);
     if (input) {
         lv_obj_set_height(app.dlg_input, prime_textedit_line_height(app.dlg_input));
-        prime_textedit_set_text(app.dlg_input, initial, strlen(initial));
         prime_textedit_select_all(app.dlg_input);
-        set_target(app.dlg_input);
-    } else {
-        set_target(NULL);
     }
 }
 
@@ -416,10 +438,19 @@ static void do_after(after_t after)
 /* Run an action, asking first if there are unsaved changes. */
 static void guarded(after_t after)
 {
-    if (prime_textedit_modified(app.editor))
+    if (prime_textedit_modified(app.editor) || (app.ime && prime_ime_ui_composing(app.ime)))
         confirm(after, "The document has unsaved changes. Discard them?");
     else
         do_after(after);
+}
+
+static void window_close(void)
+{
+    if (app.dlg == DLG_CONFIRM && app.after == AFTER_QUIT)
+        return;
+    if (app.dlg != DLG_NONE && !close_dialog())
+        return;
+    guarded(AFTER_QUIT);
 }
 
 static void find_next(bool forward)
@@ -442,17 +473,18 @@ static void dialog_ready_cb(lv_event_t *e)
     dialog_t kind = app.dlg;
     if (!text)
         return;
-    close_dialog();
+    if (!close_dialog()) {
+        free(text);
+        return;
+    }
     switch (kind) {
     case DLG_OPEN:
         if (len)
             load_file(text);
         break;
     case DLG_SAVE_AS:
-        if (len) {
-            snprintf(app.path, sizeof(app.path), "%s", text);
-            save_file();
-        }
+        if (len)
+            save_file(text);
         break;
     case DLG_FIND:
         snprintf(app.find, sizeof(app.find), "%s", text);
@@ -518,7 +550,7 @@ static bool shortcut(const prime_key_event_t *ev)
             open_dialog(DLG_SAVE_AS, "Save as", app.path[0] ? app.path : "untitled.txt",
                         "Enter: save      Esc: cancel      (relative to EFI\\PRIME\\)");
         else
-            save_file();
+            save_file(app.path);
     } else if (is_ctrl_char(ev, 'q')) {
         guarded(AFTER_QUIT);
     } else if (is_ctrl_char(ev, 'f') || ev->key == PRIME_KEY_F2) {
@@ -559,8 +591,8 @@ static bool key_hook(void *user, const prime_key_event_t *ev)
         uint32_t c = ev->key == PRIME_KEY_CHAR ? ev->code : 0;
         if (c == 'y' || ev->key == PRIME_KEY_ENTER) {
             after_t after = app.after;
-            close_dialog();
-            do_after(after);
+            if (close_dialog())
+                do_after(after);
         } else if (c == 'n' || ev->key == PRIME_KEY_ESCAPE) {
             close_dialog();
         }
@@ -569,6 +601,13 @@ static bool key_hook(void *user, const prime_key_event_t *ev)
 
     /* The IME first: it consumes keys only while composing (and its own
      * toggle / method keys). */
+    if (app.ime && app.dlg == DLG_NONE && !ev->action && is_ctrl_char(ev, 's')) {
+        /* Resolve preedit as Enter would before Save or Save As. */
+        if (!prime_ime_ui_commit(app.ime)) {
+            message("Out of memory saving composition");
+            return true;
+        }
+    }
     if (app.ime && prime_ime_ui_key(app.ime, ev)) {
         update_status();
         return true;
@@ -734,7 +773,9 @@ int prime_app_main(void)
                 app.ime ? (unsigned)prime_ime_ui_load_ms(app.ime) : 0u);
     update_status();
 
+    prime_platform_set_close_handler(window_close);
     prime_platform_run();
+    prime_platform_set_close_handler(NULL);
 
     prime_ime_ui_destroy(app.ime);
     prime_unifont_destroy(app.font);
