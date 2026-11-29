@@ -57,31 +57,54 @@ bool prime_dict_lookup(const prime_dict_t *d, const char *key, size_t len, uint3
     return node != PRIME_DICT_NODE_NONE && prime_dict_node_key(d, node, key_index);
 }
 
+/* LINK fields of unit u (label + 1, 0 = none). u < unit_count. */
+static uint32_t link_first(const prime_dict_t *d, uint32_t u)
+{
+    if (d->link_size == 2)
+        return ((const prime_dict_link8_t *)d->links)[u].first;
+    return ((const prime_dict_link16_t *)d->links)[u].first;
+}
+
+static uint32_t link_next(const prime_dict_t *d, uint32_t u)
+{
+    if (d->link_size == 2)
+        return ((const prime_dict_link8_t *)d->links)[u].next;
+    return ((const prime_dict_link16_t *)d->links)[u].next;
+}
+
+/*
+ * Depth-first walk along the LINK chains: each step goes straight to the
+ * next child instead of probing every label of the alphabet. A child that
+ * fails the check test or a sibling label that does not increase (both
+ * only in a corrupt file) ends the node's chain, so the walk terminates.
+ */
 bool prime_dict_predict(const prime_dict_t *d, uint32_t node, prime_dict_visit_cb cb, void *user)
 {
     struct {
         uint32_t node;
-        uint32_t label;
+        uint32_t label; /* next child label + 1, 0 = done */
     } stack[PRIME_DICT_MAX_KEY_LEN + 1];
     int depth = 0;
 
     if (node >= d->unit_count)
         return true;
     stack[0].node = node;
-    stack[0].label = 0;
+    stack[0].label = link_first(d, node);
     while (depth >= 0) {
         uint32_t s = stack[depth].node;
-        uint32_t l = stack[depth].label;
-        int64_t base = d->units[s].base;
-        /* Past the last label, or past the end of the array: pop. */
-        if (l > d->alphabet_count || base + l >= (int64_t)d->unit_count) {
+        uint32_t enc = stack[depth].label;
+        if (enc == 0) {
             depth--;
             continue;
         }
-        stack[depth].label = l + 1;
+        uint32_t l = enc - 1;
         uint32_t t = child(d, s, l);
-        if (t == PRIME_DICT_NODE_NONE)
+        if (t == PRIME_DICT_NODE_NONE) {
+            stack[depth].label = 0; /* corrupt link */
             continue;
+        }
+        uint32_t next = link_next(d, t);
+        stack[depth].label = next > enc ? next : 0;
         if (l == 0) {
             uint32_t k;
             if (terminal_key(d, t, &k) && !cb(user, k, t, (uint32_t)depth))
@@ -92,7 +115,7 @@ bool prime_dict_predict(const prime_dict_t *d, uint32_t node, prime_dict_visit_c
             continue; /* corrupt: deeper than any valid key */
         depth++;
         stack[depth].node = t;
-        stack[depth].label = 0;
+        stack[depth].label = link_first(d, t);
     }
     return true;
 }

@@ -42,6 +42,7 @@ struct prime_dictbuild {
     /* double array */
     int32_t *base;
     uint32_t *check;
+    uint16_t *lfirst, *lnext; /* LINK pairs: label + 1, 0 = none */
     int32_t *fnext, *fprev; /* free list (circular, -1 when empty) */
     int32_t fhead;
     uint32_t cap;
@@ -101,6 +102,9 @@ static void free_build_state(prime_dictbuild_t *b)
     free(b->alphabet);
     free(b->base);
     free(b->check);
+    free(b->lfirst);
+    free(b->lnext);
+    b->lfirst = b->lnext = NULL;
     free(b->fnext);
     free(b->fprev);
     free(b->keyrec);
@@ -336,11 +340,19 @@ static int da_grow(prime_dictbuild_t *b, uint32_t need)
     int32_t *np = realloc(b->fprev, cap * sizeof(*np));
     if (np)
         b->fprev = np;
-    if (!nb || !nc || !nn || !np)
+    uint16_t *lf = realloc(b->lfirst, cap * sizeof(*lf));
+    if (lf)
+        b->lfirst = lf;
+    uint16_t *ln = realloc(b->lnext, cap * sizeof(*ln));
+    if (ln)
+        b->lnext = ln;
+    if (!nb || !nc || !nn || !np || !lf || !ln)
         return -1;
     for (uint32_t i = b->cap; i < cap; i++) {
         b->base[i] = 0;
         b->check[i] = PRIME_DICT_DA_FREE;
+        b->lfirst[i] = 0;
+        b->lnext[i] = 0;
         if (i == 0) /* the root is never free */
             continue;
         /* append i to the circular free list */
@@ -453,8 +465,11 @@ static int da_build(prime_dictbuild_t *b, uint32_t s, uint32_t lo, uint32_t hi, 
         return -1;
     }
     b->base[s] = (int32_t)base;
-    for (uint32_t i = 0; i < n; i++)
+    b->lfirst[s] = (uint16_t)(lab[0] + 1);
+    for (uint32_t i = 0; i < n; i++) {
         da_use(b, (uint32_t)base + lab[i], s);
+        b->lnext[base + lab[i]] = i + 1 < n ? (uint16_t)(lab[i + 1] + 1) : 0;
+    }
     for (uint32_t i = 0; i < n; i++) {
         uint32_t t = (uint32_t)base + lab[i];
         if (lab[i] == 0) {
@@ -658,9 +673,10 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
         goto out;
     }
     uint32_t nunits = b->used_max + 1;
+    size_t link_size = na <= PRIME_DICT_LINK8_MAX_ALPHABET ? 2 : 4;
 
     /* 6. Serialize. */
-    enum { NSEC = 6 };
+    enum { NSEC = 7 };
     prime_dict_header_t hdr;
     prime_dict_section_t sec[NSEC];
     memset(&hdr, 0, sizeof(hdr));
@@ -686,6 +702,7 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
         { PRIME_DICT_SEC_INFO, b->info.p, b->info.len, 0 },
         { PRIME_DICT_SEC_ALPH, syms, (size_t)na * 4, na },
         { PRIME_DICT_SEC_TRIE, NULL, (size_t)nunits * sizeof(prime_dict_da_unit_t), nunits },
+        { PRIME_DICT_SEC_LINK, NULL, (size_t)nunits * link_size, nunits },
         { PRIME_DICT_SEC_KIDX, kidx, ((size_t)b->nkeys + 1) * 4, b->nkeys + 1 },
         { PRIME_DICT_SEC_ENTR, ents, (size_t)nentries * sizeof(*ents), nentries },
         { PRIME_DICT_SEC_STRS, strs.p, strs.len, 0 },
@@ -712,6 +729,20 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
                     du.base = 0;
                 if (buf_add(&file, &du, sizeof(du)))
                     goto oom;
+            }
+        } else if (parts[i].id == PRIME_DICT_SEC_LINK) {
+            for (uint32_t u = 0; u < nunits; u++) {
+                bool used = u == PRIME_DICT_ROOT || b->check[u] != PRIME_DICT_DA_FREE;
+                uint16_t f = used ? b->lfirst[u] : 0, x = used ? b->lnext[u] : 0;
+                if (link_size == 2) {
+                    prime_dict_link8_t l8 = { (uint8_t)f, (uint8_t)x };
+                    if (buf_add(&file, &l8, sizeof(l8)))
+                        goto oom;
+                } else {
+                    prime_dict_link16_t l16 = { f, x };
+                    if (buf_add(&file, &l16, sizeof(l16)))
+                        goto oom;
+                }
             }
         } else if (parts[i].size && buf_add(&file, parts[i].p, parts[i].size)) {
             goto oom;

@@ -88,7 +88,7 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method wubi86 "wqvb{Space}"
 
 每个按键打印逻辑动作、处理结果、preedit 和当前候选页。用例格式见 `tests/harness/harness.c`。
 
-**词典工具**：`build/sdl/tools/dicttool/dicttool.exe info|lookup|predict build/sdl/stage/dict/wubi86.dict ...`。
+**词典工具**：`build/sdl/tools/dicttool/dicttool.exe info|lookup|predict|bench build/sdl/stage/dict/wubi86.dict ...`（`bench` 测量查找和前缀遍历速度，SDL 预设是 Debug 构建，测性能时请用 Release 构建的 dicttool）。
 
 ## Keyboard Inspector
 

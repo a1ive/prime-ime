@@ -115,7 +115,9 @@ if(PRIME_UEFI)
     BUILD_ALWAYS ON
     BUILD_BYPRODUCTS "${PRIME_DICTTOOL}"
     USES_TERMINAL_BUILD ON)
-  set(PRIME_DICTTOOL_DEP dicttool_host)
+  # Target plus file dependency: dictionaries are rebuilt when dicttool
+  # (and thus possibly the format) changes.
+  set(PRIME_DICTTOOL_DEP dicttool_host "${PRIME_DICTTOOL}")
 else()
   add_subdirectory(tools/dicttool)
   set(PRIME_DICTTOOL "$<TARGET_FILE:dicttool>")

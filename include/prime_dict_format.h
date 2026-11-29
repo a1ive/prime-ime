@@ -22,6 +22,13 @@
  *         iff t == base[s] + l, t != 0 and check[t] == s. Unused units have
  *         check == PRIME_DICT_DA_FREE. The child with label 0 is a terminal:
  *         its base is the key index.
+ *   LINK  child / sibling links, one pair per TRIE unit, so that the
+ *         children of a node can be listed without probing every label:
+ *         `first` is the smallest child label of the unit + 1, `next` is
+ *         the next larger label among the unit's siblings + 1; 0 means
+ *         none. uint8 pairs (prime_dict_link8_t) when the alphabet has at
+ *         most PRIME_DICT_LINK8_MAX_ALPHABET symbols, else uint16 pairs
+ *         (prime_dict_link16_t); the element size is size / count.
  *   KIDX  uint32[key_count + 1]: the entries of key k are
  *         [kidx[k], kidx[k + 1]); kidx[0] == 0 and kidx[key_count] ==
  *         entry count. Keys are numbered in lexicographic label order.
@@ -40,7 +47,7 @@
 
 #define PRIME_DICT_MAGIC "PRIMEDIC"
 #define PRIME_DICT_MAGIC_LEN 8
-#define PRIME_DICT_VERSION 1
+#define PRIME_DICT_VERSION 2
 #define PRIME_DICT_HEADER_SIZE 64
 #define PRIME_DICT_SECTION_SIZE 16
 #define PRIME_DICT_BYTE_ORDER 0x01020304u
@@ -50,8 +57,10 @@
 #define PRIME_DICT_MAX_KEY_LEN 64
 /* Longest entry text, in bytes. */
 #define PRIME_DICT_MAX_TEXT_LEN 255
-/* Largest alphabet (labels 1..65535). */
-#define PRIME_DICT_MAX_ALPHABET 65535u
+/* Largest alphabet (labels 1..65534, so that label + 1 fits in a LINK). */
+#define PRIME_DICT_MAX_ALPHABET 65534u
+/* Largest alphabet with 8-bit LINK pairs. */
+#define PRIME_DICT_LINK8_MAX_ALPHABET 254u
 
 #define PRIME_DICT_DA_FREE 0xffffffffu
 
@@ -66,6 +75,7 @@
 #define PRIME_DICT_SEC_INFO PRIME_DICT_FOURCC('I', 'N', 'F', 'O')
 #define PRIME_DICT_SEC_ALPH PRIME_DICT_FOURCC('A', 'L', 'P', 'H')
 #define PRIME_DICT_SEC_TRIE PRIME_DICT_FOURCC('T', 'R', 'I', 'E')
+#define PRIME_DICT_SEC_LINK PRIME_DICT_FOURCC('L', 'I', 'N', 'K')
 #define PRIME_DICT_SEC_KIDX PRIME_DICT_FOURCC('K', 'I', 'D', 'X')
 #define PRIME_DICT_SEC_ENTR PRIME_DICT_FOURCC('E', 'N', 'T', 'R')
 #define PRIME_DICT_SEC_STRS PRIME_DICT_FOURCC('S', 'T', 'R', 'S')
@@ -98,6 +108,16 @@ typedef struct prime_dict_da_unit {
     uint32_t check;
 } prime_dict_da_unit_t;
 
+typedef struct prime_dict_link8 {
+    uint8_t first; /* smallest child label + 1, 0 = no children */
+    uint8_t next;  /* next sibling label + 1, 0 = last sibling */
+} prime_dict_link8_t;
+
+typedef struct prime_dict_link16 {
+    uint16_t first;
+    uint16_t next;
+} prime_dict_link16_t;
+
 typedef struct prime_dict_entry {
     uint32_t text;    /* offset into STRS */
     uint16_t cost;    /* lower is better; ~500 * -ln(p) */
@@ -110,6 +130,8 @@ _Static_assert(sizeof(prime_dict_header_t) == PRIME_DICT_HEADER_SIZE, "header si
 _Static_assert(sizeof(prime_dict_section_t) == PRIME_DICT_SECTION_SIZE, "section size");
 _Static_assert(sizeof(prime_dict_da_unit_t) == 8, "unit size");
 _Static_assert(sizeof(prime_dict_entry_t) == 8, "entry size");
+_Static_assert(sizeof(prime_dict_link8_t) == 2, "link8 size");
+_Static_assert(sizeof(prime_dict_link16_t) == 4, "link16 size");
 #endif
 
 #endif

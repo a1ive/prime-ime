@@ -81,10 +81,11 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
     const prime_dict_section_t *info = find_section(h, p, PRIME_DICT_SEC_INFO);
     const prime_dict_section_t *alph = find_section(h, p, PRIME_DICT_SEC_ALPH);
     const prime_dict_section_t *trie = find_section(h, p, PRIME_DICT_SEC_TRIE);
+    const prime_dict_section_t *link = find_section(h, p, PRIME_DICT_SEC_LINK);
     const prime_dict_section_t *kidx = find_section(h, p, PRIME_DICT_SEC_KIDX);
     const prime_dict_section_t *entr = find_section(h, p, PRIME_DICT_SEC_ENTR);
     const prime_dict_section_t *strs = find_section(h, p, PRIME_DICT_SEC_STRS);
-    if (!alph || !trie || !kidx || !entr || !strs)
+    if (!alph || !trie || !link || !kidx || !entr || !strs)
         return PRIME_E_FORMAT;
 
     /* Alphabet: strictly ascending valid code points. */
@@ -102,6 +103,13 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
     /* Trie: at least the root; sizes must allow int32 arithmetic. */
     if (trie->count == 0 || trie->count > 0x7fff0000u ||
         trie->size != trie->count * (uint32_t)sizeof(prime_dict_da_unit_t))
+        return PRIME_E_FORMAT;
+
+    /* Links: one pair per unit; 8-bit pairs only for small alphabets. Their
+     * values are checked where they are used (core/trie.c). */
+    if (link->count != trie->count ||
+        (link->size != link->count * 2u && link->size != link->count * 4u) ||
+        (link->size == link->count * 2u && alph->count > PRIME_DICT_LINK8_MAX_ALPHABET))
         return PRIME_E_FORMAT;
 
     /* Entries. */
@@ -138,6 +146,8 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
     d->alphabet_count = alph->count;
     d->units = (const prime_dict_da_unit_t *)(p + trie->offset);
     d->unit_count = trie->count;
+    d->links = p + link->offset;
+    d->link_size = link->size / link->count;
     d->key_index = ki;
     d->entries = ent;
     d->entry_count = entr->count;

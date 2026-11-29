@@ -34,6 +34,8 @@ typedef struct prime_dict {
     uint32_t alphabet_count;
     const prime_dict_da_unit_t *units;
     uint32_t unit_count;
+    const void *links;   /* prime_dict_link8_t or prime_dict_link16_t [unit_count] */
+    uint32_t link_size;  /* 2 or 4 */
     const uint32_t *key_index;
     const uint8_t *entries;
     uint32_t entry_count;

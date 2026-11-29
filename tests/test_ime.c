@@ -138,6 +138,129 @@ static void test_dict_corruption(const uint8_t *good, size_t size)
     free(buf);
 }
 
+/* ------------------------------------------- prefix enumeration (LINK) */
+
+static char *dupstr(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *p = malloc(n);
+    if (p)
+        memcpy(p, s, n);
+    return p;
+}
+
+static int cmp_str(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+typedef struct {
+    const prime_dict_t *d;
+    char **got;
+    size_t n, cap;
+    bool depth_ok;
+    size_t prefix_syms;
+} collect_t;
+
+static bool collect_cb(void *user, uint32_t key, uint32_t node, uint32_t depth)
+{
+    collect_t *c = user;
+    char path[PRIME_DICT_MAX_KEY_LEN * 4 + 1];
+    size_t len = prime_dict_node_path(c->d, node, path, sizeof(path));
+    uint32_t k;
+    c->depth_ok &= prime_utf8_count(path, len) == c->prefix_syms + depth;
+    c->depth_ok &= prime_dict_lookup(c->d, path, len, &k) && k == key;
+    if (c->n < c->cap)
+        c->got[c->n] = dupstr(path);
+    c->n++;
+    return true;
+}
+
+/*
+ * Random keys over nsym symbols: prefix enumeration must return exactly
+ * the keys with that prefix, in code point order, with correct depths.
+ * nsym <= 254 gives 8-bit LINK pairs, larger alphabets 16-bit pairs.
+ */
+static void test_predict_random(uint32_t nsym, uint32_t nkeys, unsigned seed)
+{
+    char **keys = calloc(nkeys, sizeof(*keys));
+    size_t tsv_cap = (size_t)nkeys * 32 + 64, tsv_len = 0;
+    char *tsv = malloc(tsv_cap);
+
+    for (uint32_t i = 0; i < nkeys; i++) {
+        char k[64];
+        size_t kl = 0;
+        seed = seed * 1103515245u + 12345u;
+        uint32_t len = 1 + (seed >> 16) % 5;
+        for (uint32_t j = 0; j < len; j++) {
+            seed = seed * 1103515245u + 12345u;
+            /* Skewed: low symbols are common, so prefixes share subtrees. */
+            uint32_t r = (seed >> 8) % nsym;
+            uint32_t sym = r % (j == 0 ? nsym : 1 + nsym / 4);
+            kl += prime_utf8_encode(0x4e00 + sym, k + kl);
+        }
+        k[kl] = '\0';
+        keys[i] = dupstr(k);
+    }
+    qsort(keys, nkeys, sizeof(*keys), cmp_str);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < nkeys; i++) {
+        if (n && strcmp(keys[n - 1], keys[i]) == 0) {
+            free(keys[i]);
+            continue;
+        }
+        keys[n++] = keys[i];
+    }
+    for (uint32_t i = 0; i < n; i++)
+        tsv_len += (size_t)snprintf(tsv + tsv_len, tsv_cap - tsv_len, "%s\tx%u\t%u\n", keys[i],
+                                    i, i % 1000);
+
+    size_t size;
+    void *data = build_dict(tsv, &size);
+    prime_dict_t d;
+    CHECK(data && prime_dict_open(&d, data, size, PRIME_DICT_OPEN_VERIFY_CHECKSUM) == PRIME_OK);
+    if (!data) {
+        free(tsv);
+        return;
+    }
+    CHECK(d.link_size == (d.alphabet_count <= PRIME_DICT_LINK8_MAX_ALPHABET ? 2u : 4u));
+
+    /* Prefixes: the empty key and every key of up to two symbols. */
+    char **got = calloc(n, sizeof(*got));
+    unsigned mismatches = 0, prefixes = 0;
+    for (int64_t pi = -1; pi < (int64_t)n; pi++) {
+        const char *prefix = pi < 0 ? "" : keys[pi];
+        size_t plen = strlen(prefix);
+        size_t psyms = prime_utf8_count(prefix, plen);
+        if (psyms > 2)
+            continue;
+        prefixes++;
+        uint32_t node = prime_dict_walk(&d, PRIME_DICT_ROOT, prefix, plen);
+        collect_t c = { &d, got, 0, n, true, psyms };
+        prime_dict_predict(&d, node, collect_cb, &c);
+        /* Expected: the sorted keys that start with prefix. */
+        size_t e = 0;
+        bool ok = c.depth_ok;
+        for (uint32_t i = 0; i < n; i++) {
+            if (strncmp(keys[i], prefix, plen) != 0)
+                continue;
+            ok &= e < c.n && strcmp(got[e], keys[i]) == 0;
+            e++;
+        }
+        ok &= e == c.n;
+        mismatches += !ok;
+        for (size_t i = 0; i < c.n && i < n; i++)
+            free(got[i]);
+    }
+    CHECK(prefixes > 1 && mismatches == 0);
+    free(got);
+    for (uint32_t i = 0; i < n; i++)
+        free(keys[i]);
+    free(keys);
+    free(tsv);
+    free(data);
+}
+
 void test_dict(void)
 {
     size_t size;
@@ -218,6 +341,11 @@ void test_dict(void)
 
     test_dict_corruption(data, size);
     free(data);
+
+    test_predict_random(20, 2000, 1);    /* 8-bit links */
+    test_predict_random(254, 4000, 2);   /* largest alphabet with 8-bit links */
+    test_predict_random(410, 6000, 3);   /* 16-bit links (pinyin-sized) */
+    test_predict_random(3000, 6000, 4);
 }
 
 /* ----------------------------------------------------------- IME core */

@@ -6,12 +6,14 @@
  *   dicttool info FILE.dict
  *   dicttool lookup FILE.dict KEY...
  *   dicttool predict FILE.dict PREFIX [LIMIT]
+ *   dicttool bench FILE.dict          time lookups and prefix enumeration
  *
  * IN.tsv is written by tools/dictgen/dictgen.py (format: dictbuild.h).
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "dictbuild.h"
 #include "prime_dict.h"
@@ -22,7 +24,8 @@ static void usage(void)
             "usage: dicttool build [-k table] -o OUT.dict IN.tsv\n"
             "       dicttool info FILE.dict\n"
             "       dicttool lookup FILE.dict KEY...\n"
-            "       dicttool predict FILE.dict PREFIX [LIMIT]\n");
+            "       dicttool predict FILE.dict PREFIX [LIMIT]\n"
+            "       dicttool bench FILE.dict\n");
     exit(2);
 }
 
@@ -147,6 +150,69 @@ static bool predict_cb(void *user, uint32_t key, uint32_t node, uint32_t depth)
     return --c->left > 0;
 }
 
+static bool count_cb(void *user, uint32_t key, uint32_t node, uint32_t depth)
+{
+    (void)key;
+    (void)node;
+    (void)depth;
+    (*(uint64_t *)user)++;
+    return true;
+}
+
+static double seconds(clock_t t0)
+{
+    return (double)(clock() - t0) / CLOCKS_PER_SEC;
+}
+
+/* Enumerate the whole trie, then every one-symbol prefix (what a table
+ * method does for the first code character), then look every key up. */
+static void bench(const prime_dict_t *d)
+{
+    uint64_t n = 0;
+    int rounds = 0;
+    clock_t t0 = clock();
+    do {
+        prime_dict_predict(d, PRIME_DICT_ROOT, count_cb, &n);
+        rounds++;
+    } while (seconds(t0) < 1.0);
+    double t = seconds(t0);
+    printf("full enumeration: %.2f ms (%llu keys), %.1f ns/key\n", t * 1000 / rounds,
+           (unsigned long long)(n / (uint64_t)rounds), t * 1e9 / (double)n);
+
+    rounds = 0;
+    t0 = clock();
+    do {
+        for (uint32_t l = 1; l <= d->alphabet_count; l++) {
+            uint32_t node = prime_dict_step(d, PRIME_DICT_ROOT, prime_dict_symbol(d, l));
+            if (node != PRIME_DICT_NODE_NONE)
+                prime_dict_predict(d, node, count_cb, &n);
+        }
+        rounds++;
+    } while (seconds(t0) < 1.0);
+    t = seconds(t0);
+    printf("one-symbol prefixes: %.3f ms per prefix on average\n",
+           t * 1000 / rounds / d->alphabet_count);
+
+    /* Spell every key from its terminal node, then look it up. */
+    char path[PRIME_DICT_MAX_KEY_LEN * 4 + 1];
+    uint64_t found = 0;
+    rounds = 0;
+    t0 = clock();
+    do {
+        for (uint32_t u = 0; u < d->unit_count; u++) {
+            uint32_t key;
+            if (!prime_dict_node_key(d, u, &key))
+                continue;
+            size_t len = prime_dict_node_path(d, u, path, sizeof(path));
+            found += prime_dict_lookup(d, path, len, &key);
+        }
+        rounds++;
+    } while (seconds(t0) < 1.0);
+    t = seconds(t0);
+    printf("spell + lookup every key: %.1f ns/key (%llu keys)\n", t * 1e9 / (double)found,
+           (unsigned long long)(found / (uint64_t)rounds));
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -163,10 +229,10 @@ int main(int argc, char **argv)
         return 1;
     int rc = 0;
     if (!strcmp(cmd, "info")) {
-        printf("kind %u, %u keys, %u entries, %u symbols, %u trie units, max key %u, "
-               "%zu bytes\n",
+        printf("kind %u, %u keys, %u entries, %u symbols, %u trie units, %u-byte links, "
+               "max key %u, %zu bytes\n",
                d.kind, d.key_count, d.entry_count, d.alphabet_count, d.unit_count,
-               d.max_key_len, d.size);
+               d.link_size, d.max_key_len, d.size);
         fwrite(d.info, 1, d.info_size, stdout);
     } else if (!strcmp(cmd, "lookup")) {
         for (int i = 3; i < argc; i++) {
@@ -179,6 +245,8 @@ int main(int argc, char **argv)
                 rc = 1;
             }
         }
+    } else if (!strcmp(cmd, "bench")) {
+        bench(&d);
     } else if (!strcmp(cmd, "predict")) {
         predict_ctx_t c = { &d, argc > 4 ? atol(argv[4]) : 20 };
         uint32_t node = prime_dict_walk(&d, PRIME_DICT_ROOT, argv[3], strlen(argv[3]));
