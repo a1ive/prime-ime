@@ -15,6 +15,11 @@ Sub-commands:
   rime-table   A Rime table dictionary (*.dict.yaml with text / code /
                weight columns), e.g. rime-wubi, rime-cangjie, rime-quick.
                Lines commented out with '#' are skipped, as Rime does.
+               import_tables are read from the input's directory (and
+               --import-dir). --vocabulary weighs unweighted entries by
+               their text (use_preset_vocabulary, characters only: the
+               phrase encoder is not implemented); --xform rewrites codes
+               (Quick: the first and last Cangjie codes).
 
   rime-pinyin  A Rime script dictionary with space-separated syllable codes
                (luna_pinyin.dict.yaml) plus a preset vocabulary without
@@ -24,6 +29,12 @@ Sub-commands:
 
     dictgen.py rime-pinyin luna_pinyin.dict.yaml --vocabulary essay.txt \
         --opencc OpenCC/data/dictionary -o pinyin.tsv
+
+               The same path builds other script dictionaries: import_tables
+               are followed; --strip-tones drops tone digits (jyut6ping3);
+               --spelling zhuyin-dachen respells each pinyin syllable as the
+               Dachen keys of its Zhuyin (rime-bopomofo zhuyin.yaml);
+               --corrections none omits the pinyin spelling aliases.
 
                Reading assignment follows librime's EntryCollector /
                ScriptEncoder (src/rime/dict/entry_collector.cc,
@@ -99,6 +110,7 @@ def parse_rime_header(lines):
     start = None
     in_header = False
     in_columns = False
+    in_imports = False
     for i, line in enumerate(lines):
         s = line.rstrip("\r\n")
         if not in_header:
@@ -114,6 +126,12 @@ def parse_rime_header(lines):
                 header["columns"].append(m.group(1))
                 continue
             in_columns = False
+        if in_imports:
+            m = re.match(r"^\s+-\s*([\w.]+)", s)
+            if m:
+                header["import_tables"].append(m.group(1))
+                continue
+            in_imports = False
         m = re.match(r"^(\w+):\s*(.*?)\s*$", s)
         if not m:
             continue
@@ -122,7 +140,8 @@ def parse_rime_header(lines):
             header["columns"] = []
             in_columns = True
         elif key == "import_tables":
-            raise SystemExit("dictgen: import_tables is not supported")
+            header["import_tables"] = []
+            in_imports = True
         else:
             header[key] = value.strip("\"'")
     if start is None:
@@ -197,13 +216,49 @@ def write_tsv(path, info, entries, aliases=()):
     os.replace(tmp, path)
 
 
+def find_rime_dict(name, dirs):
+    for d in dirs:
+        path = os.path.join(d, name + ".dict.yaml")
+        if os.path.exists(path):
+            return path
+    raise SystemExit("dictgen: import_tables: %s.dict.yaml not found in %s" % (name, dirs))
+
+
+def load_rime_tables(path, dirs):
+    """A dictionary and its import_tables (recursively), in Rime's order:
+    the dictionary's own entries first, then each imported table."""
+    header, entries = load_rime_table(path)
+    for name in header.get("import_tables", []):
+        entries += load_rime_tables(find_rime_dict(name, dirs), dirs)[1]
+    return header, entries
+
+
 def cmd_rime_table(args):
-    header, entries = load_rime_table(args.input)
+    dirs = [os.path.dirname(os.path.abspath(args.input))] + (args.import_dir or [])
+    header, entries = load_rime_tables(args.input, dirs)
     if args.lowercase:
         entries = [(c.lower(), t, w) for c, t, w in entries]
+    for pattern, repl in args.xform or []:
+        rx = re.compile(pattern)
+        entries = [(rx.sub(repl, c), t, w) for c, t, w in entries]
     if args.exclude:
         rx = re.compile(args.exclude)
         entries = [e for e in entries if not rx.search(e[0])]
+    if args.vocabulary:
+        # use_preset_vocabulary: unweighted entries take the vocabulary weight
+        # of their text (librime EntryCollector). Phrases are not encoded.
+        vocab = load_vocabulary(args.vocabulary)
+        entries = [(c, t, vocab.get(t) if w is None else w) for c, t, w in entries]
+    # Keep the first spelling of a repeated code/text pair (dicttool does too),
+    # but with the best weight any of its sources gave.
+    best = {}
+    for c, t, w in entries:
+        k = (c, t)
+        if k not in best or (w or 0) > (best[k] or 0):
+            best[k] = w
+    seen = set()
+    entries = [(c, t, best[(c, t)]) for c, t, _ in entries
+               if (c, t) not in seen and not seen.add((c, t))]
     entries = weights_to_costs(entries)
 
     name = args.name or header.get("name") or os.path.basename(args.input).split(".")[0]
@@ -217,6 +272,8 @@ def cmd_rime_table(args):
         info.append(("upstream_commit", commit))
     if args.license:
         info.append(("license", args.license))
+    if args.vocabulary_source:
+        info.append(("vocabulary", args.vocabulary_source))
     info.append(("generator", "PRIME dictgen (tools/dictgen/dictgen.py)"))
     write_tsv(args.output, info, entries)
     print("dictgen: %s: %d entries" % (args.output, len(entries)))
@@ -478,8 +535,64 @@ def pinyin_aliases(syllables):
     return out
 
 
+# rime-bopomofo zhuyin.yaml pinyin_to_zhuyin (toneless subset, in order):
+# Zhuyin as one ASCII letter per symbol, then the Dachen keyboard
+# (keymap_bopomofo). Z C S = zh ch sh; A I O U = ai ei ao ou; M N K G R =
+# an en ang eng er; E = ê; v = ü.
+ZHUYIN_XFORMS = [
+    (r"iu", "iou"), (r"ui", "uei"), (r"ong", "ung"), (r"^yi?", "i"), (r"^wu?", "u"),
+    (r"iu", "v"), (r"^([jqx])u", r"\1v"), (r"([iuv])n", r"\1en"),
+    (r"^zhi?", "Z"), (r"^chi?", "C"), (r"^shi?", "S"), (r"^([zcsr])i", r"\1"),
+    (r"ai", "A"), (r"ei", "I"), (r"ao", "O"), (r"ou", "U"), (r"ang", "K"), (r"eng", "G"),
+    (r"an", "M"), (r"en", "N"), (r"er", "R"), (r"eh", "E"), (r"([iv])e", r"\1E"),
+]
+ZHUYIN_DACHEN = str.maketrans("bpmfdtnlgkhjqxZCSrzcsiuvaoeEAIOUMNKGR",
+                              "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/-")
+
+
+def zhuyin_dachen(syllable):
+    """Dachen keys of a toneless pinyin syllable (ni -> su, zhong -> 5j/)."""
+    s = syllable
+    for rx, rep in ZHUYIN_XFORMS:
+        s = re.sub(rx, rep, s)
+    if not re.fullmatch(r"[bpmfdtnlgkhjqxZCSrzcsiuvaoeEAIOUMNKGR]+", s):
+        raise SystemExit("dictgen: no Zhuyin for pinyin '%s' (%s)" % (syllable, s))
+    return s.translate(ZHUYIN_DACHEN)
+
+
+def load_rime_scripts(path, dirs):
+    """A script dictionary and its import_tables, the dictionary first."""
+    header, rows = load_rime_script(path)
+    for name in header.get("import_tables", []):
+        rows += load_rime_scripts(find_rime_dict(name, dirs), dirs)[1]
+    return header, rows
+
+
+def strip_tones(rows):
+    """Drop tone digits (jyutping nei5 hou2 -> nei hou); tones are optional."""
+    return [(t, " ".join(re.sub(r"[0-9]+$", "", s) for s in c.split()), w) for t, c, w in rows]
+
+
+def best_weights(entries):
+    """One entry per (text, code), with the largest weight, in first order."""
+    best = {}
+    for text, code, w in entries:
+        k = (text, code)
+        if k not in best or w > best[k]:
+            best[k] = w
+    out = []
+    for text, code, _ in entries:
+        w = best.pop((text, code), None)
+        if w is not None:
+            out.append((text, code, w))
+    return out
+
+
 def cmd_rime_pinyin(args):
-    header, rows = load_rime_script(args.input)
+    dirs = [os.path.dirname(os.path.abspath(args.input))]
+    header, rows = load_rime_scripts(args.input, dirs)
+    if args.strip_tones:
+        rows = strip_tones(rows)
     vocab = load_vocabulary(args.vocabulary) if args.vocabulary else {}
     t2s = T2S(args.opencc) if args.opencc else None
     if t2s and args.vocabulary_simplified:
@@ -488,11 +601,19 @@ def cmd_rime_pinyin(args):
         entries = collect_readings(rows, vocab)
         if t2s:
             entries = to_simplified(entries, t2s)
+    if args.spelling == "zhuyin-dachen":
+        # Syllables with one Zhuyin spelling (wong, weng: ㄨㄥ) merge below.
+        keys = {}
+        entries = [(t, " ".join(keys.setdefault(s, zhuyin_dachen(s)) for s in c.split(" ")), w)
+                   for t, c, w in entries]
+    if args.strip_tones or args.spelling != "pinyin":
+        entries = best_weights(entries)
 
     syllables = set()
     for text, code, _ in entries:
         for s in code.split(" "):
-            if not re.fullmatch(r"[a-z]+", s):
+            # SYLL spellings: printable ASCII other than space and '.
+            if not re.fullmatch(r"[!-&(-~]{1,15}", s):
                 raise SystemExit("dictgen: %s: invalid syllable '%s'" % (text, s))
             syllables.add(s)
     if args.min_phrase_weight:
@@ -524,7 +645,8 @@ def cmd_rime_pinyin(args):
     if args.license:
         info.append(("license", args.license))
     info.append(("generator", "PRIME dictgen (tools/dictgen/dictgen.py)"))
-    write_tsv(args.output, info, costed, pinyin_aliases(syllables))
+    aliases = pinyin_aliases(syllables) if args.corrections == "pinyin" else []
+    write_tsv(args.output, info, costed, aliases)
     print("dictgen: %s: %d entries, %d syllables" % (args.output, len(costed), len(syllables)))
 
 
@@ -539,6 +661,12 @@ def main(argv=None):
     rt.add_argument("--license", help="SPDX license id of the data")
     rt.add_argument("--exclude", help="drop codes matching this regular expression")
     rt.add_argument("--lowercase", action="store_true", help="fold codes to lower case")
+    rt.add_argument("--xform", nargs=2, action="append", metavar=("PATTERN", "REPLACEMENT"),
+                    help="rewrite codes (Python re.sub, applied before --exclude)")
+    rt.add_argument("--import-dir", action="append",
+                    help="more directories searched for import_tables")
+    rt.add_argument("--vocabulary", help="preset vocabulary (essay.txt) for unweighted entries")
+    rt.add_argument("--vocabulary-source", help="vocabulary project name for INFO")
     rt.set_defaults(func=cmd_rime_table)
     rp = sub.add_parser("rime-pinyin", help="Rime script dictionary + vocabulary")
     rp.add_argument("input", help="luna_pinyin.dict.yaml")
@@ -552,6 +680,12 @@ def main(argv=None):
                     help="drop phrases (2+ syllables) lighter than this")
     rp.add_argument("--max-phrase-length", type=int, default=0,
                     help="drop phrases longer than this many syllables")
+    rp.add_argument("--strip-tones", action="store_true",
+                    help="drop tone digits from syllables (jyut6ping3)")
+    rp.add_argument("--corrections", choices=("pinyin", "none"), default="pinyin",
+                    help="spelling corrections written as syllable aliases")
+    rp.add_argument("--spelling", choices=("pinyin", "zhuyin-dachen"), default="pinyin",
+                    help="how syllables are typed: as written, or as Zhuyin on the Dachen layout")
     rp.add_argument("--name")
     rp.add_argument("--source")
     rp.add_argument("--license")

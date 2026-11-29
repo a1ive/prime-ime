@@ -417,19 +417,24 @@ static void t_log(void *u, const char *msg)
     snprintf(g_log, sizeof(g_log), "%s", msg);
 }
 
-/* In-memory files: methods/t.ini (plus "dictionary = dict/t.dict") and
- * dict/t.dict. */
+/* In-memory files: methods/t.ini (plus "dictionary = dict/t.dict"),
+ * dict/t.dict and methods/bad.ini, whose dictionary does not exist. */
+static const char bad_method_ini[] = "[method]\nid = bad\nengine = table\n"
+                                     "dictionary = dict/none.dict\n";
 static struct {
     const char *path;
     const void *data;
     size_t size;
-} g_files[2] = { { "methods/t.ini", NULL, 0 }, { "dict/t.dict", NULL, 0 } };
-static int g_open_files;
+} g_files[3] = { { "methods/t.ini", NULL, 0 }, { "dict/t.dict", NULL, 0 },
+                 { "methods/bad.ini", bad_method_ini, sizeof(bad_method_ini) - 1 } };
+static int g_open_files, g_dict_reads;
 
 static prime_status_t t_read(void *u, const char *path, void **data, size_t *size)
 {
     (void)u;
-    for (int i = 0; i < 2; i++) {
+    if (!strncmp(path, "dict/", 5))
+        g_dict_reads++;
+    for (int i = 0; i < 3; i++) {
         if (strcmp(path, g_files[i].path) != 0)
             continue;
         const char *extra = i == 0 ? "[method]\ndictionary = dict/t.dict\n" : "";
@@ -700,6 +705,71 @@ void test_ime(void)
     CHECK(st.enabled);
     CHECK_STR(run(ctx, &km, "b "), "了");
     prime_context_destroy(ctx);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    CHECK(allocs == 0 && g_open_files == 0);
+
+    /* Dictionaries open on first use; a method that cannot open is skipped. */
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    g_dict_reads = 0;
+    cfg = "[ime]\nmethods = bad, t\nenabled = yes\n";
+    CHECK(prime_engine_load_config(e, S(cfg)) == PRIME_OK);
+    CHECK(prime_engine_method_count(e) == 2);
+    CHECK(g_dict_reads == 0);
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    CHECK(g_dict_reads == 2); /* bad (missing), then t */
+    prime_context_get_state(ctx, &st);
+    CHECK(st.method == 1);
+    CHECK(prime_context_set_method(ctx, 0) == PRIME_E_NOT_FOUND);
+    CHECK(prime_engine_open_method(e, 0) == PRIME_E_NOT_FOUND);
+    CHECK(g_dict_reads == 2); /* not retried */
+    prime_key_event_t next = { .action = PRIME_ACTION_METHOD_NEXT };
+    CHECK(prime_context_process_key(ctx, &next) & PRIME_RESULT_CONSUMED);
+    prime_context_get_state(ctx, &st);
+    CHECK(st.method == 1);
+    CHECK_STR(run(ctx, &km, "b "), "了");
+    prime_context_destroy(ctx);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    CHECK(allocs == 0 && g_open_files == 0);
+
+    /* [preedit] shows input keys as radicals, also in completion hints. */
+    host.read_file = NULL;
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=cj\nengine=table\n"
+                                       "[table]\ncompletion = true\n"
+                                       "[preedit]\na = 日\nb = 月\nc = 金\nU+3B = ；\n"),
+                                  dict, dsize) == PRIME_OK);
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    prime_context_set_enabled(ctx, true);
+    CHECK_STR(run(ctx, &km, "ab"), "");
+    CHECK_STR(preedit(ctx), "日月");
+    CHECK(strstr(page(ctx), "基~金") != NULL);
+    prime_context_destroy(ctx);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    host.read_file = t_read;
+
+    /* extended_charset = false hides CJK Extension B (and A, compatibility). */
+    {
+        /* U+20000, U+3400 and the compatibility ideograph U+F900. */
+        const char *ext_tsv = "a\t\xf0\xa0\x80\x80\t1\na\t工\t2\na\t\xe3\x90\x80\t3\n"
+                              "ab\t\xef\xa4\x80\t4\nab\t节\t5\n";
+        size_t esize;
+        void *edict = build_dict(ext_tsv, &esize);
+        CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+        CHECK(prime_engine_add_method(e, S("[method]\nid=ex\nengine=table\n"
+                                           "[table]\nextended_charset = false\n"),
+                                      edict, esize) == PRIME_OK);
+        CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+        prime_context_set_enabled(ctx, true);
+        run(ctx, &km, "a");
+        CHECK_STR(page(ctx), "工 节~b");
+        prime_context_destroy(ctx);
+        CHECK(prime_engine_destroy(e) == PRIME_OK);
+        free(edict);
+    }
+
+    /* An unopened method is released without its engine finalizer. */
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    CHECK(prime_engine_load_method(e, "t") == PRIME_OK);
     CHECK(prime_engine_destroy(e) == PRIME_OK);
     CHECK(allocs == 0 && g_open_files == 0);
     free(dict);

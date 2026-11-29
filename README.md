@@ -11,6 +11,7 @@
 - M2（Notepad 基础功能）：自研编辑控件（gap buffer、撤销 / 重做、选择）、内嵌 preedit 与候选窗口、文件读写（UTF-8 / UTF-16，LF / CRLF）、快捷键、状态栏。
 - M3（中文全拼）：音节 ID 词典（luna_pinyin 读音 + rime-essay 词频，OpenCC t2s 转为简体）、Phonetic Engine（音节图、Lattice、Viterbi、简拼、末音节补全、隔音符、纠错拼写）、整句与部分选择。
 - M4（日文输入）：Mozc OSS 词典、罗马字转假名、整句假名汉字转换、文节候选与边界调整、F6–F10 字形转换。
+- M7 输入法部分（繁体中文、粤语）：倉頡五代、速成、粵拼、注音（大千键盘），词典按需加载，预编辑按 `[preedit]` 显示字根或注音符号。地区字形（FreeType + Noto）尚未开始。
 
 ## 目录
 
@@ -20,7 +21,7 @@ core/             IME Core（libprime.a）：Engine / Context、词典与双数�
 engines/table/    Table Engine（五笔、仓颉、速成等形码）
 engines/phonetic/ Phonetic Engine（全拼，以后的注音、粤拼）
 engines/japanese/ 日语罗马字组合、带词性连接代价的 Viterbi 解码和文节编辑
-methods/          输入法配置（methods/<id>.ini），如 pinyin/pinyin.ini、wubi/wubi86.ini
+methods/          输入法配置（methods/<id>.ini），如 pinyin/pinyin.ini、wubi/wubi86.ini、cangjie/cangjie5.ini
 libc/             UEFI 精简 libc shim（mem*/str*/qsort/strto*/snprintf/setjmp/malloc）
 platform/         平台抽象：common（LVGL indev、日志、主循环）、uefi、sdl
 widgets/font/     Unifont 加载器（lv_font_t）及 unifont*.bin 格式定义
@@ -67,9 +68,13 @@ Notepad.efi           (SDL 版本为 notepad.exe)
 KeyInspector.efi      (SDL 版本为 keyinspect.exe)
 prime.ini, notepad.ini
 layouts/ansi.ini, jis109.ini
-methods/pinyin.ini, wubi86.ini, japanese.ini, japanese-lite.ini
+methods/pinyin.ini, wubi86.ini, japanese.ini, japanese-lite.ini,
+        cangjie5.ini, quick5.ini, jyutping.ini, bopomofo.ini
 dict/pinyin.dict      (rime-luna-pinyin + rime-essay，LGPL-3.0；OpenCC t2s，Apache-2.0)
 dict/wubi86.dict      (rime-wubi，LGPL-3.0)
+dict/cangjie5.dict, quick5.dict  (rime-cangjie、rime-quick + rime-essay 字频，LGPL-3.0)
+dict/jyutping.dict    (rime-cantonese + essay-cantonese，ODbL-1.0，署名 CC-BY-4.0)
+dict/bopomofo.dict    (rime-luna-pinyin + rime-essay，繁体，LGPL-3.0)
 dict/japanese.dict, japanese-lite.dict  (Mozc OSS，含 IPAdic 和 Okinawa Dictionary 数据)
 fonts/unifont.bin, unifont_jp.bin
 licenses/
@@ -122,7 +127,7 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhonggu
 | Ctrl+Z / Y，Ctrl+X / C / V，Ctrl+A | 撤销、重做、剪切、复制、粘贴、全选 |
 | Ctrl+F 或 F2，F3 / Shift+F3 | 查找，下一个 / 上一个 |
 | Ctrl+G | 跳到行 |
-| F12 / F11 | IME 开关 / 下一个输入法（全拼 → 五笔86 → 日语） |
+| F12 / F11 | IME 开关 / 下一个输入法（全拼 → 五笔86 → 日语 → 倉頡 → 速成 → 粵拼 → 注音） |
 | F4 / F5 | Keyboard Inspector 行 / 切换字体（unifont / unifont_jp） |
 | Ctrl+Q | 退出（有未保存修改时先确认） |
 
@@ -142,6 +147,12 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhonggu
 简拼（`zg` → 中国，声母或 zh / ch / sh）、末音节补全（`zhongg` → 中国）和纠错拼写（`lue` / `nue`、`jv`、`guen`）自动生效；若整个输入能用完整拼写切分，则不再考虑简拼（与 Rime 相同）。
 
 日语输入时，输入 `nihongo` 会显示「にほんご」，按 Space 转为「日本語」，Enter 提交整句。转换中用 ← / → 移动文节，Space 或 ↑ / ↓ 更换候选，数字键选择当前页的候选。Shift+← / Shift+→ 缩短或伸长当前文节，固件也可用 Ctrl+K / Ctrl+L。F6、F7、F8 分别转平假名、全角片假名和半角片假名，F9 / F10 使用该文节对应的原始输入生成全角 / 半角英数。Esc 从转换退回假名，再按一次清空输入。
+
+倉頡、速成的预编辑显示字根（`hqi` → 竹手戈 → 我），候选按 rime-essay 字频排序，补全候选附带其余编码的字根。倉頡与 Rime 默认的「常用」字集相同，隐藏 CJK 扩展 A–J 及兼容汉字（`[table] extended_charset = true` 可显示），速成保留增补字。粵拼不输入声调（`ngohaihoenggongjan` → 我係香港人），简拼的多字母声母为 ng / gw / kw。
+
+注音使用大千键盘，预编辑显示注音符号。组字时 `1 2 5 8 9 0 , . / ; -` 输入注音，`6 3 4 7` 是二至四声和轻声，音节后的 Space 是一声；声调用于切分音节，不参与筛选（词典无声调）。声调之后再按 Space 转换，Shift+1…9 选择当前页的候选，PageUp / PageDown 翻页，Enter 提交显示的注音符号。标点在 Shift 键上（`<` → ，、`>` → 。）。
+
+`prime.ini` 列出的输入法在启动时只读取第一个的词典，其余在首次切换到时读取（Notepad 日志记录 `ime: method <id> ready in N ms`）。
 
 ## Keyboard Inspector
 

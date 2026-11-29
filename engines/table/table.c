@@ -13,6 +13,9 @@
  *   completion         = true   ; also list longer codes starting with the input
  *   completion_limit   = 30
  *   code_chars         = abc... ; default: the dictionary's code alphabet
+ *   extended_charset   = true   ; false hides texts with CJK Extension A-J or
+ *                               ; compatibility ideographs (librime's
+ *                               ; charset_filter, Unifont lacks most of them)
  *   page_prev_keys     = -      ; characters that page while composing
  *   page_next_keys     = =
  *
@@ -33,6 +36,7 @@ typedef struct table_opts {
     bool auto_commit_unique;
     bool commit_on_overflow;
     bool completion;
+    bool extended_charset;
     bool has_code_chars;
     char code_chars[64];
     char page_prev_keys[8];
@@ -58,6 +62,7 @@ static prime_status_t table_method_init(prime_method_t *m)
     o->completion_limit = 30;
     o->commit_on_overflow = true;
     o->completion = true;
+    o->extended_charset = true;
     m->data = o;
     return PRIME_OK;
 }
@@ -87,6 +92,8 @@ static bool table_method_option(prime_method_t *m, prime_span_t key, prime_span_
         return prime_span_bool(value, &o->commit_on_overflow);
     } else if (prime_span_eq(key, "completion")) {
         return prime_span_bool(value, &o->completion);
+    } else if (prime_span_eq(key, "extended_charset")) {
+        return prime_span_bool(value, &o->extended_charset);
     } else if (prime_span_eq(key, "code_chars")) {
         if (value.len >= sizeof(o->code_chars))
             return false;
@@ -141,12 +148,35 @@ static bool same_text(const prime_cand_t *k, const char *text, uint32_t len)
     return k->text_len == len && memcmp(k->text, text, len) == 0;
 }
 
+/* librime charset_filter: CJK Extension A-J and compatibility ideographs. */
+static bool extended_cjk(uint32_t ch)
+{
+    return (ch >= 0x3400 && ch <= 0x4dbf) || (ch >= 0x20000 && ch <= 0x2a6df) ||
+           (ch >= 0x2a700 && ch <= 0x2ee5f) || (ch >= 0x30000 && ch <= 0x3347f) ||
+           (ch >= 0xf900 && ch <= 0xfaff) || (ch >= 0x2f800 && ch <= 0x2fa1f);
+}
+
+static bool in_charset(const prime_context_t *c, const char *text, size_t len)
+{
+    if (opts(c)->extended_charset)
+        return true;
+    for (size_t i = 0; i < len;) {
+        uint32_t ch;
+        i += prime_utf8_decode(text + i, len - i, &ch);
+        if (extended_cjk(ch))
+            return false;
+    }
+    return true;
+}
+
 /* Insert a completion, keeping [first, count) sorted by cost and unique. */
 static void add_completion(complete_t *cc, const char *text, uint32_t len, uint32_t cost,
                            uint32_t node)
 {
     prime_context_t *c = cc->c;
     uint32_t n = c->cand_count;
+    if (!in_charset(c, text, len))
+        return;
 
     for (uint32_t i = 0; i < cc->first; i++) {
         if (same_text(&c->cands[i], text, len))
@@ -206,8 +236,13 @@ static void update(prime_context_t *c)
     const prime_dict_t *d = &c->method->dict;
     const table_opts_t *o = opts(c);
 
+    const prime_display_t *disp = &c->method->display;
+    char shown[PRIME_DICT_MAX_KEY_LEN * PRIME_DISPLAY_MAX];
+
     prime_ctx_clear_candidates(c);
-    prime_ctx_set_preedit(c, T(c)->input, T(c)->input_len);
+    prime_ctx_set_preedit(c, shown,
+                          prime_display_map(disp, T(c)->input, T(c)->input_len, shown,
+                                            sizeof(shown)));
     if (!T(c)->input_len)
         return;
 
@@ -220,7 +255,9 @@ static void update(prime_context_t *c)
         uint32_t first, n = prime_dict_key_entries(d, key, &first);
         for (uint32_t i = 0; i < n; i++) {
             prime_dict_entry_view_t e;
-            if (!prime_dict_entry(d, first + i, &e) ||
+            if (!prime_dict_entry(d, first + i, &e))
+                break;
+            if (in_charset(c, e.text, e.text_len) &&
                 !prime_ctx_add_candidate(c, e.text, (uint32_t)e.text_len, e.cost,
                                          PRIME_DICT_NODE_NONE))
                 break;
@@ -235,7 +272,10 @@ static void update(prime_context_t *c)
             char code[PRIME_DICT_MAX_KEY_LEN * 4 + 1];
             size_t len = prime_dict_node_path(d, c->cands[i].node, code, sizeof(code));
             if (len > T(c)->input_len)
-                prime_ctx_set_comment(c, i, code + T(c)->input_len, len - T(c)->input_len);
+                prime_ctx_set_comment(c, i, shown,
+                                      prime_display_map(disp, code + T(c)->input_len,
+                                                        len - T(c)->input_len, shown,
+                                                        sizeof(shown)));
         }
     }
 }

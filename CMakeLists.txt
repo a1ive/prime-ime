@@ -46,6 +46,9 @@ set(PRIME_RIME_LUNA_DIR "${PRIME_REF_DIR}/rime-luna-pinyin" CACHE PATH "rime-lun
 set(PRIME_RIME_ESSAY_DIR "${PRIME_REF_DIR}/rime-essay" CACHE PATH "rime-essay checkout (vocabulary, Traditional)")
 set(PRIME_RIME_ESSAY_SIMP_DIR "${PRIME_REF_DIR}/rime-essay-simp" CACHE PATH "rime-essay-simp checkout (vocabulary, Simplified)")
 set(PRIME_OPENCC_DIR "${PRIME_REF_DIR}/OpenCC" CACHE PATH "OpenCC checkout (t2s tables)")
+set(PRIME_RIME_CANGJIE_DIR "${PRIME_REF_DIR}/rime-cangjie" CACHE PATH "rime-cangjie checkout (Cangjie 5)")
+set(PRIME_RIME_QUICK_DIR "${PRIME_REF_DIR}/rime-quick" CACHE PATH "rime-quick checkout (Quick 5)")
+set(PRIME_RIME_CANTONESE_DIR "${PRIME_REF_DIR}/rime-cantonese" CACHE PATH "rime-cantonese checkout (Jyutping)")
 set(PRIME_PINYIN_VOCABULARY "essay" CACHE STRING "Vocabulary of the pinyin dictionary: essay (+ OpenCC t2s) or essay-simp")
 set_property(CACHE PRIME_PINYIN_VOCABULARY PROPERTY STRINGS essay essay-simp)
 set(PRIME_DEPLOY_DIR "${CMAKE_SOURCE_DIR}/qemu/uefi" CACHE PATH "ESP root used by the 'deploy' target (UEFI builds)")
@@ -295,6 +298,7 @@ else()
 endif()
 
 include(cmake/japanese.cmake)
+include(cmake/traditional.cmake)
 
 set(_stage_files
   ${_dict_stage_files}
@@ -309,6 +313,8 @@ set(_stage_files
 if(NOT PRIME_UEFI)
   list(APPEND _stage_files "licenses/SDL-zlib.txt|${PRIME_SDL_DIR}/LICENSE.txt")
 endif()
+# Methods sharing upstream data list the same license file.
+list(REMOVE_DUPLICATES _stage_files)
 
 set(_stage_outputs "${PRIME_STAGE_DIR}/fonts/unifont.bin" "${PRIME_STAGE_DIR}/fonts/unifont_jp.bin"
   ${_dict_outputs})
@@ -419,6 +425,15 @@ if(NOT PRIME_UEFI)
       COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method wubi86
               --cases "${CMAKE_SOURCE_DIR}/tests/harness/wubi86.txt")
   endif()
+  foreach(_m cangjie5 quick5 jyutping bopomofo)
+    string(TOUPPER "${_m}" _M)
+    string(REGEX REPLACE "[0-9]+$" "" _M "${_M}")
+    if(PRIME_HAVE_${_M})
+      add_test(NAME harness_${_m}
+        COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method ${_m}
+                --cases "${CMAKE_SOURCE_DIR}/tests/harness/${_m}.txt")
+    endif()
+  endforeach()
   if(PRIME_HAVE_PINYIN AND EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/notepad-test")
     add_executable(test_notepad tests/test_notepad.c tests/textbuf_alloc.c)

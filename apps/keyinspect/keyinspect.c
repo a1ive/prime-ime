@@ -173,12 +173,13 @@ static void load_ime(void)
         prime_engine_load_config(app.engine, data, size);
         prime_platform_free_file(data);
     }
-    app.ime_load_ms = prime_platform_ticks_ms() - t0;
-    prime_platform_log("ime: %u method(s) loaded in %u ms",
-                       (unsigned)prime_engine_method_count(app.engine),
-                       (unsigned)app.ime_load_ms);
+    /* The context opens the first method; the others open when selected. */
     if (prime_context_create(app.engine, &app.ime) != PRIME_OK)
         app.ime = NULL;
+    app.ime_load_ms = prime_platform_ticks_ms() - t0;
+    prime_platform_log("ime: %u method(s), first opened in %u ms",
+                       (unsigned)prime_engine_method_count(app.engine),
+                       (unsigned)app.ime_load_ms);
 }
 
 static void update_ime(void)

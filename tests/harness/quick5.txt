@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+# Quick 5: first and last Cangjie codes, ranked by rime-essay frequency.
+hi -> | 竹戈 | 的 我 等 得
+hi{Space} -> 的
+hi2 -> 我
+oi{Space} -> 每
+yr -> | 卜口 | 這 過 話 高
+ab -> | 日月 | 明 閒 晴
+a -> | 日 | 日 曰 是 時
+# Codes are at most two keys long: the third key is rejected.
+onf{Space} -> 們
+,. -> ，。

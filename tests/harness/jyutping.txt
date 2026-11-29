@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+# Jyutping: toneless syllables, rime-cantonese readings, essay-cantonese
+# frequencies, Traditional output.
+neihou -> | nei hou | 你好 您好
+neihou{Space} -> 你好
+mgoi{Space} -> 唔該
+ngohaihoenggongjan{Space} -> 我係香港人
+gwongdungwaa{Space} -> 廣東話
+# Abbreviations: a first letter, or ng / gw / kw, stands for a syllable.
+nh -> | n h | 我係
+gwd -> | gw d | 過得 過多
+# The last syllable is completed.
+neih -> | nei h | 你係 你好
+# Selecting a word converts part of the input; the rest stays.
+ngohaihoenggongjan2 -> | 我係hoeng gong jan
+ngohaihoenggongjan2{Space} -> 我係香港人
+nei{Enter} -> nei
+nei{Esc} -> |
+neihou, -> 你好，

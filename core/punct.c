@@ -27,7 +27,9 @@ static int hexval(char c)
     return -1;
 }
 
-bool prime_punct_parse(prime_punct_t *p, prime_span_t key, prime_span_t value)
+/* An INI key naming one printable ASCII key: the character itself or U+XX
+ * (for ; # [ = which cannot start an INI line). */
+static bool ascii_key(prime_span_t key, uint32_t *out)
 {
     uint32_t k;
 
@@ -45,7 +47,52 @@ bool prime_punct_parse(prime_punct_t *p, prime_span_t key, prime_span_t value)
     } else {
         return false;
     }
-    if (k <= 0x20 || k >= 0x7f)
+    *out = k;
+    return k > 0x20 && k < 0x7f;
+}
+
+bool prime_display_parse(prime_display_t *d, prime_span_t key, prime_span_t value)
+{
+    uint32_t k;
+    if (!ascii_key(key, &k) || value.len == 0 || value.len > PRIME_DISPLAY_MAX)
+        return false;
+    for (size_t i = 0; i < value.len;) {
+        uint32_t cp;
+        size_t n = prime_utf8_decode(value.ptr + i, value.len - i, &cp);
+        if (cp < 0x20 || (cp == PRIME_UTF8_REPLACEMENT && n == 1))
+            return false;
+        i += n;
+    }
+    memcpy(d->text[k - 0x21], value.ptr, value.len);
+    d->len[k - 0x21] = (uint8_t)value.len;
+    return true;
+}
+
+size_t prime_display_map(const prime_display_t *d, const char *s, size_t n, char *out,
+                         size_t size)
+{
+    size_t len = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        const char *t = (const char *)&s[i];
+        size_t tn = 1;
+        if (ch > 0x20 && ch < 0x7f && d->len[ch - 0x21]) {
+            t = d->text[ch - 0x21];
+            tn = d->len[ch - 0x21];
+        }
+        if (tn > size - len)
+            break;
+        memcpy(out + len, t, tn);
+        len += tn;
+    }
+    return len;
+}
+
+bool prime_punct_parse(prime_punct_t *p, prime_span_t key, prime_span_t value)
+{
+    uint32_t k;
+
+    if (!ascii_key(key, &k))
         return false;
 
     /* Value: one or two outputs separated by spaces. */

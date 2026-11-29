@@ -183,9 +183,15 @@ static bool next_key(const char *seq, size_t len, size_t *pos, prime_key_event_t
         ev->mods = b.mods;
         ev->code = b.code;
         if (b.key == PRIME_KEY_CHAR) {
+            /* Shifted characters of the US layout, as SDL and firmware report. */
+            static const char plain[] = "`1234567890-=[]\\;',./";
+            static const char shifted[] = "~!@#$%^&*()_+{}|:\"<>?";
+            const char *at = b.code < 0x80 ? strchr(plain, (int)b.code) : NULL;
             ev->text = b.code;
             if ((b.mods & PRIME_MOD_SHIFT) && b.code >= 'a' && b.code <= 'z')
                 ev->text = b.code - 32;
+            else if ((b.mods & PRIME_MOD_SHIFT) && b.code && at)
+                ev->text = (uint8_t)shifted[at - plain];
         } else if (b.key == PRIME_KEY_SPACE) {
             ev->text = ' ';
         }
@@ -533,6 +539,10 @@ int main(int argc, char **argv)
         return 1;
     }
     h.method = method ? prime_engine_find_method(h.engine, method) : 0;
+    if (prime_engine_open_method(h.engine, h.method) != PRIME_OK) {
+        fprintf(stderr, "cannot open input method\n");
+        return 1;
+    }
     prime_method_info_t info;
     prime_engine_method_info(h.engine, h.method, &info);
     fprintf(stderr, "method %s (%s, engine %s) loaded in %ld ms\n", info.id, info.name,

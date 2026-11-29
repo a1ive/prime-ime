@@ -219,6 +219,29 @@ SDL 的 7 组 CTest 全部通过，其中日语 harness 包含 33 条按键回�
 
 日语质量评测覆盖整句首选。预测、建议、跨文节候选排名和用户词典留待后续阶段。实体固件从 ESP 加载词典的耗时仍待测量。
 
+## M7（先行）：繁体中文与粤语输入法
+
+M7 的输入法部分先于 M5、M6 完成，地区字形（FreeType + Noto Sans CJK）尚未开始。新增 4 个输入法，引擎只加了通用能力，每个方案的差别都写在 `methods/<id>.ini` 和 dictgen 参数里。
+
+| 方案 | 引擎 | 数据 | 词条 | 大小（MiB） |
+|---|---|---|---:|---:|
+| 倉頡五代 `cangjie5` | Table | rime-cangjie（base / stem / extended）+ rime-essay 字频 | 79,261 | 2.6 |
+| 速成 `quick5` | Table | rime-cangjie 的首尾码 + rime-quick 增补字 | 30,163 | 0.3 |
+| 粵拼 `jyutping` | Phonetic | rime-cantonese jyut6ping3 + essay-cantonese，去声调 | 697,379 | 33.7 |
+| 注音 `bopomofo` | Phonetic | luna_pinyin + rime-essay（繁体），音节改写为大千键位 | 498,495 | 18.2 |
+
+- 词典按需加载：`prime.ini` 列出的输入法启动时只解析 `[method]`，词典和引擎选项在首次被选中时读取（`prime_engine_open_method`）。打不开的输入法留在列表中，但不能选中，F11 会跳过。Notepad 的 SDL 测试由 0.65 s 降到 0.30 s。
+- `[preedit]` 段把按键映射为显示文本，Table 与 Phonetic 共用。倉頡、速成显示字根，补全提示也显示字根；注音显示注音符号和声调，Enter 提交显示的注音。
+- Table 引擎新增 `extended_charset`，与 librime 的 charset_filter 相同，隐藏 CJK 扩展 A–J 和兼容汉字。倉頡关闭它（Rime 默认「常用」），速成、五笔保持原样。
+- Phonetic 引擎：输入字母表中的字符在组字时优先输入，即使该键绑定了选字（注音的 1 2 5 8 9 0）；Shift+数字仍然选字。`delimiters` 增加分隔键（注音声调 6 3 4 7，原样显示，按 `'` 切分），`space_delimiter` 让音节后的 Space 作为一声。无法解释的按键按显示文本回退。
+- dictgen：rime-table 支持 `import_tables`、`--vocabulary`（use_preset_vocabulary 的字频）和 `--xform`；rime-pinyin 支持 `import_tables`、`--strip-tones`、`--corrections none` 和 `--spelling zhuyin-dachen`（按 rime-bopomofo zhuyin.yaml 的规则把拼音改写为大千键位，wong / weng 合并为 ㄨㄥ）。
+- 粵拼不输入声调：数字键用于选字，与 Rime 默认拼写一致，声调可选。注音词典同样无声调，声调只用于切分音节，不参与筛选。
+- harness 的 Shift+数字 / 符号改为美式键盘的实际字符（`{Shift+2}` → `@`），与 SDL 和固件一致。
+
+SDL 的 11 组 CTest 全部通过：44313 项主机检查，倉頡 13、速成 9、粵拼 13、注音 18 条 harness 用例。拼音整句评测仍为 97/98。UEFI x64 和 AArch64 构建均无警告。QEMU x64 中，Keyboard Inspector 和 Notepad 依次用倉頡、速成、粵拼、注音输入「我的你好你好」，预编辑的字根和注音符号显示正常。ESP 上的数据合计 193 MB。
+
+留待后续：倉頡词组（rime-cangjie 的 encoder 规则）、注音的台湾词汇（McBopomofo）与声调筛选、粵拼声调输入、CJK 扩展 B 的显示（Unifont Plane 2 只有 6586 个字形，需阶段二字体）、地区字形选择。
+
 ## 下一步：M5 EFI Protocol
 
 PrimeDxe.efi、Protocol Client、静态与共享引擎验证及用户词典写入策略。

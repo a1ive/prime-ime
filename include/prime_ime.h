@@ -69,13 +69,25 @@ prime_status_t prime_engine_destroy(prime_engine_t *engine);
  *   enabled = false                ; initial IME state of new contexts
  *   verify_checksum = true         ; CRC-check dictionaries when loading
  *
- * Methods that fail to load are reported through host.log and skipped;
- * the first error is returned.
+ * Methods whose INI cannot be read are reported through host.log and
+ * skipped; the first error is returned. Dictionaries open on first use
+ * (prime_engine_load_method).
  */
 prime_status_t prime_engine_load_config(prime_engine_t *engine, const char *ini, size_t len);
 
-/* Load methods/<id>.ini (and the dictionary it names). */
+/*
+ * Register methods/<id>.ini. Only its [method] section is read now; the
+ * dictionary is read and the engine options are applied when a context
+ * first selects the method (or prime_engine_open_method is called).
+ */
 prime_status_t prime_engine_load_method(prime_engine_t *engine, const char *id);
+
+/*
+ * Open a method's dictionary now. Returns PRIME_OK once open; a method that
+ * failed for a reason other than PRIME_E_NOMEM keeps returning that error
+ * and cannot be selected. Contexts call this when they switch methods.
+ */
+prime_status_t prime_engine_open_method(prime_engine_t *engine, uint32_t index);
 
 /*
  * Add a method from INI text already in memory. If dict is not NULL it is

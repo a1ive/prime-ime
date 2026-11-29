@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MPL-2.0
+# Bopomofo on the Dachen layout: keys shown as Zhuyin, tone keys end a
+# syllable (the dictionary is toneless), Space after a syllable is the
+# first tone, Shift+digit selects.
+su -> | ㄋㄧ | 你 擬 尼
+su3cl3 -> | ㄋㄧˇㄏㄠˇ | 你好 妳好
+su3cl3{Space} -> 你好
+# ㄓㄨㄥ (first tone by Space) ㄍㄨㄛˊ
+5j/{Space}eji6 -> | ㄓㄨㄥˉㄍㄨㄛˊ | 中國
+5j/{Space}eji6{Space} -> 中國
+# Without tones the syllables are split by the dictionary.
+5j/eji{Space} -> | ㄓㄨㄥ ㄍㄨㄛˉ | 中國
+5j/eji{Space}{Space} -> 中國
+# Space after a syllable is a tone; a second Space converts.
+w8{Space} -> | ㄊㄚˉ | 他 她 它
+w8{Space}{Space} -> 他
+# Digits that are Zhuyin type it; Shift+digit selects from the page.
+1 -> | ㄅ | 不 吧 把
+ji3{Shift+2} -> 喔
+ji3{Shift+1} -> 我
+# Enter commits the Zhuyin as shown; Esc discards.
+ji3{Enter} -> ㄨㄛˇ
+ji3{Esc} -> |
+# Backspace removes the tone, then the symbol.
+su3cl3{Backspace}{Backspace} -> | ㄋㄧˇㄏ | 你會 你好
+# The unshifted , . / ; - are Zhuyin; punctuation is on the shifted keys.
+su3- -> | ㄋㄧˇㄦ | 尼爾
+su3{Shift+,} -> 你，
+ji3{Shift+.} -> 我。

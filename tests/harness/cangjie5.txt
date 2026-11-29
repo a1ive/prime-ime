@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+# Cangjie 5: radicals in the preedit, rime-essay character frequencies,
+# completions after the exact matches, five-key codes, no auto-commit.
+a -> | 日 | 日 曰 是 時 最
+o -> | 人 | 人 你 他 個 會
+onf{Space} -> 你
+o2 -> 你
+hqi{Space} -> 我
+yrhhi{Space} -> 謝
+hapi{Space} -> 的
+amyo -> | 日一卜人 | 是
+# Extension B (𧧾) is hidden; a sixth key is rejected.
+yrbucy -> | 卜口月山金
+hqi -> | 竹手戈 | 我 牫 牻
+# Enter commits the code, Esc discards it.
+oiar{Enter} -> oiar
+oiar{Esc} -> |
+# Traditional full-width punctuation.
+,.[] -> ，。「」

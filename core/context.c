@@ -102,10 +102,11 @@ static void method_free(prime_engine_t *e, prime_method_t *m)
 {
     if (!m)
         return;
-    if (m->cls && m->cls->method_fini)
+    if (m->ready && m->cls->method_fini)
         m->cls->method_fini(m);
     if (m->dict_file && e->host.free_file)
         e->host.free_file(e->host.user, m->dict_file);
+    prime_free(e, m->ini);
     prime_free(e, m);
 }
 
@@ -204,6 +205,8 @@ static bool method_ini_cb(void *user, prime_span_t section, prime_span_t key, pr
             return true;
         if (prime_span_eq(section, "punct"))
             ok = prime_punct_parse(&m->punct, key, value);
+        else if (prime_span_eq(section, "preedit"))
+            ok = prime_display_parse(&m->display, key, value);
         else if (prime_span_eq(section, m->cls->name))
             ok = m->cls->method_option && m->cls->method_option(m, key, value);
         /* Other sections are ignored (for other tools / future use). */
@@ -213,8 +216,58 @@ static bool method_ini_cb(void *user, prime_span_t section, prime_span_t key, pr
     return true;
 }
 
+/* Open the dictionary, initialize the engine and apply its INI options. */
+static prime_status_t method_open(prime_method_t *m, const char *ini, size_t len,
+                                  const void *dict, size_t dict_size)
+{
+    prime_engine_t *e = m->engine;
+    uint32_t flags = e->verify_checksum ? PRIME_DICT_OPEN_VERIFY_CHECKSUM : 0;
+    prime_status_t st;
+
+    if (dict) {
+        st = prime_dict_open(&m->dict, dict, dict_size, flags);
+    } else if (m->dict_path[0]) {
+        void *data = NULL;
+        size_t size = 0;
+        st = e->host.read_file ? e->host.read_file(e->host.user, m->dict_path, &data, &size)
+                               : PRIME_E_UNSUPPORTED;
+        if (st != PRIME_OK) {
+            prime_log(e, m->id, ": cannot read ", m->dict_path);
+            return st;
+        }
+        m->dict_file = data;
+        st = prime_dict_open(&m->dict, data, size, flags);
+    } else {
+        st = m->cls->needs_dict ? PRIME_E_NOT_FOUND : PRIME_OK;
+    }
+    m->has_dict = st == PRIME_OK && (dict || m->dict_path[0]);
+    if (st != PRIME_OK) {
+        prime_log(e, m->id, ": invalid or missing dictionary ", m->dict_path);
+    } else if (m->cls->method_init && (st = m->cls->method_init(m)) != PRIME_OK) {
+        prime_log(e, m->id, ": engine initialization failed", NULL);
+    }
+    if (st != PRIME_OK) {
+        if (m->dict_file && e->host.free_file)
+            e->host.free_file(e->host.user, m->dict_file);
+        m->dict_file = NULL;
+        m->has_dict = false;
+        return st;
+    }
+    m->ready = true;
+
+    method_parse_t p;
+    memset(&p, 0, sizeof(p));
+    p.m = m;
+    p.pass = 2;
+    prime_ini_parse(ini, len, method_ini_cb, &p, NULL);
+    if (p.bad_line)
+        prime_log(e, m->id, ": ignored an invalid option", NULL);
+    return PRIME_OK;
+}
+
 static prime_status_t add_method(prime_engine_t *e, const char *ini, size_t len,
-                                 const void *dict, size_t dict_size, const char *expect_id)
+                                 const void *dict, size_t dict_size, const char *expect_id,
+                                 bool lazy)
 {
     prime_status_t st;
     method_parse_t p;
@@ -274,50 +327,21 @@ static prime_status_t add_method(prime_engine_t *e, const char *ini, size_t len,
         return PRIME_E_UNSUPPORTED;
     }
 
-    /* Dictionary. */
-    if (dict) {
-        st = prime_dict_open(&m->dict, dict, dict_size,
-                             e->verify_checksum ? PRIME_DICT_OPEN_VERIFY_CHECKSUM : 0);
-        m->has_dict = st == PRIME_OK;
-    } else if (m->dict_path[0]) {
-        void *data = NULL;
-        size_t size = 0;
-        if (!e->host.read_file) {
-            st = PRIME_E_UNSUPPORTED;
-        } else {
-            st = e->host.read_file(e->host.user, m->dict_path, &data, &size);
+    if (lazy) {
+        m->ini = prime_alloc(e, len ? len : 1);
+        if (!m->ini) {
+            method_free(e, m);
+            return PRIME_E_NOMEM;
         }
+        memcpy(m->ini, ini, len);
+        m->ini_len = len;
+    } else {
+        st = method_open(m, ini, len, dict, dict_size);
         if (st != PRIME_OK) {
-            prime_log(e, m->id, ": cannot read ", m->dict_path);
             method_free(e, m);
             return st;
         }
-        m->dict_file = data;
-        st = prime_dict_open(&m->dict, data, size,
-                             e->verify_checksum ? PRIME_DICT_OPEN_VERIFY_CHECKSUM : 0);
-        m->has_dict = st == PRIME_OK;
-    } else {
-        st = m->cls->needs_dict ? PRIME_E_NOT_FOUND : PRIME_OK;
     }
-    if (st != PRIME_OK) {
-        prime_log(e, m->id, ": invalid or missing dictionary ", m->dict_path);
-        method_free(e, m);
-        return st;
-    }
-
-    st = m->cls->method_init ? m->cls->method_init(m) : PRIME_OK;
-    if (st != PRIME_OK) {
-        prime_log(e, m->id, ": engine initialization failed", NULL);
-        m->cls = NULL; /* method_fini must not see a half-initialized method */
-        method_free(e, m);
-        return st;
-    }
-
-    p.pass = 2;
-    p.bad_line = 0;
-    prime_ini_parse(ini, len, method_ini_cb, &p, NULL);
-    if (p.bad_line)
-        prime_log(e, m->id, ": ignored an invalid option", NULL);
 
     if (e->method_count == e->method_cap) {
         uint32_t cap = e->method_cap ? e->method_cap * 2 : 8;
@@ -339,7 +363,7 @@ static prime_status_t add_method(prime_engine_t *e, const char *ini, size_t len,
 prime_status_t prime_engine_add_method(prime_engine_t *e, const char *ini, size_t len,
                                        const void *dict, size_t dict_size)
 {
-    return add_method(e, ini, len, dict, dict_size, NULL);
+    return add_method(e, ini, len, dict, dict_size, NULL, false);
 }
 
 prime_status_t prime_engine_load_method(prime_engine_t *e, const char *id)
@@ -361,9 +385,26 @@ prime_status_t prime_engine_load_method(prime_engine_t *e, const char *id)
         prime_log(e, "cannot read ", path, NULL);
         return st;
     }
-    st = add_method(e, data, size, NULL, 0, id);
+    st = add_method(e, data, size, NULL, 0, id, true);
     if (e->host.free_file)
         e->host.free_file(e->host.user, data);
+    return st;
+}
+
+prime_status_t prime_engine_open_method(prime_engine_t *e, uint32_t index)
+{
+    if (index >= e->method_count)
+        return PRIME_E_NOT_FOUND;
+    prime_method_t *m = e->methods[index];
+    if (m->ready || m->error != PRIME_OK)
+        return m->error;
+    prime_status_t st = method_open(m, m->ini, m->ini_len, NULL, 0);
+    if (st == PRIME_E_NOMEM)
+        return st; /* may succeed later */
+    m->error = st;
+    prime_free(e, m->ini);
+    m->ini = NULL;
+    m->ini_len = 0;
     return st;
 }
 
@@ -436,9 +477,13 @@ prime_status_t prime_context_create(prime_engine_t *e, prime_context_t **out)
     c->engine = e;
     c->enabled = e->default_enabled;
     c->method_index = PRIME_METHOD_NONE;
-    if (e->method_count) {
-        c->method_index = 0;
-        c->method = e->methods[0];
+    /* The first method that opens; the others open when selected. */
+    for (uint32_t i = 0; i < e->method_count; i++) {
+        if (prime_engine_open_method(e, i) == PRIME_OK) {
+            c->method_index = i;
+            c->method = e->methods[i];
+            break;
+        }
     }
     e->context_count++;
     *out = c;
@@ -495,8 +540,9 @@ static void track_last_char(prime_context_t *c, uint32_t result, uint32_t ch)
 
 prime_status_t prime_context_set_method(prime_context_t *c, uint32_t index)
 {
-    if (index >= c->engine->method_count)
-        return PRIME_E_NOT_FOUND;
+    prime_status_t st = prime_engine_open_method(c->engine, index);
+    if (st != PRIME_OK)
+        return st; /* keep the current method */
     begin_call(c);
     engine_reset(c);
     if (c->method && c->method->cls->context_fini)
@@ -544,11 +590,19 @@ uint32_t prime_context_process_key(prime_context_t *c, const prime_key_event_t *
         if (!c->enabled) {
             c->enabled = true;
         } else if (c->engine->method_count > 1) {
-            uint32_t next = c->method_index + 1;
-            if (next >= c->engine->method_count)
-                next = 0;
-            r |= composing(c) ? PRIME_RESULT_UPDATE : 0;
-            prime_context_set_method(c, next);
+            /* Skip methods whose dictionary cannot be opened. */
+            uint32_t n = c->engine->method_count;
+            uint32_t from = c->method_index == PRIME_METHOD_NONE ? n - 1 : c->method_index;
+            bool was_composing = composing(c);
+            for (uint32_t k = 1; k <= n; k++) {
+                uint32_t next = (from + k) % n;
+                if (next == c->method_index)
+                    break;
+                if (prime_context_set_method(c, next) == PRIME_OK) {
+                    r |= was_composing ? PRIME_RESULT_UPDATE : 0;
+                    break;
+                }
+            }
         }
         return r | PRIME_RESULT_CONSUMED | PRIME_RESULT_STATE;
     }

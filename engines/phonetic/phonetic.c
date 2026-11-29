@@ -33,11 +33,18 @@
  *   correction_penalty    = 500     ; such as lue / nue are ordinary typing)
  *   page_prev_keys        = -
  *   page_next_keys        = =
+ *   delimiters            = 3467    ; more keys that separate syllables like '
+ *                                   ; (Zhuyin tones); kept as typed for display
+ *   space_delimiter       = false   ; Space right after a syllable separates
+ *                                   ; it (Zhuyin first tone) instead of
+ *                                   ; converting
  *
- * Keys while composing: letters extend the input, ' separates syllables;
- * convert (Space) selects the highlighted candidate; select_1..9 select
- * from the current page; commit (Enter) commits the converted text and the
- * rest of the input as typed; cancel (Esc) discards; Backspace deletes the
+ * Keys while composing: characters of the input alphabet extend the input
+ * even when a key binding exists for them (Zhuyin digits; Shift+digit still
+ * selects), ' and the delimiters separate syllables; convert (Space)
+ * selects the highlighted candidate; select_1..9 select from the current
+ * page; commit (Enter) commits the converted text and the rest of the input
+ * as shown ([preedit] mapping); cancel (Esc) discards; Backspace deletes the
  * last letter, or undoes the last selection when no letter is left after
  * it; any other character commits the composition (highlighted candidate,
  * then the best sentence for the rest) and is then typed itself (or its
@@ -79,6 +86,8 @@ typedef struct ph_opts {
     uint32_t max_len;
     bool code_char[128];
 
+    bool delimiter[128];  /* typed keys that separate syllables, as ' does */
+    bool space_delimiter; /* Space right after a syllable separates it */
     bool abbreviation, completion, correction;
     char initials[PH_MAX_INITIALS][4];
     uint32_t ninitials;
@@ -115,6 +124,7 @@ typedef struct ph_cand {
 
 typedef struct ph_state {
     char input[PH_MAX_INPUT + 1];
+    char typed[PH_MAX_INPUT + 1]; /* as typed: the tone key where input has ' */
     uint32_t len;
     uint32_t consumed;           /* converted input [0, consumed) */
     prime_buf_t selected;        /* text of the converted input */
@@ -208,6 +218,7 @@ static prime_status_t ph_method_init(prime_method_t *m)
     o->ninitials = 3;
     memcpy(o->page_prev_keys, "-", 2);
     memcpy(o->page_next_keys, "=", 2);
+    o->delimiter[PH_DELIMITER] = true;
 
     /* SYLL was validated by prime_dict_open(): one line per label, words
      * of spelling characters separated by single spaces. */
@@ -290,6 +301,19 @@ static bool ph_method_option(prime_method_t *m, prime_span_t key, prime_span_t v
         }
         return true;
     }
+    if (prime_span_eq(key, "delimiters")) {
+        /* Extra separators such as Zhuyin tone keys; not syllable spellings. */
+        for (size_t i = 0; i < value.len; i++) {
+            unsigned char ch = (unsigned char)value.ptr[i];
+            if (ch <= 0x20 || ch >= 0x7f || o->code_char[ch])
+                return false;
+        }
+        for (size_t i = 0; i < value.len; i++)
+            o->delimiter[(unsigned char)value.ptr[i]] = true;
+        return true;
+    }
+    if (prime_span_eq(key, "space_delimiter"))
+        return prime_span_bool(value, &o->space_delimiter);
     if (prime_span_eq(key, "page_prev_keys") || prime_span_eq(key, "page_next_keys")) {
         char *dst = key.ptr[5] == 'p' ? o->page_prev_keys : o->page_next_keys;
         if (value.len >= sizeof(o->page_prev_keys))
@@ -584,12 +608,18 @@ static void build_lattice(prime_context_t *c)
         if (!any) {
             uint32_t j = skip_delims(s, i + 1);
             ph_edge_t *g = &s->edge[i][j];
+            const prime_display_t *dp = &c->method->display;
+            unsigned char key = (unsigned char)s->input[i];
             g->text = s->input + i;
             g->text_len = 1;
+            if (key > 0x20 && key < 0x7f && dp->len[key - 0x21]) {
+                g->text = dp->text[key - 0x21]; /* as shown: a Zhuyin symbol */
+                g->text_len = dp->len[key - 0x21];
+            }
             g->cost = PH_FALLBACK_COST;
             g->bounds = i + 1 < 64 ? (uint64_t)1 << (i + 1) : 0;
             if (s->collect)
-                pool_add(s, g->text, 1, g->cost, j);
+                pool_add(s, g->text, g->text_len, g->cost, j);
         }
     }
 
@@ -692,7 +722,10 @@ static void update_preedit(prime_context_t *c)
                         s->input[i] != PH_DELIMITER && s->input[i - 1] != PH_DELIMITER;
         if (boundary)
             prime_buf_append(c->engine, p, " ", 1);
-        prime_buf_append(c->engine, p, s->input + i, 1);
+        char shown[PRIME_DISPLAY_MAX];
+        prime_buf_append(c->engine, p, shown,
+                         prime_display_map(&c->method->display, s->typed + i, 1, shown,
+                                           sizeof(shown)));
     }
     prime_ctx_set_preedit(c, p->data, p->len);
     c->seg_count = 0;
@@ -805,7 +838,11 @@ static uint32_t ph_commit(prime_context_t *c)
     ph_state_t *s = S(c);
     if (!composing(c))
         return 0;
-    return finish(c, s->input + s->consumed, s->len - s->consumed);
+    /* The rest of the input as shown: Zhuyin symbols, not their keys. */
+    char shown[PH_MAX_INPUT * PRIME_DISPLAY_MAX];
+    return finish(c, shown,
+                  prime_display_map(&c->method->display, s->typed + s->consumed,
+                                    s->len - s->consumed, shown, sizeof(shown)));
 }
 
 /* Convert the input covered by candidate index; commit when all is done. */
@@ -824,7 +861,7 @@ static uint32_t ph_select(prime_context_t *c, uint32_t index)
     /* A partial selection redraws the selected prefix and decodes a new
      * suffix. Reserve its text buffers while the old candidates are valid. */
     size_t remaining = s->len - end;
-    size_t preedit_size = s->selected.len + k->text_len + 2 * remaining + 1;
+    size_t preedit_size = s->selected.len + k->text_len + (PRIME_DISPLAY_MAX + 1) * remaining + 1;
     if (!prime_buf_reserve(c->engine, &s->preedit, preedit_size) ||
         !prime_buf_reserve(c->engine, &c->preedit, preedit_size) ||
         !prime_buf_reserve(c->engine, &s->selected, s->selected.len + k->text_len + 1) ||
@@ -859,11 +896,13 @@ static uint32_t commit_current(prime_context_t *c)
     return c->cand_count ? ph_select(c, 0) : ph_commit(c);
 }
 
-static bool append(ph_state_t *s, char ch)
+/* Delimiters are stored as ' in input, as typed in typed. */
+static bool append(ph_state_t *s, char ch, bool delimiter)
 {
     if (s->len >= PH_MAX_INPUT)
         return false;
-    s->input[s->len++] = ch;
+    s->typed[s->len] = ch;
+    s->input[s->len++] = delimiter ? PH_DELIMITER : ch;
     s->input[s->len] = '\0';
     return true;
 }
@@ -871,6 +910,11 @@ static bool append(ph_state_t *s, char ch)
 static bool is_code_char(const prime_context_t *c, uint32_t ch)
 {
     return ch && ch < 128 && ch != PH_DELIMITER && opts(c)->code_char[ch];
+}
+
+static bool is_delimiter(const prime_context_t *c, uint32_t ch)
+{
+    return ch && ch < 128 && opts(c)->delimiter[ch];
 }
 
 /* A character that is not part of the input: punctuation or plain text. */
@@ -924,14 +968,28 @@ static uint32_t ph_process_key(prime_context_t *c, const prime_key_event_t *ev, 
             ph_state_t *s = state(c);
             if (!s)
                 return 0;
-            append(s, (char)ch);
+            append(s, (char)ch, false);
             update(c);
             return done;
         }
         return ch ? type_other_char(c, ch) : 0;
     }
 
+    /* Keys of the input alphabet type even when bound to an action (the
+     * Zhuyin digits 1 2 5 8 9 0); Shift+digit still selects. */
     ph_state_t *s = S(c);
+    if (is_code_char(c, ch)) {
+        if (append(s, (char)ch, false))
+            update(c);
+        return done;
+    }
+    bool after_syllable = s->len > s->consumed && s->input[s->len - 1] != PH_DELIMITER;
+    if (is_delimiter(c, ch) || (o->space_delimiter && ch == ' ' && after_syllable)) {
+        /* A separator (or tone) after a syllable; repeated ones are ignored. */
+        if (after_syllable && append(s, ch == ' ' ? PH_DELIMITER : (char)ch, true))
+            update(c);
+        return done;
+    }
     switch (act) {
     case PRIME_ACTION_CONVERT:
         if (c->cand_count)
@@ -983,17 +1041,6 @@ static uint32_t ph_process_key(prime_context_t *c, const prime_key_event_t *ev, 
     }
     if (ch && ch < 0x80 && strchr(o->page_next_keys, (int)ch)) {
         prime_ctx_page(c, 1);
-        return done;
-    }
-    if (is_code_char(c, ch)) {
-        if (append(s, (char)ch))
-            update(c);
-        return done;
-    }
-    if (ch == PH_DELIMITER) {
-        /* A separator between letters; repeated ones are ignored. */
-        if (s->len > s->consumed && s->input[s->len - 1] != PH_DELIMITER && append(s, (char)ch))
-            update(c);
         return done;
     }
     if (ch)

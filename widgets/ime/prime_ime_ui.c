@@ -262,14 +262,15 @@ prime_ime_ui_t *prime_ime_ui_create(const lv_font_t *font)
         prime_engine_load_config(ui->engine, data, size);
         prime_platform_free_file(data);
     }
-    ui->load_ms = prime_platform_ticks_ms() - t0;
-    prime_platform_log("ime: %u method(s) loaded in %u ms",
-                       (unsigned)prime_engine_method_count(ui->engine), (unsigned)ui->load_ms);
+    /* The context opens the first method; the others open when selected. */
     if (prime_context_create(ui->engine, &ui->ctx) != PRIME_OK) {
         prime_engine_destroy(ui->engine);
         free(ui);
         return NULL;
     }
+    ui->load_ms = prime_platform_ticks_ms() - t0;
+    prime_platform_log("ime: %u method(s), first opened in %u ms",
+                       (unsigned)prime_engine_method_count(ui->engine), (unsigned)ui->load_ms);
     build_window(ui);
     return ui;
 }
@@ -323,7 +324,15 @@ bool prime_ime_ui_key(prime_ime_ui_t *ui, const prime_key_event_t *ev)
             return true;
         refresh(ui);
     }
+    uint32_t t0 = prime_platform_ticks_ms();
     uint32_t r = prime_context_process_key(ui->ctx, ev);
+    if (ev->action == PRIME_ACTION_METHOD_NEXT) {
+        /* A method's dictionary is read the first time it is selected. */
+        prime_method_info_t info = { 0 };
+        prime_ime_ui_method_info(ui, &info);
+        prime_platform_log("ime: method %s ready in %u ms", info.id ? info.id : "-",
+                           (unsigned)(prime_platform_ticks_ms() - t0));
+    }
     apply(ui, r);
     return (r & PRIME_RESULT_CONSUMED) != 0;
 }

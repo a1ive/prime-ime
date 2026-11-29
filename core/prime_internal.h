@@ -50,6 +50,20 @@ typedef struct prime_punct {
     char digit_separators[8];         /* passed through after a digit */
 } prime_punct_t;
 
+/* [preedit] section: how input keys are shown (Cangjie radicals, Zhuyin).
+ * Printable ASCII keys only; a zero length shows the key as typed. */
+#define PRIME_DISPLAY_MAX 12
+typedef struct prime_display {
+    uint8_t len[95];
+    char text[95][PRIME_DISPLAY_MAX];
+} prime_display_t;
+
+bool prime_display_parse(prime_display_t *d, prime_span_t key, prime_span_t value);
+/* Write the display form of input s[0..n) to out; returns the bytes written.
+ * Stops before a key whose text would not fit. */
+size_t prime_display_map(const prime_display_t *d, const char *s, size_t n, char *out,
+                         size_t size);
+
 /* ----------------------------------------------------- engine class */
 
 typedef struct prime_engine_class {
@@ -88,7 +102,14 @@ struct prime_method {
     bool has_dict;
     void *dict_file; /* from host.read_file, freed with the method */
     prime_punct_t punct;
+    prime_display_t display;
     void *data;      /* engine-specific options */
+    /* Methods from files open on first use: until then only [method] is
+     * parsed and the INI text is kept for the engine options. */
+    char *ini;
+    size_t ini_len;
+    bool ready;            /* dictionary open, engine initialized */
+    prime_status_t error;  /* set once opening failed; never retried */
 };
 
 struct prime_engine {
