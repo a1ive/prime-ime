@@ -106,11 +106,16 @@ typedef enum prime_segment_status {
     PRIME_SEGMENT_FOCUSED,   /* the segment the candidates belong to */
 } prime_segment_status_t;
 
+#define PRIME_MAX_SEGMENTS 128
 typedef struct prime_segment {
     uint32_t start;  /* byte offset in the preedit */
     uint32_t length; /* bytes */
     uint32_t status; /* prime_segment_status_t */
 } prime_segment_t;
+
+typedef struct prime_reading_range {
+    uint32_t begin, end; /* half-open code point offsets in the reading */
+} prime_reading_range_t;
 
 typedef struct prime_candidate {
     const char *text;
@@ -159,11 +164,15 @@ const char *prime_context_preedit(const prime_context_t *ctx, size_t *len);
 uint32_t prime_context_get_segments(const prime_context_t *ctx, prime_segment_t *out,
                                     uint32_t max);
 
+/* Japanese segments' source reading ranges; zero when unavailable. */
+uint32_t prime_context_get_reading_ranges(const prime_context_t *ctx, prime_reading_range_t *out,
+                                          uint32_t max);
+
 /* Copy candidates [first, first + max); returns the number copied. */
 uint32_t prime_context_get_candidates(const prime_context_t *ctx, uint32_t first,
                                       prime_candidate_t *out, uint32_t max);
 
-/* Commit candidate index (absolute). */
+/* Select candidate index (absolute). Japanese keeps the selection in preedit until commit. */
 uint32_t prime_context_select_candidate(prime_context_t *ctx, uint32_t index);
 
 /* Move the highlight to candidate index (absolute). */

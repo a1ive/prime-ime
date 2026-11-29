@@ -8,6 +8,7 @@
 static const prime_engine_class_t *const engine_classes[] = {
     &prime_table_engine_class,
     &prime_phonetic_engine_class,
+    &prime_japanese_engine_class,
 };
 
 /* ----------------------------------------------------------- helpers */
@@ -575,6 +576,9 @@ void prime_context_get_state(const prime_context_t *c, prime_state_t *s)
     s->page_start = c->highlight - c->highlight % s->page_size;
     s->segment_count = c->seg_count;
     s->focus_segment = 0;
+    for (uint32_t i = 0; i < c->seg_count; ++i)
+        if (c->seg[i].status == PRIME_SEGMENT_FOCUSED)
+            s->focus_segment = i;
     s->cursor = c->cursor;
 }
 

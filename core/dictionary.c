@@ -116,7 +116,10 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
         return PRIME_E_FORMAT;
     if (h->byte_order != PRIME_DICT_BYTE_ORDER)
         return PRIME_E_UNSUPPORTED; /* big-endian file or host */
-    if (h->version != PRIME_DICT_VERSION || h->header_size != PRIME_DICT_HEADER_SIZE)
+    if ((h->version != PRIME_DICT_VERSION &&
+         !(h->version == 3 && (h->kind == PRIME_DICT_KIND_TABLE ||
+                               h->kind == PRIME_DICT_KIND_PHONETIC))) ||
+        h->header_size != PRIME_DICT_HEADER_SIZE)
         return PRIME_E_UNSUPPORTED;
     if (h->file_size != size)
         return PRIME_E_FORMAT;
@@ -181,11 +184,40 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
         (entr->size / entr->count) % 4)
         return PRIME_E_FORMAT;
     uint32_t stride = entr->size / entr->count;
+    if (h->kind == PRIME_DICT_KIND_JAPANESE) {
+        const prime_dict_section_t *cost = find_section(h, p, PRIME_DICT_SEC_PCST);
+        const prime_dict_section_t *conn = find_section(h, p, PRIME_DICT_SEC_CONN);
+        const prime_dict_section_t *bits = find_section(h, p, PRIME_DICT_SEC_BNDY);
+        const prime_dict_section_t *roma = find_section(h, p, PRIME_DICT_SEC_ROMA);
+        const prime_dict_section_t *half = find_section(h, p, PRIME_DICT_SEC_HWID);
+        if (!cost || !conn || !bits || !roma || !half || !roma->size || !half->size ||
+            !cost->count || cost->count > 65535 || cost->size != cost->count * 4 ||
+            stride != sizeof(prime_dict_entry_t) + sizeof(prime_dict_pos_t))
+            return PRIME_E_FORMAT;
+        uint64_t n = cost->count;
+        if ((conn->size != n*n && conn->size != 2*n*n) ||
+            bits->size != n*((n+7)/8))
+            return PRIME_E_FORMAT;
+        d->pos_count = cost->count;
+        d->penalties = (const uint16_t *)(p + cost->offset);
+        d->connections = p + conn->offset;
+        d->connection_width = conn->size == n*n ? 1 : 2;
+        d->boundaries = p + bits->offset;
+        d->romaji = (const char *)(p + roma->offset);
+        d->romaji_size = roma->size;
+        d->halfwidth = (const char *)(p + half->offset);
+        d->halfwidth_size = half->size;
+    }
     const uint8_t *ent = p + entr->offset;
     for (uint32_t i = 0; i < entr->count; i++) {
         const prime_dict_entry_t *e = (const prime_dict_entry_t *)(ent + (size_t)i * stride);
         if (e->text_len == 0 || e->text > strs->size || e->text_len > strs->size - e->text)
             return PRIME_E_FORMAT;
+        if (d->pos_count) {
+            const prime_dict_pos_t *pos = (const prime_dict_pos_t *)(e + 1);
+            if (pos->lid >= d->pos_count || pos->rid >= d->pos_count)
+                return PRIME_E_FORMAT;
+        }
     }
 
     /* Key index: monotonic offsets from 0 to the entry count. */
@@ -271,7 +303,16 @@ bool prime_dict_entry(const prime_dict_t *d, uint32_t index, prime_dict_entry_vi
     out->text_len = e->text_len;
     out->cost = e->cost;
     out->flags = e->flags;
+    out->pos = d->pos_count ? *(const prime_dict_pos_t *)(e + 1) : (prime_dict_pos_t){0};
     return true;
+}
+
+bool prime_dict_is_boundary(const prime_dict_t *d, unsigned left_rid, unsigned right_lid)
+{
+    if (left_rid >= d->pos_count || right_lid >= d->pos_count)
+        return true;
+    size_t row = (size_t)left_rid * ((d->pos_count + 7) / 8);
+    return (d->boundaries[row + right_lid / 8] & (1u << (right_lid % 8))) != 0;
 }
 
 bool prime_dict_syllable(const prime_dict_t *d, uint32_t label, const char **line, size_t *len)

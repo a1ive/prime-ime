@@ -3,6 +3,7 @@
  * dicttool: build and inspect PRIME *.dict files (host tool).
  *
  *   dicttool build [-k table|phonetic] -o OUT.dict IN.tsv
+ *   dicttool build -k japanese [--quantize] --grammar PCST CONN BNDY ROMA HWID -o OUT.dict IN.tsv
  *   dicttool info FILE.dict
  *   dicttool lookup FILE.dict KEY...
  *   dicttool predict FILE.dict PREFIX [LIMIT]
@@ -25,6 +26,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: dicttool build [-k table|phonetic] -o OUT.dict IN.tsv\n"
+            "       dicttool build -k japanese [--quantize] --grammar PCST CONN BNDY ROMA HWID -o OUT.dict IN.tsv\n"
             "       dicttool info FILE.dict\n"
             "       dicttool lookup FILE.dict KEY...\n"
             "       dicttool predict FILE.dict PREFIX [LIMIT]\n"
@@ -58,14 +60,24 @@ static int cmd_build(int argc, char **argv)
 {
     const char *out = NULL, *in = NULL;
     uint32_t kind = PRIME_DICT_KIND_TABLE;
+    char **grammar = NULL;
+    bool quantize = false;
+    void *sections[5] = {0};
 
     for (int i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) {
             out = argv[++i];
+        } else if (!strcmp(argv[i], "--quantize")) {
+            quantize = true;
+        } else if (!strcmp(argv[i], "--grammar") && i + 5 < argc) {
+            grammar = argv + i + 1;
+            i += 5;
         } else if (!strcmp(argv[i], "-k") && i + 1 < argc) {
             const char *k = argv[++i];
             if (!strcmp(k, "table"))
                 kind = PRIME_DICT_KIND_TABLE;
+            else if (!strcmp(k, "japanese"))
+                kind = PRIME_DICT_KIND_JAPANESE;
             else if (!strcmp(k, "phonetic"))
                 kind = PRIME_DICT_KIND_PHONETIC;
             else {
@@ -78,7 +90,8 @@ static int cmd_build(int argc, char **argv)
             usage();
         }
     }
-    if (!out || !in)
+    if (!out || !in || (grammar != NULL) != (kind == PRIME_DICT_KIND_JAPANESE) ||
+        (quantize && !grammar))
         usage();
 
     size_t size;
@@ -89,6 +102,30 @@ static int cmd_build(int argc, char **argv)
     void *data = NULL;
     size_t dsize = 0;
     int rc = 1;
+    if (b && grammar) {
+        for (unsigned i = 0; i < 5; ++i) {
+            size_t bytes;
+            sections[i] = read_all(grammar[i], &bytes);
+            if (!sections[i])
+                goto done;
+            if (i == 1 && quantize) {
+                if (bytes % sizeof(uint16_t)) {
+                    fprintf(stderr, "dicttool: truncated connection matrix\n");
+                    goto done;
+                }
+                bytes /= sizeof(uint16_t);
+                uint16_t *values = sections[i];
+                uint8_t *codes = sections[i];
+                for (size_t k = 0; k < bytes; ++k) {
+                    unsigned v = values[k];
+                    unsigned q = (v + PRIME_DICT_COST_STEP / 2) / PRIME_DICT_COST_STEP;
+                    codes[k] = v == PRIME_DICT_COST_INVALID ? UINT8_MAX :
+                               (uint8_t)(q < UINT8_MAX ? q : UINT8_MAX - 1);
+                }
+            }
+            prime_dictbuild_grammar(b, i, sections[i], bytes);
+        }
+    }
     if (!b) {
         fprintf(stderr, "dicttool: out of memory\n");
     } else if (prime_dictbuild_load(b, src, size, in) ||
@@ -111,6 +148,9 @@ static int cmd_build(int argc, char **argv)
             rc = 0;
         }
     }
+done:
+    for (unsigned i = 0; i < 5; ++i)
+        free(sections[i]);
     free(data);
     prime_dictbuild_free(b);
     free(src);

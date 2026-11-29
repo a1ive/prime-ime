@@ -46,6 +46,11 @@ typedef struct prime_dict {
     uint32_t info_size;
     const char *syllables;    /* SYLL text (phonetic), validated; NULL if absent */
     uint32_t syllables_size;
+    uint32_t pos_count, connection_width;
+    const uint16_t *penalties;
+    const uint8_t *connections, *boundaries;
+    const char *romaji, *halfwidth;
+    uint32_t romaji_size, halfwidth_size;
     uint16_t ascii_label[128]; /* label of ASCII symbols, 0 = not in alphabet */
 } prime_dict_t;
 
@@ -54,6 +59,7 @@ typedef struct prime_dict_entry_view {
     size_t text_len;
     uint16_t cost;
     uint8_t flags;
+    prime_dict_pos_t pos; /* zero for methods without POS data */
 } prime_dict_entry_view_t;
 
 /* CRC-32 (IEEE 802.3), continuing from crc (start with 0). */
@@ -106,6 +112,9 @@ uint32_t prime_dict_key_entries(const prime_dict_t *d, uint32_t key_index, uint3
 
 /* Entry i (0 <= i < entry_count). */
 bool prime_dict_entry(const prime_dict_t *d, uint32_t index, prime_dict_entry_view_t *out);
+
+/* Japanese segment break after left_rid and before right_lid. */
+bool prime_dict_is_boundary(const prime_dict_t *d, unsigned left_rid, unsigned right_lid);
 
 /*
  * Visit every key at or below node in lexicographic order. depth is the

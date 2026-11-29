@@ -103,6 +103,9 @@ add_library(prime STATIC
   core/trie.c
   core/utf8.c
   engines/phonetic/phonetic.c
+  engines/japanese/japanese.c
+  engines/japanese/kkc.c
+  engines/japanese/romaji.c
   engines/table/table.c)
 target_include_directories(prime PUBLIC include PRIVATE core)
 prime_warnings(prime)
@@ -291,6 +294,8 @@ else()
   set(PRIME_HAVE_PINYIN OFF)
 endif()
 
+include(cmake/japanese.cmake)
+
 set(_stage_files
   ${_dict_stage_files}
   "prime.ini|${CMAKE_SOURCE_DIR}/data/prime.ini"
@@ -395,6 +400,20 @@ if(NOT PRIME_UEFI)
   prime_warnings(prime_harness)
   set_target_properties(prime_harness PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
   add_dependencies(prime_harness prime_data)
+  if(PRIME_HAVE_JAPANESE)
+    target_include_directories(prime_harness PRIVATE "${_jp}")
+    target_compile_definitions(prime_harness PRIVATE PRIME_MOZC_ORACLE)
+    add_test(NAME japanese_grammar COMMAND prime_harness --check-mozc
+             "${PRIME_STAGE_DIR}/dict/japanese.dict" "${_jp}/mozc-penalties")
+    add_test(NAME harness_japanese COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method japanese
+             --cases "${CMAKE_SOURCE_DIR}/tests/harness/japanese.txt")
+    add_custom_target(japanese_eval
+      COMMAND prime_harness --check-mozc "${PRIME_STAGE_DIR}/dict/japanese.dict" "${_jp}/mozc-penalties"
+      COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/harness/japanese_eval.py"
+        "${_oss}/evaluation.tsv" "$<TARGET_FILE:prime_harness>" "${PRIME_STAGE_DIR}" "${_jp}/evaluation"
+        "${_jp}/reference.dict" "${PRIME_STAGE_DIR}/dict/japanese.dict" "${PRIME_STAGE_DIR}/dict/japanese-lite.dict"
+      DEPENDS prime_harness japanese_reference VERBATIM)
+  endif()
   if(EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
     add_test(NAME harness_wubi86
       COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method wubi86

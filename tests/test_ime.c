@@ -921,6 +921,91 @@ static void test_phonetic_corruption(void)
     free(good);
 }
 
+void test_japanese(void)
+{
+    /* The cheapest first token A loses because its right POS connects
+     * poorly to Y. X has two POS variants with the same surface. */
+    const char *tsv = "#! unknown_pos=1\n"
+                      "あ\tA\t1\t1\t1\nあ\tX\t3\t1\t1\nあ\tX\t5\t1\t2\n"
+                      "い\tY\t0\t2\t1\nあい\tZ\t7\t1\t1\n";
+    uint16_t penalties[6] = {0}, matrix[9] = {0};
+    uint8_t bits[3] = {7, 7, 7};
+    matrix[1*3+2] = 100;
+    const char *roma = "a\tあ\ni\tい\n", *half = "ア\tｱ\n";
+    const char *ini = "[method]\nid=testjp\nengine=japanese\n";
+    prime_dictbuild_t *b = prime_dictbuild_new(PRIME_DICT_KIND_JAPANESE);
+    prime_dictbuild_grammar(b, 0, penalties, sizeof(penalties));
+    prime_dictbuild_grammar(b, 1, matrix, sizeof(matrix));
+    prime_dictbuild_grammar(b, 2, bits, sizeof(bits));
+    prime_dictbuild_grammar(b, 3, S(roma));
+    prime_dictbuild_grammar(b, 4, S(half));
+    CHECK(prime_dictbuild_load(b, S(tsv), "testjp") == 0);
+    void *data = NULL;
+    size_t size;
+    CHECK(prime_dictbuild_finish(b, &data, &size) == 0);
+    prime_dictbuild_free(b);
+    if (!data)
+        return;
+    int allocs = 0;
+    prime_host_t host = { &allocs, t_alloc, t_free, NULL, NULL, NULL };
+    prime_engine_t *engine;
+    prime_keymap_t km;
+    prime_keymap_load_default(&km, "sdl");
+    CHECK(prime_engine_create(&host, &engine) == PRIME_OK);
+    CHECK(prime_engine_add_method(engine, S(ini), data, size) == PRIME_OK);
+    prime_key_event_t convert = {.action = PRIME_ACTION_CONVERT};
+    unsigned failures = 0;
+    for (int at = 0; at < 32; ++at) {
+        prime_context_t *ctx;
+        CHECK(prime_context_create(engine, &ctx) == PRIME_OK);
+        prime_context_set_enabled(ctx, true);
+        run(ctx, &km, "ai");
+        fail_after = at;
+        uint32_t r = prime_context_process_key(ctx, &convert);
+        fail_after = -1;
+        if (r & PRIME_RESULT_NOMEM) {
+            ++failures;
+            CHECK_STR(preedit(ctx), "あい");
+            r = prime_context_process_key(ctx, &convert);
+        }
+        CHECK((r & PRIME_RESULT_UPDATE) != 0);
+        CHECK_STR(preedit(ctx), "XY");
+        prime_reading_range_t ranges[2];
+        CHECK(prime_context_get_reading_ranges(ctx, ranges, 2) == 2);
+        CHECK(ranges[0].begin == 0 && ranges[0].end == 1 && ranges[1].end == 2);
+        CHECK(prime_context_resize_segment(ctx, INT32_MAX) == PRIME_RESULT_CONSUMED);
+        CHECK(prime_context_resize_segment(ctx, 1) & PRIME_RESULT_UPDATE);
+        CHECK(prime_context_get_reading_ranges(ctx, ranges, 2) == 1);
+        CHECK(prime_context_resize_segment(ctx, -1) & PRIME_RESULT_UPDATE);
+        CHECK_STR(preedit(ctx), "XY");
+        prime_context_destroy(ctx);
+    }
+    CHECK(failures > 0);
+    CHECK(prime_engine_destroy(engine) == PRIME_OK);
+    test_dict_corruption(data, size);
+    prime_dict_header_t *h = data;
+    prime_dict_section_t *sec = (prime_dict_section_t *)((char *)data + h->section_offset);
+    prime_dict_t d;
+    for (unsigned i = 0; i < h->section_count; ++i) {
+        if (sec[i].id == PRIME_DICT_SEC_ENTR) {
+            prime_dict_pos_t *pos = (prime_dict_pos_t *)((char *)data + sec[i].offset +
+                                                         sizeof(prime_dict_entry_t));
+            uint16_t saved = pos->rid;
+            pos->rid = 3;
+            CHECK(prime_dict_open(&d, data, size, 0) == PRIME_E_FORMAT);
+            pos->rid = saved;
+        }
+        if (sec[i].id == PRIME_DICT_SEC_CONN || sec[i].id == PRIME_DICT_SEC_BNDY ||
+            sec[i].id == PRIME_DICT_SEC_PCST) {
+            --sec[i].size;
+            CHECK(prime_dict_open(&d, data, size, 0) == PRIME_E_FORMAT);
+            ++sec[i].size;
+        }
+    }
+    CHECK(allocs == 0);
+    free(data);
+}
+
 void test_phonetic(void)
 {
     test_phonetic_dict();

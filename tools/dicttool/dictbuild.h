@@ -10,6 +10,7 @@
  *   #! key = value                 INFO line (name, source, license...)
  *   #~ alias<TAB>syllable          phonetic: alternative spelling of a syllable
  *   key<TAB>text<TAB>cost          one entry; cost 0..65535, lower is better
+ *   Japanese rows append <TAB>lid<TAB>rid. Distinct POS pairs are retained.
  *
  * Keys and texts are UTF-8. A key may have many entries; the same
  * key/text pair may appear only once (later duplicates are dropped).
@@ -34,6 +35,8 @@ extern "C" {
 typedef struct prime_dictbuild prime_dictbuild_t;
 
 prime_dictbuild_t *prime_dictbuild_new(uint32_t kind);
+/* Attach borrowed PCST, CONN, BNDY, ROMA and HWID sections, in that order. */
+void prime_dictbuild_grammar(prime_dictbuild_t *b, unsigned index, const void *data, size_t size);
 void prime_dictbuild_free(prime_dictbuild_t *b);
 
 /* Add an INFO line. Returns 0 on success. */

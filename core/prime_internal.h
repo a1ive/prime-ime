@@ -16,7 +16,6 @@
 #define PRIME_MAX_CANDIDATES 1024
 #define PRIME_PAGE_SIZE_MAX 9
 #define PRIME_PUNCT_OUT_MAX 16
-#define PRIME_MAX_SEGMENTS 16
 
 typedef struct prime_method prime_method_t;
 
@@ -74,6 +73,7 @@ typedef struct prime_engine_class {
 
 extern const prime_engine_class_t prime_table_engine_class;
 extern const prime_engine_class_t prime_phonetic_engine_class;
+extern const prime_engine_class_t prime_japanese_engine_class;
 
 struct prime_method {
     prime_engine_t *engine;

@@ -194,12 +194,12 @@ static void refresh(prime_ime_ui_t *ui)
 {
     if (ui->target) {
         size_t plen;
-        prime_segment_t segs[16];
+        prime_segment_t segs[PRIME_MAX_SEGMENTS];
         prime_state_t st;
         const char *pre = prime_context_preedit(ui->ctx, &plen);
-        uint32_t nseg = prime_context_get_segments(ui->ctx, segs, 16);
+        uint32_t nseg = prime_context_get_segments(ui->ctx, segs, PRIME_MAX_SEGMENTS);
         prime_context_get_state(ui->ctx, &st);
-        prime_textedit_set_preedit(ui->target, pre, plen, segs, nseg < 16 ? nseg : 16,
+        prime_textedit_set_preedit(ui->target, pre, plen, segs, nseg,
                                    st.cursor);
     }
     update_window(ui);

@@ -10,6 +10,7 @@
 - M1（IME Core + 五笔）：双数组 Trie 词典格式、dictgen / dicttool、Engine / Context API（`include/prime_ime.h`）、Table Engine、五笔86、命令行测试 harness。
 - M2（Notepad 基础功能）：自研编辑控件（gap buffer、撤销 / 重做、选择）、内嵌 preedit 与候选窗口、文件读写（UTF-8 / UTF-16，LF / CRLF）、快捷键、状态栏。
 - M3（中文全拼）：音节 ID 词典（luna_pinyin 读音 + rime-essay 词频，OpenCC t2s 转为简体）、Phonetic Engine（音节图、Lattice、Viterbi、简拼、末音节补全、隔音符、纠错拼写）、整句与部分选择。
+- M4（日文输入）：Mozc OSS 词典、罗马字转假名、整句假名汉字转换、文节候选与边界调整、F6–F10 字形转换。
 
 ## 目录
 
@@ -18,6 +19,7 @@ include/          公共头文件（prime.h、IME API、词典格式、键事件
 core/             IME Core（libprime.a）：Engine / Context、词典与双数组 Trie、候选、标点、keymap、INI、UTF-8
 engines/table/    Table Engine（五笔、仓颉、速成等形码）
 engines/phonetic/ Phonetic Engine（全拼，以后的注音、粤拼）
+engines/japanese/ 日语罗马字组合、带词性连接代价的 Viterbi 解码和文节编辑
 methods/          输入法配置（methods/<id>.ini），如 pinyin/pinyin.ini、wubi/wubi86.ini
 libc/             UEFI 精简 libc shim（mem*/str*/qsort/strto*/snprintf/setjmp/malloc）
 platform/         平台抽象：common（LVGL indev、日志、主循环）、uefi、sdl
@@ -65,9 +67,10 @@ Notepad.efi           (SDL 版本为 notepad.exe)
 KeyInspector.efi      (SDL 版本为 keyinspect.exe)
 prime.ini, notepad.ini
 layouts/ansi.ini, jis109.ini
-methods/pinyin.ini, wubi86.ini
+methods/pinyin.ini, wubi86.ini, japanese.ini, japanese-lite.ini
 dict/pinyin.dict      (rime-luna-pinyin + rime-essay，LGPL-3.0；OpenCC t2s，Apache-2.0)
 dict/wubi86.dict      (rime-wubi，LGPL-3.0)
+dict/japanese.dict, japanese-lite.dict  (Mozc OSS，含 IPAdic 和 Okinawa Dictionary 数据)
 fonts/unifont.bin, unifont_jp.bin
 licenses/
 ```
@@ -105,6 +108,10 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhonggu
 
 **词典工具**：`build/sdl/tools/dicttool/dicttool.exe info|lookup|predict|bench build/sdl/stage/dict/wubi86.dict ...`（拼音词典的键写成空格分隔的音节：`lookup pinyin.dict "zhong guo"`）（`bench` 测量查找和前缀遍历速度，SDL 预设是 Debug 构建，测性能时请用 Release 构建的 dicttool）。
 
+日语构建读取 `ref/mozc`，也可用 `PRIME_MOZC_DIR` 指定源码目录。默认加载完整词表。需要较小词典时，将 `prime.ini` 的 `[ime] methods` 中的 `japanese` 换成 `japanese-lite`。Mozc 和词典数据的许可证随部署目录分发。
+
+在主机运行 `cmake --build --preset sdl --target japanese_eval` 可重做 §4.2 的 308 条评测。每条输入的首选文本、读音区间和断言结果，以及量化和裁剪引起的差异，写入 `build/sdl/dictgen/mozc/evaluation/`。
+
 ## Notepad
 
 纯文本编辑器（Markdown 预览在 M6），用于集成测试 IME。F1 显示全部快捷键。
@@ -115,7 +122,7 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhonggu
 | Ctrl+Z / Y，Ctrl+X / C / V，Ctrl+A | 撤销、重做、剪切、复制、粘贴、全选 |
 | Ctrl+F 或 F2，F3 / Shift+F3 | 查找，下一个 / 上一个 |
 | Ctrl+G | 跳到行 |
-| F12 / F11 | IME 开关 / 下一个输入法（全拼 → 五笔86） |
+| F12 / F11 | IME 开关 / 下一个输入法（全拼 → 五笔86 → 日语） |
 | F4 / F5 | Keyboard Inspector 行 / 切换字体（unifont / unifont_jp） |
 | Ctrl+Q | 退出（有未保存修改时先确认） |
 
@@ -133,6 +140,8 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhonggu
 | 标点、其他字符 | 先提交（高亮候选 + 其余部分的整句），再输入该字符 |
 
 简拼（`zg` → 中国，声母或 zh / ch / sh）、末音节补全（`zhongg` → 中国）和纠错拼写（`lue` / `nue`、`jv`、`guen`）自动生效；若整个输入能用完整拼写切分，则不再考虑简拼（与 Rime 相同）。
+
+日语输入时，输入 `nihongo` 会显示「にほんご」，按 Space 转为「日本語」，Enter 提交整句。转换中用 ← / → 移动文节，Space 或 ↑ / ↓ 更换候选，数字键选择当前页的候选。Shift+← / Shift+→ 缩短或伸长当前文节，固件也可用 Ctrl+K / Ctrl+L。F6、F7、F8 分别转平假名、全角片假名和半角片假名，F9 / F10 使用该文节对应的原始输入生成全角 / 半角英数。Esc 从转换退回假名，再按一次清空输入。
 
 ## Keyboard Inspector
 

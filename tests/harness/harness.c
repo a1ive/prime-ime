@@ -23,6 +23,7 @@
  *   KEYS -> OUTPUT
  *   KEYS -> OUTPUT | PREEDIT
  *   KEYS -> OUTPUT | PREEDIT | CAND1 CAND2 ...   (first candidates of the page)
+ *   KEYS -> OUTPUT | PREEDIT | CANDIDATES | *0:2 2:5   (Japanese reading ranges, * = focus)
  *
  * Fields are separated by '|' and trimmed; an empty OUTPUT / PREEDIT means
  * "nothing".
@@ -75,6 +76,37 @@ static prime_status_t read_path(const char *full, void **data, size_t *size)
     *size = (size_t)n;
     return PRIME_OK;
 }
+
+#ifdef PRIME_MOZC_ORACLE
+#include "mozc_segmenter.inc"
+static int check_mozc(const char *dict_path, const char *penalty_path)
+{
+    void *blob = NULL, *penalties = NULL;
+    size_t size, bytes;
+    prime_dict_t d;
+    int rc = 1;
+    if (read_path(dict_path, &blob, &size) != PRIME_OK ||
+        read_path(penalty_path, &penalties, &bytes) != PRIME_OK ||
+        prime_dict_open(&d, blob, size, PRIME_DICT_OPEN_VERIFY_CHECKSUM) != PRIME_OK ||
+        d.pos_count != (unsigned)kLSize || d.pos_count != (unsigned)kRSize ||
+        bytes != d.pos_count * 4u || memcmp(d.penalties, penalties, bytes))
+        goto done;
+    for (unsigned rid = 0; rid < d.pos_count; ++rid) {
+        for (unsigned lid = 0; lid < d.pos_count; ++lid) {
+            if (prime_dict_is_boundary(&d, rid, lid) != IsBoundaryInternal((uint16_t)rid, (uint16_t)lid)) {
+                fprintf(stderr, "segmenter mismatch at rid=%u lid=%u\n", rid, lid);
+                goto done;
+            }
+        }
+    }
+    printf("Matched %u boundary decisions and %u penalties\n", d.pos_count*d.pos_count, 2*d.pos_count);
+    rc = 0;
+done:
+    free(blob);
+    free(penalties);
+    return rc;
+}
+#endif
 
 static prime_status_t h_read(void *u, const char *path, void **data, size_t *size)
 {
@@ -223,6 +255,8 @@ static bool run_keys(harness_t *h, prime_context_t *ctx, const char *seq, size_t
     while (next_key(seq, len, &pos, &ev, &err)) {
         prime_keymap_apply(&h->keymap, &ev);
         uint32_t r = prime_context_process_key(ctx, &ev);
+        if (r & PRIME_RESULT_NOMEM)
+            return false;
         size_t clen;
         const char *commit = prime_context_commit_text(ctx, &clen);
         if (clen)
@@ -285,6 +319,24 @@ static bool eq(const char *a, size_t an, const char *b)
     return an == strlen(b) && memcmp(a, b, an) == 0;
 }
 
+static void reading_ranges(prime_context_t *ctx, char *buf, size_t size)
+{
+    prime_segment_t seg[PRIME_MAX_SEGMENTS];
+    prime_reading_range_t ranges[PRIME_MAX_SEGMENTS];
+    uint32_t n = prime_context_get_reading_ranges(ctx, ranges, PRIME_MAX_SEGMENTS);
+    prime_context_get_segments(ctx, seg, PRIME_MAX_SEGMENTS);
+    size_t pos = 0;
+    buf[0] = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        int w = snprintf(buf + pos, size-pos, "%s%s%u:%u", i ? " " : "",
+                         seg[i].status == PRIME_SEGMENT_FOCUSED ? "*" : "",
+                         ranges[i].begin, ranges[i].end);
+        if (w < 0 || (size_t)w >= size-pos)
+            break;
+        pos += (size_t)w;
+    }
+}
+
 static int run_cases(harness_t *h, const char *path)
 {
     void *data;
@@ -315,12 +367,12 @@ static int run_cases(harness_t *h, const char *path)
         }
         const char *keys = l;
         size_t klen = (size_t)(arrow - l);
-        const char *f[3] = { arrow + 4, NULL, NULL };
-        size_t fl[3] = { 0, 0, 0 };
+        const char *f[4] = { arrow + 4 };
+        size_t fl[4] = { 0 };
         int nf = 1;
         const char *end = l + ll;
         for (const char *p = f[0];; p++) {
-            if (p == end || (*p == '|' && nf < 3)) {
+            if (p == end || (*p == '|' && nf < 4)) {
                 fl[nf - 1] = (size_t)(p - f[nf - 1]);
                 if (p == end)
                     break;
@@ -351,6 +403,15 @@ static int run_cases(harness_t *h, const char *path)
         if (nf >= 3)
             ok &= strncmp(page, f[2], fl[2]) == 0 &&
                   (page[fl[2]] == '\0' || page[fl[2]] == ' ');
+        if (nf == 4) {
+            char ranges[2048];
+            reading_ranges(ctx, ranges, sizeof(ranges));
+            if (!eq(f[3], fl[3], ranges)) {
+                fprintf(stderr, "%s:%u: ranges [%s], expected [%.*s]\n", path, line,
+                        ranges, (int)fl[3], f[3]);
+                ok = false;
+            }
+        }
         if (!ok) {
             failures++;
             fprintf(stderr, "%s:%u: %.*s\n  got:  %s | %.*s | %s\n  want: %.*s | %.*s | %.*s\n",
@@ -365,10 +426,39 @@ static int run_cases(harness_t *h, const char *path)
     return failures ? 1 : 0;
 }
 
+/* Read UTF-8 readings, one per line, and emit top text and reading ranges.
+ * Exercise the same key dispatch, converter and state getters as the editor. */
+static int evaluate(harness_t *h)
+{
+    char line[2048];
+    while (fgets(line, sizeof(line), stdin)) {
+        size_t len = strcspn(line, "\r\n");
+        editor_t ed = {0};
+        prime_context_t *ctx = new_context(h);
+        if (!ctx)
+            return 1;
+        bool ok = run_keys(h, ctx, line, len, &ed, false) &&
+                  run_keys(h, ctx, "{Space}", 7, &ed, false);
+        prime_state_t st;
+        prime_context_get_state(ctx, &st);
+        if (!ok || !st.candidate_count || ed.len) {
+            prime_context_destroy(ctx);
+            return 1;
+        }
+        size_t size;
+        const char *pre = prime_context_preedit(ctx, &size);
+        char ranges[2048];
+        reading_ranges(ctx, ranges, sizeof(ranges));
+        printf("%.*s\t%s\n", (int)size, pre, ranges);
+        prime_context_destroy(ctx);
+    }
+    return ferror(stdin) ? 1 : 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr, "usage: prime_harness --data DIR [--method ID] [--platform sdl|uefi]\n"
-                    "                     (--cases FILE | KEYS...)\n");
+                    "                     (--cases FILE | --eval-dict FILE | KEYS...)\n");
     exit(2);
 }
 
@@ -376,6 +466,12 @@ int main(int argc, char **argv)
 {
     const char *method = NULL, *platform = "sdl", *cases = NULL;
     int first_keys = argc;
+#ifdef PRIME_MOZC_ORACLE
+    if (argc == 4 && !strcmp(argv[1], "--check-mozc"))
+        return check_mozc(argv[2], argv[3]);
+#endif
+    const char *eval_dict = NULL;
+    void *eval_data = NULL;
 
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
@@ -387,6 +483,8 @@ int main(int argc, char **argv)
             method = argv[++i];
         else if (!strcmp(argv[i], "--platform") && i + 1 < argc)
             platform = argv[++i];
+        else if (!strcmp(argv[i], "--eval-dict") && i + 1 < argc)
+            eval_dict = argv[++i];
         else if (!strcmp(argv[i], "--cases") && i + 1 < argc)
             cases = argv[++i];
         else if (argv[i][0] == '-' && argv[i][1] == '-')
@@ -396,7 +494,7 @@ int main(int argc, char **argv)
             break;
         }
     }
-    if (!cases && first_keys == argc)
+    if (!eval_dict && !cases && first_keys == argc)
         usage();
 
     harness_t h;
@@ -416,7 +514,14 @@ int main(int argc, char **argv)
     }
 
     clock_t t0 = clock();
-    if (method) {
+    if (eval_dict) {
+        size_t dict_size;
+        if (read_path(eval_dict, &eval_data, &dict_size) != PRIME_OK ||
+            h_read(NULL, "methods/japanese.ini", &data, &size) != PRIME_OK ||
+            prime_engine_add_method(h.engine, data, size, eval_data, dict_size) != PRIME_OK)
+            return 1;
+        free(data);
+    } else if (method) {
         if (prime_engine_load_method(h.engine, method) != PRIME_OK)
             return 1;
     } else if (h_read(NULL, "prime.ini", &data, &size) == PRIME_OK) {
@@ -434,7 +539,9 @@ int main(int argc, char **argv)
             info.engine, (long)((clock() - t0) * 1000 / CLOCKS_PER_SEC));
 
     int rc = 0;
-    if (cases) {
+    if (eval_dict) {
+        rc = evaluate(&h);
+    } else if (cases) {
         rc = run_cases(&h, cases);
     } else {
         for (int i = first_keys; i < argc; i++) {
@@ -449,5 +556,6 @@ int main(int argc, char **argv)
     }
     if (prime_engine_destroy(h.engine) != PRIME_OK)
         rc = 1;
+    free(eval_data);
     return rc;
 }

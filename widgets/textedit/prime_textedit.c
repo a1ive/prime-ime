@@ -6,7 +6,7 @@
 #include "prime_textedit.h"
 #include "prime_utf8.h"
 
-#define PREEDIT_MAX_SEGS 16
+#define PREEDIT_MAX_SEGS PRIME_MAX_SEGMENTS
 #define BLINK_MS 530
 
 typedef enum { EDIT_OTHER, EDIT_TYPE, EDIT_BACKSPACE, EDIT_DELETE } edit_kind_t;
@@ -371,7 +371,7 @@ static void draw_line(te_t *te, lv_layer_t *layer, size_t line, int32_t x0, int3
 
     /* Preedit segments: background for the focused one, underlines. */
     if (pre_at != SIZE_MAX) {
-        prime_segment_t whole = { 0, (uint32_t)te->pre_len, PRIME_SEGMENT_INPUT };
+        prime_segment_t whole = { .length = (uint32_t)te->pre_len, .status = PRIME_SEGMENT_INPUT };
         const prime_segment_t *segs = te->nseg ? te->segs : &whole;
         uint32_t nseg = te->nseg ? te->nseg : 1;
         for (uint32_t i = 0; i < nseg; i++) {

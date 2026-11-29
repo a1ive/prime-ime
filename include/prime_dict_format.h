@@ -57,7 +57,7 @@
 
 #define PRIME_DICT_MAGIC "PRIMEDIC"
 #define PRIME_DICT_MAGIC_LEN 8
-#define PRIME_DICT_VERSION 3
+#define PRIME_DICT_VERSION 4
 #define PRIME_DICT_HEADER_SIZE 64
 #define PRIME_DICT_SECTION_SIZE 16
 #define PRIME_DICT_BYTE_ORDER 0x01020304u
@@ -81,7 +81,7 @@
 /* prime_dict_header_t.kind */
 #define PRIME_DICT_KIND_TABLE 1u    /* code -> text (Wubi, Cangjie...) */
 #define PRIME_DICT_KIND_PHONETIC 2u /* syllables -> text (Pinyin...), has SYLL */
-#define PRIME_DICT_KIND_JAPANESE 3u /* reserved: reading -> text + POS (M4) */
+#define PRIME_DICT_KIND_JAPANESE 3u /* reading -> text, cost and POS IDs */
 
 #define PRIME_DICT_FOURCC(a, b, c, d)                                                  \
     ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
@@ -94,6 +94,24 @@
 #define PRIME_DICT_SEC_ENTR PRIME_DICT_FOURCC('E', 'N', 'T', 'R')
 #define PRIME_DICT_SEC_STRS PRIME_DICT_FOURCC('S', 'T', 'R', 'S')
 #define PRIME_DICT_SEC_SYLL PRIME_DICT_FOURCC('S', 'Y', 'L', 'L')
+
+/* Japanese grammar. PCST has one pair of uint16 prefix/suffix costs per POS.
+ * CONN is a row-major [rid][lid] square of uint16 costs or quantized bytes.
+ * BNDY has one row per rid, one bit per lid (LSB first, byte-padded rows).
+ * ROMA and HWID are UTF-8 TSV rules: key, replacement, optional carry suffix.
+ * Each rule ends in LF. The carry must be a proper suffix of the key.
+ * Japanese ENTR appends two uint16 POS IDs (lid, rid) to each entry. */
+#define PRIME_DICT_SEC_PCST PRIME_DICT_FOURCC('P', 'C', 'S', 'T')
+#define PRIME_DICT_SEC_CONN PRIME_DICT_FOURCC('C', 'O', 'N', 'N')
+#define PRIME_DICT_SEC_BNDY PRIME_DICT_FOURCC('B', 'N', 'D', 'Y')
+#define PRIME_DICT_SEC_ROMA PRIME_DICT_FOURCC('R', 'O', 'M', 'A')
+#define PRIME_DICT_SEC_HWID PRIME_DICT_FOURCC('H', 'W', 'I', 'D')
+#define PRIME_DICT_COST_STEP 128
+#define PRIME_DICT_COST_INVALID 30000
+
+typedef struct prime_dict_pos {
+    uint16_t lid, rid;
+} prime_dict_pos_t;
 
 typedef struct prime_dict_header {
     char magic[PRIME_DICT_MAGIC_LEN]; /* "PRIMEDIC" */

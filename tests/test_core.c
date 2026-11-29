@@ -537,6 +537,7 @@ int main(void)
     RUN(test_dict);
     RUN(test_ime);
     RUN(test_phonetic);
+    RUN(test_japanese);
     RUN(test_textbuf);
     RUN(test_textcodec);
     printf("%d checks, %d failures\n", g_checks, g_failures);

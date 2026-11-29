@@ -15,6 +15,7 @@ typedef struct record {
     uint32_t text;     /* offset into textbuf */
     uint32_t text_len;
     uint32_t cost;
+    prime_dict_pos_t pos;
     uint32_t seq;      /* input order, for a stable sort */
     uint32_t lab;      /* offset into labels */
     uint32_t lab_len;
@@ -28,6 +29,8 @@ typedef struct {
 struct prime_dictbuild {
     uint32_t kind;
     buf_t info;
+    const void *grammar[5];
+    size_t grammar_size[5];
     buf_t aliases; /* phonetic: "alias\0syllable\0" pairs */
     buf_t syll;    /* phonetic: SYLL section */
     bool phonetic_done; /* keys rewritten to symbols */
@@ -55,6 +58,14 @@ struct prime_dictbuild {
     uint32_t *keyrec;
     uint32_t nkeys;
 };
+
+void prime_dictbuild_grammar(prime_dictbuild_t *b, unsigned index, const void *data, size_t size)
+{
+    if (index < 5) {
+        b->grammar[index] = data;
+        b->grammar_size[index] = size;
+    }
+}
 
 static int fail(prime_dictbuild_t *b, const char *fmt, ...)
 {
@@ -254,6 +265,7 @@ int prime_dictbuild_add(prime_dictbuild_t *b, const char *key, size_t key_len, c
     r->text = (uint32_t)b->textbuf.len;
     r->text_len = (uint32_t)text_len;
     r->cost = cost;
+    r->pos = (prime_dict_pos_t){0};
     r->seq = (uint32_t)b->nrec;
     if (buf_add(&b->keybuf, key, key_len) || buf_add(&b->textbuf, text, text_len))
         return fail(b, "out of memory");
@@ -294,7 +306,8 @@ int prime_dictbuild_load(prime_dictbuild_t *b, const char *src, size_t len, cons
             p = next;
             continue;
         }
-        if (p[0] == '#') {
+        if (p[0] == '#' && (b->kind != PRIME_DICT_KIND_JAPANESE ||
+                            (le - p >= 2 && p[1] == '!' && !memchr(p, '\t', le - p)))) {
             if (le - p >= 2 && p[1] == '!') {
                 char *eq = memchr(p + 2, '=', (size_t)(le - p - 2));
                 if (!eq) {
@@ -340,6 +353,25 @@ int prime_dictbuild_load(prime_dictbuild_t *b, const char *src, size_t len, cons
         char *cend;
         *le = '\0';
         unsigned long cost = strtoul(t2 + 1, &cend, 10);
+        prime_dict_pos_t pos = {0};
+        if (b->kind == PRIME_DICT_KIND_JAPANESE && cend != t2 + 1 && *cend == '\t') {
+            char *start = cend + 1;
+            unsigned long lid = strtoul(start, &cend, 10);
+            if (cend == start || *cend != '\t' || lid > UINT16_MAX) {
+                free(copy);
+                return fail(b, "%s:%u: bad left POS", name, line);
+            }
+            start = cend + 1;
+            unsigned long rid = strtoul(start, &cend, 10);
+            if (cend == start || rid > UINT16_MAX) {
+                free(copy);
+                return fail(b, "%s:%u: bad right POS", name, line);
+            }
+            pos = (prime_dict_pos_t){(uint16_t)lid, (uint16_t)rid};
+        } else if (b->kind == PRIME_DICT_KIND_JAPANESE) {
+            free(copy);
+            return fail(b, "%s:%u: missing POS", name, line);
+        }
         if (cend == t2 + 1 || *cend != '\0') {
             free(copy);
             return fail(b, "%s:%u: bad cost", name, line);
@@ -351,6 +383,7 @@ int prime_dictbuild_load(prime_dictbuild_t *b, const char *src, size_t len, cons
             free(copy);
             return fail(b, "%s:%u: %s", name, line, msg);
         }
+        b->rec[b->nrec - 1].pos = pos;
         p = next;
     }
     free(copy);
@@ -759,7 +792,7 @@ size_t prime_dictbuild_phonetic_key(const char *syll, size_t syll_size, const ch
 int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
 {
     int ret = -1;
-    buf_t file = { 0 }, strs = { 0 };
+    buf_t file = { 0 }, strs = { 0 }, jp_entries = { 0 };
     strhash_t sh = { 0 };
     uint32_t nentries = 0;
 
@@ -856,7 +889,8 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
         }
         bool dup = false;
         for (size_t j = b->keyrec[b->nkeys - 1]; j < i && !dup; j++) {
-            dup = keep[j] && b->rec[j].text_len == r->text_len &&
+            dup = keep[j] && b->rec[j].pos.lid == r->pos.lid &&
+                  b->rec[j].pos.rid == r->pos.rid && b->rec[j].text_len == r->text_len &&
                   memcmp(b->textbuf.p + b->rec[j].text, b->textbuf.p + r->text,
                          r->text_len) == 0;
         }
@@ -917,6 +951,12 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
         ents[e].text_len = (uint8_t)r->text_len;
         ents[e].cost = (uint16_t)r->cost;
         ents[e].flags = 0;
+        if (b->kind == PRIME_DICT_KIND_JAPANESE &&
+            (buf_add(&jp_entries, &ents[e], sizeof(ents[e])) ||
+             buf_add(&jp_entries, &r->pos, sizeof(r->pos)))) {
+            free(keep);
+            goto oom;
+        }
         e++;
     }
     free(keep);
@@ -932,8 +972,10 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
     size_t link_size = na <= PRIME_DICT_LINK8_MAX_ALPHABET ? 2 : 4;
 
     /* 6. Serialize. */
-    enum { NSEC_MAX = 8 };
+    enum { NSEC_MAX = 12 };
     int nsec = b->kind == PRIME_DICT_KIND_PHONETIC ? 8 : 7;
+    if (b->kind == PRIME_DICT_KIND_JAPANESE)
+        nsec = NSEC_MAX;
     prime_dict_header_t hdr;
     prime_dict_section_t sec[NSEC_MAX];
     memset(&hdr, 0, sizeof(hdr));
@@ -967,6 +1009,18 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
         { PRIME_DICT_SEC_SYLL, b->syll.p, b->syll.len, 0 },
     };
     for (int i = 0; i < nsec; i++) {
+        if (b->kind == PRIME_DICT_KIND_JAPANESE && parts[i].id == PRIME_DICT_SEC_ENTR) {
+            parts[i].p = jp_entries.p;
+            parts[i].size = jp_entries.len;
+        }
+        if (i >= 7 && b->kind == PRIME_DICT_KIND_JAPANESE) {
+            static const uint32_t ids[] = { PRIME_DICT_SEC_PCST, PRIME_DICT_SEC_CONN,
+                PRIME_DICT_SEC_BNDY, PRIME_DICT_SEC_ROMA, PRIME_DICT_SEC_HWID };
+            parts[i].id = ids[i - 7];
+            parts[i].size = b->grammar_size[i - 7];
+            parts[i].p = b->grammar[i - 7];
+            parts[i].count = i == 7 ? (uint32_t)(parts[i].size / 4) : 0;
+        }
         if (buf_pad(&file, PRIME_DICT_ALIGN))
             goto oom;
         if (file.len + parts[i].size > 0xffffffffu) {
@@ -1056,6 +1110,7 @@ oom:
     free(ents);
     fail(b, "out of memory");
 out:
+    free(jp_entries.p);
     free(file.p);
     free(strs.p);
     free(sh.slot);
