@@ -484,7 +484,7 @@ UEFI 默认映射**只使用单独的 F 键**（`SCAN_F1`…`SCAN_F12` 由所有
 
 - `DllRegisterServer` 注册 COM 类（`InprocServer32`，`ThreadingModel = Apartment`），并用 `ITfInputProcessorProfileMgr::RegisterProfile` 为每种语言注册一个 profile，共用一个 CLSID。profile 决定可用的方法：zh-CN 为拼音、五笔，zh-TW 为注音、仓颉，zh-HK 为粤拼、仓颉、速成，ja-JP 为日文。
 - `ITfCategoryMgr` 注册：`GUID_TFCAT_TIP_KEYBOARD`、`TIPCAP_IMMERSIVESUPPORT`、`TIPCAP_SYSTRAYSUPPORT`、`TIPCAP_INPUTMODECOMPARTMENT`、`DISPLAYATTRIBUTEPROVIDER`。`TIPCAP_SECUREMODE`（登录、UAC 界面）在确认安全模式下不写文件之后再加；`TIPCAP_UIELEMENTENABLED` 在实现 UILess 后再加。
-- 安装：文件放在 Program Files 下（ALL APPLICATION PACKAGES 默认可读），用 `regsvr32` 注册 x64 和 x86 DLL。第一版用 PowerShell 脚本（`scripts/tsf.ps1`），不做安装程序。正在使用的 DLL 先改名为 `*.old` 再复制新文件，之后的安装会删除不再使用的旧文件。
+- 安装：文件放在 Program Files 下（ALL APPLICATION PACKAGES 默认可读），用 `regsvr32` 注册 x64 和 x86 DLL。第一版用 PowerShell 脚本（`scripts/tsf.ps1`），不做安装程序。没有变化的文件跳过；正在使用的文件（已加载的 DLL、已映射的词典）不能覆盖，先改名为 `*.old` 再复制新文件，旧文件在重启时或之后的安装中删除。
 - WinPE：注册表在内存中，每次启动都要注册（在 `startnet.cmd` 中运行 `regsvr32`），或者在制作镜像时把注册项写入离线 SOFTWARE hive。官方 WinPE 是否带完整的 TSF（msctf.dll、ctfmon）需要验证；第三方 PE 一般都带。
 
 **开发与测试**

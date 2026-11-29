@@ -134,7 +134,7 @@ python tools/qemu/qemu_smoke.py --arch x64 --set ime.learning=true --run "PrimeT
 scripts/tsf.ps1 install
 ```
 
-文件安装到 `%ProgramFiles%\PRIME`，DLL 注册到中文（简体、繁体、香港）和日语。按 Win+Space 切换到「PRIME 输入法」；如果列表中没有，在 设置 › 时间和语言 › 语言和区域 › 语言选项 › 键盘 中添加。单击 Shift、`Ctrl+Space` 或半角/全角键开关输入法，`Ctrl+Shift+Space` 切换方法（也可右键单击任务栏上的输入法图标）。各 profile 的方法在 `prime.ini` 的 `[windows]` 段配置。重新安装时，正在使用的旧 DLL 改名保留，之后启动的程序加载新 DLL。卸载：`scripts/tsf.ps1 uninstall`。设置环境变量 `PRIME_TSF_LOG=<文件>` 后，加载词典等消息会写入该文件（否则只用 OutputDebugString 输出）。
+文件安装到 `%ProgramFiles%\PRIME`，DLL 注册到中文（简体、繁体、香港）和日语。按 Win+Space 切换到「PRIME 输入法」；如果列表中没有，在 设置 › 时间和语言 › 语言和区域 › 语言选项 › 键盘 中添加。单击 Shift、`Ctrl+Space` 或半角/全角键开关输入法，`Ctrl+Shift+Space` 切换方法（也可右键单击任务栏上的输入法图标）。各 profile 的方法在 `prime.ini` 的 `[windows]` 段配置。重新安装时跳过没有变化的文件；运行中的程序正在使用的文件（已加载的 DLL、已映射的词典）改名为 `*.old`，重启时由 Windows 删除。之后启动的程序使用新文件，已在运行的程序继续使用旧文件。卸载：`scripts/tsf.ps1 uninstall`。设置环境变量 `PRIME_TSF_LOG=<文件>` 后，加载词典等消息会写入该文件（否则只用 OutputDebugString 输出）。
 
 **测试 harness**（不需要图形界面，`ctest --preset sdl` 会运行 `tests/harness/*.txt` 中的用例）：
 
