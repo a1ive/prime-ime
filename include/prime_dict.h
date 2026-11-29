@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MPL-2.0 */
+/* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * Read-only access to a *.dict file held in memory (format:
  * prime_dict_format.h). prime_dict_open() checks the header, the section

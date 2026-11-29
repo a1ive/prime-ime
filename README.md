@@ -149,4 +149,4 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhonggu
 
 ## 许可证
 
-代码拟采用 MPL-2.0（见 plan.md §5.3，待定）。词典、码表、字体等数据作为独立文件分发，各自保留上游许可证；`unifont*.bin` 以 SIL OFL-1.1 分发；`wubi86.dict` 由 rime-wubi 编译、`pinyin.dict` 由 rime-luna-pinyin 与 rime-essay 编译（经 OpenCC t2s 转换，Apache-2.0），按 LGPL-3.0 分发，对应源码为 `tools/dictgen`、`tools/dicttool` 及词典 INFO 段记录的上游版本（`dicttool info`）。许可证随部署目录 `licenses/` 提供。
+代码主体采用 [MPL-2.0](LICENSES/MPL-2.0.txt)；静态库的公开 API 头文件（`include/`）和 EFI Protocol 定义（M5 的 `protocol/prime_protocol.h`）采用 [BSD-2-Clause](LICENSES/BSD-2-Clause.txt)，以便任何许可证的代码（固件、GRUB、闭源应用）调用。划分见 [LICENSE](LICENSE)，每个文件以 SPDX 标识声明。词典、码表、字体等数据作为独立文件分发，各自保留上游许可证；`unifont*.bin` 以 SIL OFL-1.1 分发；`wubi86.dict` 由 rime-wubi 编译、`pinyin.dict` 由 rime-luna-pinyin 与 rime-essay 编译（经 OpenCC t2s 转换，Apache-2.0），按 LGPL-3.0 分发，对应源码为 `tools/dictgen`、`tools/dicttool` 及词典 INFO 段记录的上游版本（`dicttool info`）。许可证随部署目录 `licenses/` 提供。

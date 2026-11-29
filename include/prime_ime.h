@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MPL-2.0 */
+/* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * PRIME IME API: engine (shared, read-only data) and contexts (one per
  * input session). This is the in-process form of the operations the EFI

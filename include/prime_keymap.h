@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MPL-2.0 */
+/* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * Keymap: physical key (+ modifiers) -> logical action.
  *

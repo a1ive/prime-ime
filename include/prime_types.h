@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MPL-2.0 */
+/* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * PRIME basic types: status codes, normalized key events, logical actions.
  *

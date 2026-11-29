@@ -42,7 +42,7 @@
 - `EFI_SIMPLE_TEXT_INPUT_PROTOCOL` 回退路径和 `EFI_SHIFT_STATE_VALID` 未置位的情况只有单元测试覆盖，尚未在实际固件上验证（OVMF 两者都支持）。实机测试留到 M8。
 - SDL 下的日文键：Zenkaku 在 Windows JIS 布局中按「GRAVE 且不产生字符」识别，尚未在实际 JIS 键盘上验证。
 - Linux SDL 构建尚未测试。
-- 尚无 LICENSE 文件（许可证待定，源码已标注 SPDX MPL-2.0）。
+- ~~尚无 LICENSE 文件~~ 已于 2026-11-29 确定：主体 MPL-2.0，公开 API 头文件（`include/`）与 EFI Protocol 定义 BSD-2-Clause；见 `LICENSE`、`LICENSES/`。
 - 尚无 CI（M8）。
 
 ## M1：IME Core + 五笔 — 完成（2026-11-29）

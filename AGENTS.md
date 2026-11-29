@@ -29,5 +29,5 @@ UEFI 构建应当没有任何警告。修改平台层或 UI 后，要用 `qemu_s
 - 新增形码输入法只需加 `methods/<name>/<id>.ini`、dictgen 步骤和 CMake 中的词典规则，不改 C 代码。音码输入法（Phonetic Engine）同理：音节表由词典的 SYLL 段提供，不写在 C 代码里。
 - Phonetic Engine 改动后，除 `tests/harness/pinyin.txt` 外，再跑一遍 `tests/harness/pinyin_eval.txt`（整句准确率评测，不在 ctest 中），确认得分没有下降。
 - F6–F10 固定用于日语转换；F1–F5 留给应用（plan.md §7.2）。
-- 新文件加 `SPDX-License-Identifier: MPL-2.0` 头；代码注释用英文。
+- 新文件加 SPDX 头：`include/` 下的公开 API 头文件和 `protocol/prime_protocol.h` 用 `BSD-2-Clause`，其余一律 `MPL-2.0`（见 LICENSE）。BSD 头文件只能包含 BSD 头文件或系统头文件，实现代码不要放进 `include/`。代码注释用英文。
 - 构建产物只出现在 `build/`；`ref/`、`qemu/`、`build/` 不入库。

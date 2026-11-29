@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MPL-2.0 */
+/* SPDX-License-Identifier: BSD-2-Clause */
 /*
  * *.dict: PRIME binary dictionary format (plan.md §5.2).
  *

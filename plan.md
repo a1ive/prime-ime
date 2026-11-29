@@ -16,7 +16,7 @@
 - 提供基于 LVGL 的 Notepad，测试输入法和 Markdown 渲染。
 - 为未来的 UEFI LLM Agent 提供文本交互基础设施。
 
-许可证：代码采用 MPL-2.0（待定，见 §5.3），词典、码表、字体等数据作为独立文件分发，各自保留上游许可证。
+许可证：代码主体采用 MPL-2.0，静态库的公开 API 头文件与 EFI Protocol 定义采用 BSD-2-Clause（见 §5.3）；词典、码表、字体等数据作为独立文件分发，各自保留上游许可证。
 
 ## 2. 总体架构
 
@@ -231,7 +231,11 @@ dictgen 分为两部分：
 
 ### 5.3 许可证管理
 
-- 代码：MPL-2.0（待定）。MPL-2.0 是文件级 copyleft，并且通过 Secondary License 条款与 GPL 兼容，GRUB 可以静态链接 libprime。因此**不得**标注 "Incompatible With Secondary Licenses"。如将来目标是进入 edk2-platforms 或被固件厂商采用，再评估 BSD-2-Clause-Patent。
+- 代码：
+  - **主体 MPL-2.0**（IME Core、引擎、libc shim、平台层、控件、应用、工具、测试）。MPL-2.0 是文件级 copyleft，并且通过 Secondary License 条款与 GPL 兼容，GRUB 可以静态链接 libprime。因此**不得**标注 "Incompatible With Secondary Licenses"。
+  - **公开接口 BSD-2-Clause**：静态库的公开 API 头文件（`include/`）和 EFI Protocol 定义（`protocol/prime_protocol.h`）。调用方（EDK2 / 固件代码、GRUB、闭源应用）包含这些头文件或实现 Protocol 客户端时不受 copyleft 约束；修改 PRIME 实现本身仍须按 MPL-2.0 公开对应文件。
+  - 这些 BSD 头文件只能包含其他 BSD 头文件或系统头文件，不得包含 MPL 文件。
+  - 许可证全文位于 `LICENSES/`（`MPL-2.0.txt`、`BSD-2-Clause.txt`），`LICENSE` 说明划分；每个源文件以 SPDX 标识声明许可证，部署目录 `licenses/` 同样附带这两份全文。
 - LGPL-3.0 数据：编译后的 `.dict` 属于衍生作品，按 LGPL-3.0 分发，并提供"对应源码"，即 dictgen 及上游版本信息。
 - ODbL 数据：由 rime-cantonese 编译的 `jyutping.dict` 必须以 ODbL 分发。
 - Unifont：字形以 GPL-2.0+（含字体嵌入例外）与 SIL OFL-1.1 双许可（见 Unifont `NEWS`、`ChangeLog` 及 `OFL-1.1.txt`）。由 fontgen 转换得到的 `unifont.bin` 属于格式转换后的 Modified Version，选择以 **OFL-1.1** 分发：
@@ -480,8 +484,9 @@ prime-ime/
 ├── plan.md
 ├── progress.md
 ├── AGENTS.md
-├── LICENSE
-├── include/
+├── LICENSE                   # 许可证划分说明
+├── LICENSES/                 # MPL-2.0.txt, BSD-2-Clause.txt
+├── include/                  # BSD-2-Clause
 │   ├── prime.h
 │   ├── prime_types.h
 │   └── prime_dict_format.h   # 运行时与 dicttool 共用
@@ -511,7 +516,7 @@ prime-ime/
 │   └── sdl/
 ├── libc/                     # UEFI 精简 libc shim
 ├── protocol/
-│   ├── prime_protocol.h
+│   ├── prime_protocol.h      # BSD-2-Clause
 │   ├── driver.c
 │   └── client.c
 ├── widgets/
@@ -613,7 +618,7 @@ Hangul、自定义 USB HID 驱动、其他输入方案，向 LLM Agent 提供组
 
 | 项目 | 内容 |
 |---|---|
-| 项目许可证 | MPL-2.0 与上游代码及词典数据的兼容性；是否改用 BSD-2-Clause-Patent |
+| 项目许可证 | 已定：主体 MPL-2.0，公开 API 头文件与 EFI Protocol BSD-2-Clause（§5.3）；进入 edk2-platforms 时是否需要 BSD-2-Clause-Patent 待评估 |
 | 拼音词典质量 | essay 自动编码的多音字准确率；OpenCC t2s 转换后的权重合并 |
 | Mozc 数据导入 | 活用词形、连接矩阵压缩、segmenter / boundary 规则生成 |
 | 词典加载性能 | 实机上从 ESP 读取 20–40 MB 词典的耗时；lite 版裁剪策略 |

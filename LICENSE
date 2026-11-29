@@ -1,0 +1,21 @@
+PRIME (PRe-boot Input MEthod) is licensed under two licenses. Each source
+file states its license with an SPDX-License-Identifier line.
+
+BSD-2-Clause (LICENSES/BSD-2-Clause.txt)
+  The public interface, so that it can be used from code under any license
+  (EDK2 and firmware code, GRUB, proprietary applications):
+    include/                    public API headers of the static library
+    protocol/prime_protocol.h   EFI_PRIME_PROTOCOL definition (M5)
+
+MPL-2.0 (LICENSES/MPL-2.0.txt)
+  Everything else: the IME core and engines, libc shim, platform layers,
+  widgets, applications, tools and tests.
+
+  This code is NOT marked "Incompatible With Secondary Licenses": the
+  Secondary License provision of MPL-2.0 section 3.3 applies, so it can be
+  combined with GPL-2.0-or-later code such as GRUB.
+
+Dictionaries, tables, fonts and other data built from upstream projects are
+separate files under their own licenses (LGPL-3.0, Apache-2.0, OFL-1.1...);
+the deployment directory licenses/ carries their texts. See plan.md
+section 5.3.
