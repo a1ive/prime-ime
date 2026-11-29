@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MPL-2.0
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Upstream sources in deps/ (plan.md 5.1). CI builds every update and runs
+  # the harness cases, which pin dictionary behavior.
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      rime-data:
+        patterns: ["deps/rime-*", "deps/OpenCC"]

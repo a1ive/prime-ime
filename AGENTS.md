@@ -5,6 +5,8 @@
 ## 构建与测试
 
 ```powershell
+git submodule update --init           # deps/：构建用到的上游源码（固定 commit）
+scripts/fetch-deps.ps1                 # ref/：EDK2 头文件与 Unifont 发布包
 scripts/build.ps1 sdl -Test            # 主机单元测试 + harness 回归用例（每次改动后运行）
 scripts/build.ps1 uefi-x64 -Deploy     # EFI 镜像 → qemu/uefi/EFI/PRIME
 scripts/build.ps1 uefi-aa64
@@ -20,8 +22,8 @@ UEFI 构建应当没有任何警告。修改平台层或 UI 后，要用 `qemu_s
 - **IME Core（`core/`、`include/`）**：不依赖 UEFI、LVGL 和平台层；不使用全局可变状态；内存通过调用者传入的分配器获得；只用整数，不用浮点；字符串一律 UTF-8 加显式长度。
 - **UEFI 目标是 freestanding**：只能使用 `libc/include` 中已有的函数（没有 `sscanf`、文件 I/O 和浮点 printf）。缺少的函数加到 `libc/`，并在 `tests/test_core.c` 中补充测试。
 - **EDK2 头文件**只通过 `platform/uefi/prime_efi.h` 引入。
-- **`ref/` 是只读的上游源码**，不修改；需要绕过上游问题时，在本仓库中写 shim（例如 `platform/uefi/efi.h`）。
-- **LVGL 是 master（v10 开发版）**：API 以 `ref/lvgl/include/lvgl` 为准，许多 v9 API 已删除或改名。
+- **`deps/`、`ref/` 是只读的上游源码**，不修改；需要绕过上游问题时，在本仓库中写 shim（例如 `platform/uefi/efi.h`）。构建用到的 git 仓库是 `deps/` 下的 submodule（固定 commit，Dependabot 每周提更新 PR，CI 通过后再合并）；EDK2、Unifont 和只作参考的仓库放在 `ref/`，由 `scripts/fetch-deps.ps1` 按版本号获取（Unifont 校验 SHA-256，升级版本时同步修改脚本和 CMake 中的版本号）。新增构建依赖时加为 `deps/` 下的 submodule。
+- **LVGL 是 master（v10 开发版）**：API 以 `deps/lvgl/include/lvgl` 为准，许多 v9 API 已删除或改名。
 - `data/layouts/ansi.ini` 必须与 `core/keymap.c` 中的内置默认值逐字一致（有测试检查）。
 - `tools/fontgen/fontgen.py` 与 `widgets/font/prime_unifont_format.h` 同步修改，格式变化时提升 `PRIME_UFNT_VERSION`。
 - 词典格式只在 `include/prime_dict_format.h` 定义，`tools/dicttool` 与运行时共用读取代码（`core/dictionary.c`、`core/trie.c`）；格式变化时提升 `PRIME_DICT_VERSION`。运行时不得信任词典内容：所有偏移和 Trie 访问都要做边界检查（`tests/test_ime.c` 有随机损坏测试）。
@@ -35,3 +37,4 @@ UEFI 构建应当没有任何警告。修改平台层或 UI 后，要用 `qemu_s
 - **Windows TSF 前端（`platform/tsf/`）** 是唯一的 C++ 代码：C++17，不用异常、RTTI、STL 和 ATL，静态 CRT，只依赖系统 DLL；COM 回调不能让错误传出（DLL 崩溃会带崩宿主程序）。Core 调用都持有 `CoreGuard`，持锁时不调用 TSF。它直接使用 Engine API（不经 `prime_client.h`）。与 COM 无关的逻辑放在 `platform/win32/`（C，不包含 `<windows.h>`），在 `tests/test_core.c` 中测试。Windows 键位在 `[keymap.windows]` 段。改动后构建 `win-x64` 和 `win-x86`，无警告，并在记事本中实际输入验证（`PRIME_TSF_LOG=<文件>` 打开日志）。
 - 新文件加 SPDX 头：`include/` 下的公开 API 头文件和 `protocol/prime_protocol.h` 用 `BSD-2-Clause`，其余一律 `MPL-2.0`（见 LICENSE）。BSD 头文件只能包含 BSD 头文件或系统头文件，实现代码不要放进 `include/`。代码注释用英文。
 - 构建产物只出现在 `build/`；`ref/`、`qemu/`、`build/` 不入库。
+- **CI（`.github/workflows/ci.yml`）** 在 Windows 上构建全部 preset 并运行 `sdl` 测试；uefi-*、win-* 构建日志中出现任何警告即失败。构建结果（各 preset 的 `stage/`）作为 artifact 上传。

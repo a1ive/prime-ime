@@ -43,11 +43,23 @@ tests/            主机单元测试；tests/harness/ 按键序列 → 转换结
 cmake/            UEFI 工具链文件、LVGL 构建
 ```
 
-`ref/`（上游源码：LVGL、EDK2、SDL、Unifont、Mozc、Rime…）和 `qemu/`（QEMU、OVMF、ESP）不入库，布局见 plan.md §5.1、§5.4。
+构建用到的上游源码（LVGL、SDL、Mozc、OpenCC、Rime…）是 `deps/` 下的 git submodule；EDK2 头文件、Unifont 和只作参考的上游仓库放在 `ref/`。`ref/` 和 `qemu/`（QEMU、OVMF、ESP）不入库，布局见 plan.md §5.1、§5.4。
 
 ## 构建
 
-需要：clang / lld-link / llvm-ar（LLVM ≥ 17）、CMake ≥ 3.21、Ninja、Python 3。Windows 上可直接使用 Visual Studio 自带的 LLVM、CMake 和 Ninja，`scripts/build.ps1` 会通过 vswhere 自动找到它们：
+需要：clang / lld-link / llvm-ar（LLVM ≥ 17）、CMake ≥ 3.21、Ninja、Python 3。Windows 上可直接使用 Visual Studio 自带的 LLVM、CMake 和 Ninja，`scripts/build.ps1` 会通过 vswhere 自动找到它们。
+
+先获取上游源码：
+
+```powershell
+git submodule update --init          # deps/（Mozc 等仓库较大，submodule 默认浅克隆）
+```
+
+```powershell
+scripts/fetch-deps.ps1               # ref/：EDK2 MdePkg/Include 和 Unifont 18.0.01（已有则跳过）
+```
+
+然后构建：
 
 ```powershell
 scripts/build.ps1 uefi-x64 -Deploy   # EFI 镜像 → build/uefi-x64/stage，并复制到 qemu/uefi/EFI/PRIME
@@ -69,7 +81,7 @@ scripts/build.ps1 win-x64            # Windows 输入法 PrimeTsf.dll + 数据�
 scripts/build.ps1 win-x86            # 32 位程序用的 DLL（win-arm64 同理），只构建 DLL
 ```
 
-UEFI 构建会用主机编译器（`PRIME_HOST_C_COMPILER`，默认 clang）单独构建 dicttool。词典的上游源码目录默认在 `ref/` 下：`rime-wubi`（`PRIME_RIME_WUBI_DIR`）、`rime-luna-pinyin`（`PRIME_RIME_LUNA_DIR`）、`rime-essay`（`PRIME_RIME_ESSAY_DIR`）、`OpenCC`（`PRIME_OPENCC_DIR`）。拼音词表可用 `-DPRIME_PINYIN_VOCABULARY=essay-simp` 改为 rime-essay-simp（`PRIME_RIME_ESSAY_SIMP_DIR`，词典 11 MB，但停更于 2021 年，缺少新词，见 progress.md M3）。
+UEFI 构建会用主机编译器（`PRIME_HOST_C_COMPILER`，默认 clang）单独构建 dicttool。词典的上游源码目录默认在 `deps/` 下：`rime-wubi`（`PRIME_RIME_WUBI_DIR`）、`rime-luna-pinyin`（`PRIME_RIME_LUNA_DIR`）、`rime-essay`（`PRIME_RIME_ESSAY_DIR`）、`OpenCC`（`PRIME_OPENCC_DIR`）。拼音词表可用 `-DPRIME_PINYIN_VOCABULARY=essay-simp` 改为 rime-essay-simp（不是 submodule，需自行克隆到 `ref/rime-essay-simp` 或用 `PRIME_RIME_ESSAY_SIMP_DIR` 指定，词典 11 MB，但停更于 2021 年，缺少新词，见 progress.md M3）。
 
 工具已在 PATH 中时也可以直接使用 preset：`cmake --preset uefi-x64`、`cmake --build --preset uefi-x64`、`ctest --preset sdl`。
 
@@ -150,7 +162,7 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhonggu
 
 **词典工具**：`build/sdl/tools/dicttool/dicttool.exe info|lookup|predict|bench build/sdl/stage/dict/wubi86.dict ...`（拼音词典的键写成空格分隔的音节：`lookup pinyin.dict "zhong guo"`）（`bench` 测量查找和前缀遍历速度，SDL 预设是 Debug 构建，测性能时请用 Release 构建的 dicttool）。
 
-日语构建读取 `ref/mozc`，也可用 `PRIME_MOZC_DIR` 指定源码目录。默认加载完整词表。需要较小词典时，将 `prime.ini` 的 `[ime] methods` 中的 `japanese` 换成 `japanese-lite`。Mozc 和词典数据的许可证随部署目录分发。
+日语构建读取 `deps/mozc`，也可用 `PRIME_MOZC_DIR` 指定源码目录。默认加载完整词表。需要较小词典时，将 `prime.ini` 的 `[ime] methods` 中的 `japanese` 换成 `japanese-lite`。Mozc 和词典数据的许可证随部署目录分发。
 
 在主机运行 `cmake --build --preset sdl --target japanese_eval` 可重做 §4.2 的 308 条评测。每条输入的首选文本、读音区间和断言结果，以及量化和裁剪引起的差异，写入 `build/sdl/dictgen/mozc/evaluation/`。
 

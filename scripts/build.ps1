@@ -2,7 +2,8 @@
 <#
 .SYNOPSIS
   Configure and build PRIME with the LLVM, CMake and Ninja bundled with
-  Visual Studio (or whatever is already on PATH).
+  Visual Studio (preferred over other copies on PATH; without Visual
+  Studio, the ones on PATH).
 
 .EXAMPLE
   scripts/build.ps1 uefi-x64          # build EFI images
@@ -23,24 +24,31 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
 function Add-ToolPath {
-  if ((Get-Command clang -ErrorAction SilentlyContinue) -and
-      (Get-Command cmake -ErrorAction SilentlyContinue) -and
-      (Get-Command ninja -ErrorAction SilentlyContinue)) { return }
-
-  $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-  if (-not (Test-Path $vswhere)) { throw 'clang/cmake/ninja not on PATH and vswhere.exe not found' }
-  $vs = & $vswhere -latest -prerelease -products * -property installationPath
-  if (-not $vs) { throw 'No Visual Studio installation found' }
-
-  $dirs = @(
-    (Join-Path $vs 'VC\Tools\Llvm\x64\bin'),
-    (Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'),
-    (Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja')
-  )
-  foreach ($d in $dirs) {
-    if (-not (Test-Path $d)) { throw "Missing $d (install the VS 'C++ Clang tools' and 'CMake' components)" }
+  # Prefer the LLVM bundled with Visual Studio even when another clang is on
+  # PATH: the MSVC STL headers (<new> in the TSF DLL) reject clang releases
+  # older than the one shipped with the same Visual Studio (STL1000).
+  $vs = $null
+  if (${env:ProgramFiles(x86)}) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path $vswhere) {
+      $vs = & $vswhere -latest -prerelease -products * `
+        -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath
+    }
   }
-  $env:PATH = ($dirs -join ';') + ';' + $env:PATH
+  if ($vs) {
+    $dirs = @(
+      (Join-Path $vs 'VC\Tools\Llvm\x64\bin'),
+      (Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'),
+      (Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja')
+    ) | Where-Object { Test-Path $_ }
+    $env:PATH = ($dirs -join ';') + ';' + $env:PATH
+  }
+  foreach ($tool in 'clang', 'cmake', 'ninja') {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+      throw "$tool not found (install the VS 'C++ Clang tools' and 'CMake' components, or put it on PATH)"
+    }
+  }
+  Write-Host "clang: $((Get-Command clang).Source)"
 }
 
 Add-ToolPath

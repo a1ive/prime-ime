@@ -202,7 +202,7 @@ dictgen 分别导入两份规则。用同一 Mozc 修订生成参照数据，对
 | OpenCC | 简繁及地区词汇转换 | Apache-2.0 |
 | GNU Unifont 18.0.01 | M0 起的默认字体 | 字形：GPL-2.0+（含字体嵌入例外）或 OFL-1.1 双许可；工具源码：GPL-2.0+ |
 
-代码参考与依赖（同样位于 `ref/`）：
+代码参考与依赖：
 
 | 项目 | 用途 | 许可证 |
 |---|---|---|
@@ -214,7 +214,7 @@ dictgen 分别导入两份规则。用同一 Mozc 修订生成参照数据，对
 | FreeType | 阶段二字体渲染 | FTL / GPL-2.0 二选一，选用 FTL |
 | EDK2 stable202611 | UEFI 头文件（只用 `MdePkg/Include`，位于 `ref/edk2-stable202611`） | BSD-2-Clause-Patent |
 
-以上项目克隆到 `ref/` 目录下（被 .gitignore 忽略，不入库）。
+构建用到的 git 仓库（LVGL、SDL3、Mozc、OpenCC、rime-luna-pinyin、rime-essay、rime-wubi、rime-cangjie、rime-quick、rime-cantonese）是 `deps/` 下的 git submodule，固定 commit，由 Dependabot 每周提更新 PR。EDK2 和 Unifont 按版本号获取到 `ref/`（`scripts/fetch-deps.ps1`）；其余只作参考的项目克隆到 `ref/` 目录下（被 .gitignore 忽略，不入库）。
 
 ### 5.4 本地测试环境
 

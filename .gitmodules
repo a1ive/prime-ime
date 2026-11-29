@@ -1,0 +1,50 @@
+[submodule "deps/OpenCC"]
+	path = deps/OpenCC
+	url = https://github.com/BYVoid/OpenCC
+	branch = master
+	shallow = true
+[submodule "deps/SDL"]
+	path = deps/SDL
+	url = https://github.com/libsdl-org/SDL
+	branch = main
+	shallow = true
+[submodule "deps/lvgl"]
+	path = deps/lvgl
+	url = https://github.com/lvgl/lvgl
+	branch = master
+	shallow = true
+[submodule "deps/mozc"]
+	path = deps/mozc
+	url = https://github.com/google/mozc
+	branch = master
+	shallow = true
+[submodule "deps/rime-cangjie"]
+	path = deps/rime-cangjie
+	url = https://github.com/rime/rime-cangjie
+	branch = master
+	shallow = true
+[submodule "deps/rime-cantonese"]
+	path = deps/rime-cantonese
+	url = https://github.com/rime/rime-cantonese
+	branch = main
+	shallow = true
+[submodule "deps/rime-essay"]
+	path = deps/rime-essay
+	url = https://github.com/rime/rime-essay
+	branch = master
+	shallow = true
+[submodule "deps/rime-luna-pinyin"]
+	path = deps/rime-luna-pinyin
+	url = https://github.com/rime/rime-luna-pinyin
+	branch = master
+	shallow = true
+[submodule "deps/rime-quick"]
+	path = deps/rime-quick
+	url = https://github.com/rime/rime-quick
+	branch = master
+	shallow = true
+[submodule "deps/rime-wubi"]
+	path = deps/rime-wubi
+	url = https://github.com/rime/rime-wubi
+	branch = master
+	shallow = true

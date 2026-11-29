@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-set(PRIME_MOZC_DIR "${PRIME_REF_DIR}/mozc" CACHE PATH "Mozc OSS checkout")
+set(PRIME_MOZC_DIR "${PRIME_DEPS_DIR}/mozc" CACHE PATH "Mozc OSS checkout")
 set(_mozc "${PRIME_MOZC_DIR}/src")
 if(NOT EXISTS "${_mozc}/data/dictionary_oss/dictionary00.txt")
   message(WARNING "Mozc dictionary_oss not found: Japanese is not built")
