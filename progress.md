@@ -128,6 +128,62 @@
 - `qemu/run_qemu.bat` 用 `snapshot=on` 挂载 ESP，保存的文件在 QEMU 退出后丢失（plan.md §5.4）；`qemu_smoke.py` 用可写的临时 ESP。
 - 文节调整的显示已实现，但五笔只有一个文节，要到 M4（日语）才能实际验证。
 
-## 下一步：M3 中文全拼
+## M3：中文全拼 — 完成（2026-11-29）
 
-引入 rime-essay。Phonetic Engine、音节 ID Trie、Lattice、Viterbi、简拼。
+| plan.md 条目 | 实现 |
+|---|---|
+| 引入 rime-essay | `tools/dictgen/dictgen.py rime-pinyin`：luna_pinyin 提供单字读音和多音字词组读音，essay 提供词表和词频；没有读音的词按 librime `EntryCollector` / `ScriptEncoder` 的规则自动编码（低于该字总权重 5% 的读音不用，每词最多 32 种组合，每种组合取整词权重）；百分比权重乘以 essay 词频 |
+| OpenCC 简体转换 | 编码在繁体上完成，之后用 OpenCC t2s（兼容汉字规范化 + TSPhrases / TSCharacters 最大正向匹配）转换，合并后相同的词条权重相加（乾 / 幹 → 干 gan）。单字有多个目标字时按读音选择：取第一个有同样读音（优先有权重的读音）的目标，例如 乾 qian 保持 乾、乾 gan → 干，徵 zhi 保持 徵，於 wu 保持 於，祇 zhi → 只 |
+| 音节 ID Trie | 词典格式 v3：新增 `PRIME_DICT_KIND_PHONETIC` 和 SYLL 段（音节表，每行一个音节及其纠错拼写，按拼写升序，所以同一前缀的音节标签连续）。dicttool `-k phonetic` 把 "zhong guo" 形式的键转换为音节符号 U+E000 + i；`#~ alias<TAB>syllable` 行声明纠错拼写。运行时校验 SYLL（行数等于字母表大小、升序、字符集、长度）。Trie 新增按标签步进和子节点迭代器（沿 LINK 链） |
+| Phonetic Engine | `engines/phonetic/phonetic.c`：音节图（每个位置的完整拼写、纠错拼写、简拼、末音节补全，表示为标签区间）→ 沿音节图和 Trie 同时遍历得到 Lattice（每对位置保留最优词）→ Viterbi 求整句 → 候选（整句，然后是从当前位置开始的词，按覆盖长度降序、代价升序，去重）。代价为 500 × −ln p 加拼写惩罚（简拼 1151 = ln 10，补全 1498 = ln 20，与 Rime 相同；纠错 500）。无法解释的字母以原字母通过（代价 12000） |
+| 音节切分与剪枝 | 移植 Rime syllabifier 的剪枝：路径的类型取其中最差的拼写类型（完整 < 补全 < 简拼），比到达输入末尾的最优路径更差的拼写以及到不了末尾的边都去掉。所以 `nihao` 不会出现 你好啊（ni + h(ao) + a），`ni` 不会补全成 年，而 `zhon` 仍补全为 中、`zg` 仍按简拼转换 |
+| 简拼 | 首字母及 zh / ch / sh（`abbreviation_initials`）：`zg` → 这个 / 中国，`bjdx` → 北京大学，`zgrmjfj` → 中国人民解放军；混合输入 `shurfa` → 输入法 |
+| 智能 ABC 级别转换 | 整句候选、部分选择（选中的词转为汉字，其余拼音继续转换，全部转换完后一次上屏）、Backspace 先删字母再撤销选择、Enter 提交原始拼音、标点先提交（高亮候选 + 其余部分的整句）、`'` 隔音符 |
+| 输入法 | `methods/pinyin/pinyin.ini`（全拼，`[phonetic]` 选项见引擎文件头）；`prime.ini` 默认 `methods = pinyin, wubi86` |
+
+### rime-essay 与 rime-essay-simp 的取舍
+
+两者都是 LGPL-3.0，都没有读音，都需要 luna_pinyin（繁体）提供读音，所以无论选哪个都要用 OpenCC 转换读音表。对比：
+
+| | rime-essay + OpenCC t2s | rime-essay-simp |
+|---|---|---|
+| 维护 | 活跃（本次使用 2026-11-12 的 d95eeae） | 2021-03 之后未更新 |
+| 词条 | 44 万（编码后 49.3 万条） | 24 万（编码后 33.0 万条） |
+| pinyin.dict | 19.0 MB | 11.4 MB |
+| 整句评测（`tests/harness/pinyin_eval.txt`，98 句日常 / 新闻 / 技术 / 办公 / 多音字） | 97 / 98 | 96 / 98 |
+| 新词（新冠、元宇宙、内卷、抖音、微信、区块链、云计算、网红、点赞、吐槽、颜值、碳中和、美团、知乎…） | 有 | 都没有 |
+
+整句准确率相近，但 essay-simp 缺少近年的常用词，且已停止维护；essay 的修正（如 2026 年移植的 OpenCC 修复）会持续流入。转换带来的问题（简繁一对多）由按读音转换和权重合并处理。这也是 Rime 自己的做法（luna_pinyin_simp 用 essay + t2s），并且 M7 的繁体方案可以直接复用同一份数据。
+
+因此默认使用 **rime-essay + OpenCC t2s**；`-DPRIME_PINYIN_VOCABULARY=essay-simp` 可改用 essay-simp（dictgen `--vocabulary-simplified`：先把 luna_pinyin 转为简体，再用简体词表编码），用于需要更小词典的场合。
+
+### 验证
+
+- 主机单元测试 42933 项全部通过。新增：拼音词典构建（音节表、纠错拼写、标签顺序、子节点迭代器、构建器错误）、SYLL 损坏检测（不升序、非法字符、行数不符、缺少换行、缺少 SYLL 段）、1500 轮随机位翻转后加载词典并输入（不得越界或死循环）、引擎行为（整句、部分选择、Backspace 撤销、简拼、补全、纠错、隔音符、翻页、标点、Enter / Esc、64 字母上限、切换输入法时释放工作内存、内存泄漏计数）。
+- harness：`tests/harness/pinyin.txt` 48 条回归用例（ctest `harness_pinyin`），五笔86 用例不变。
+- 词典：332804 个键、493221 条、424 个音节 + 55 个纠错拼写、最长 19 个音节，19.0 MB；dictgen 4.5 s，dicttool 1.4 s。`dicttool bench`（Debug）：全树遍历 7.4 ms（22.2 ns/键）。
+- 转换速度（桌面 Debug 构建，每次按键重建整个 Lattice）：63 个字母的整句平均每键 0.8 ms；63 个字母全为简拼（`zgrmjfj…`）约 2 ms；最坏情况 64 个 `sh` 交替约 5 ms。每个起点的 Trie 步数上限 40000。
+- UEFI x64 / AArch64 构建无警告。QEMU 中 Notepad 实测：`woshizhongguoren` → 我是中国人、部分选择（中国ren → 人）、`zg`、`jintiantianqibucuo` + `，`、`shurfa` → 输入法、`。`、F11 切到五笔后 `wqvb` → 你好；AArch64 上 `zhonghuarenmingongheguo`、`zgrmjfj` → 中国人民解放军、`xi'an` → 西安。
+- 加载时间（Keyboard Inspector，两个输入法，含 CRC 校验，vvfat）：x64 402 ms，AArch64 329 ms（M1 只有五笔时分别为 76 ms、105 ms）。
+
+### 与 plan.md 的差异 / 实现决定
+
+- 音节表存在词典里（SYLL 段），不写死在 C 代码中：音节标签与拼写一起由词典决定，M7 的注音、粤拼可以直接复用引擎。
+- 纠错拼写（lue / nue → lve / nve、jv → ju、guen → gun、guei → gui、jiou → jiu）由 dictgen 按 Rime pinyin.yaml 的 spelling_correction 生成。lue / nue 是常见的键盘拼法，所以纠错惩罚取 500 而不是 Rime 的 ln 100。
+- 末音节的前缀视为补全（类型介于完整拼写和简拼之间）；单独的首字母既是简拼也是补全。
+- 模糊音（P2）和 Rime 的 key_correction（`zhonguo`、`tain` 等键位纠错）没有实现。
+- preedit 显示最优路径的音节边界（自动边界用空格，用户输入的 `'` 原样显示）；已转换部分是 CONVERTED 文节，其余是 INPUT 文节。Context 的文节数组扩大到 16 个。
+- 引擎类新增 `context_fini`：Phonetic Engine 的工作内存（约 300 KB：65 × 65 的 Lattice 最优边矩阵 100 KB、候选池 128 KB、去重表 64 KB）在第一次输入时分配，切换输入法或销毁 Context 时释放。
+- 输入上限 64 个字节（音节边界用 uint64 位图）；超出的字母被忽略。
+- **构建系统修复**：UEFI 构建（CMake Generic 平台 + Windows 上的 clang）没有生成依赖文件（`CMAKE_DEPFILE_FLAGS_C` 为空，而 Ninja 规则要求 GCC 风格的 depfile），头文件修改后依赖它的目标文件不会重新编译。本次修改 `prime_dict_t` / `prime_method_t` 后，旧的 `punct.c.obj` / `candidate.c.obj` 与新结构不一致，QEMU 中标点和五笔失效。现在在 CMakeLists.txt 中为 UEFI 构建设置 `-MD -MT <DEP_TARGET> -MF <DEP_FILE>`。M0–M2 期间若改过头文件，旧的 UEFI 构建目录可能有同样问题，重新配置后会全部重建。
+
+### 未完成 / 已知限制
+
+- 只有词频（unigram），没有词间连接概率：`woxiangheyibeikafei` 得到"我想和一杯咖啡"（和比喝常见），是评测集中唯一的错误。
+- 用户词典、词频学习、造词未实现（plan.md §6，M5 统一处理）。
+- 每次按键重建整个 Lattice，没有增量更新；在慢速固件上长串简拼可能有可感知的延迟，需要在实机上测量（M8）。
+- 部分罕用字和扩展区汉字（Unifont 未覆盖的）在候选中显示为方框（plan.md §9.2）。
+
+## 下一步：M4 日文输入法
+
+Mozc 数据导入（full / lite）、Romaji、KKC、文节边界、文节调整、F6–F10 转换。

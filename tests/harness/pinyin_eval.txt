@@ -1,0 +1,115 @@
+# Pinyin sentence evaluation (first candidate after typing the whole
+# sentence), used to compare vocabularies (rime-essay + OpenCC t2s versus
+# rime-essay-simp). Not run by ctest: the result is a score, not pass/fail.
+#
+#   prime_harness --data build/sdl/stage --method pinyin --cases tests/harness/pinyin_eval.txt
+#
+# Sentences are everyday mainland usage: chat, news, technology, office.
+
+# Daily life
+nihao{Space} -> 你好
+xiexie{Space} -> 谢谢
+women{Space} -> 我们
+wobuzhidao{Space} -> 我不知道
+woshizhongguoren{Space} -> 我是中国人
+jintiantianqibucuo{Space} -> 今天天气不错
+mingtianjian{Space} -> 明天见
+nichifanlema{Space} -> 你吃饭了吗
+wozaijiali{Space} -> 我在家里
+tamenqushangdianle{Space} -> 他们去商店了
+zhegedongxiduoshaoqian{Space} -> 这个东西多少钱
+qingwenxishoujianzainali{Space} -> 请问洗手间在哪里
+woxiangheyibeikafei{Space} -> 我想喝一杯咖啡
+xiawuyoukongma{Space} -> 下午有空吗
+haojiubujian{Space} -> 好久不见
+shengrikuaile{Space} -> 生日快乐
+xinniankuaile{Space} -> 新年快乐
+zhuninyiluping'an{Space} -> 祝您一路平安
+biekeqile{Space} -> 别客气了
+duibuqi{Space} -> 对不起
+meiguanxi{Space} -> 没关系
+wodeshoujihuaile{Space} -> 我的手机坏了
+zhoumoyiqiqukandianying{Space} -> 周末一起去看电影
+huochezhanzenmezou{Space} -> 火车站怎么走
+woyaodayigechuzuche{Space} -> 我要打一个出租车
+
+# News and society
+zhonghuarenmingongheguo{Space} -> 中华人民共和国
+guowuyuanzongli{Space} -> 国务院总理
+jingjifazhan{Space} -> 经济发展
+shehuizhuyi{Space} -> 社会主义
+gaigekaifang{Space} -> 改革开放
+renmindaibiaodahui{Space} -> 人民代表大会
+guojiajiaoyubu{Space} -> 国家教育部
+zhengfugongzuobaogao{Space} -> 政府工作报告
+fangjiadeshangzhang{Space} -> 房价的上涨
+jiuyeyalihenda{Space} -> 就业压力很大
+gaokaochengjigongbule{Space} -> 高考成绩公布了
+yiqingfangkong{Space} -> 疫情防控
+huanjingbaohu{Space} -> 环境保护
+kexuejishu{Space} -> 科学技术
+shichangjingji{Space} -> 市场经济
+quanqiuqihoubianhua{Space} -> 全球气候变化
+
+# Technology
+ruanjiankaifa{Space} -> 软件开发
+xinxijishu{Space} -> 信息技术
+wangluoanquan{Space} -> 网络安全
+shujuku{Space} -> 数据库
+caozuoxitong{Space} -> 操作系统
+rengongzhineng{Space} -> 人工智能
+shoujiruanjian{Space} -> 手机软件
+diannaodeyingpan{Space} -> 电脑的硬盘
+qingchongqidiannao{Space} -> 请重启电脑
+xiazaishipin{Space} -> 下载视频
+dakaiwenjianjia{Space} -> 打开文件夹
+baocunwendang{Space} -> 保存文档
+shurufa{Space} -> 输入法
+jianpanheshubiao{Space} -> 键盘和鼠标
+dayinji{Space} -> 打印机
+chengxuyuan{Space} -> 程序员
+yunjisuan{Space} -> 云计算
+shujujiegouhesuanfa{Space} -> 数据结构和算法
+gujianshengji{Space} -> 固件升级
+qidongyingpan{Space} -> 启动硬盘
+wenjianxitong{Space} -> 文件系统
+chanpinzhiliang{Space} -> 产品质量
+yonghutiyan{Space} -> 用户体验
+
+# Office and study
+kaihuitongzhi{Space} -> 开会通知
+xiangmujihua{Space} -> 项目计划
+qingzaimingtianzhiqiantijiao{Space} -> 请在明天之前提交
+woyijingfasongleyoujian{Space} -> 我已经发送了邮件
+zhegewentixuyaotaolun{Space} -> 这个问题需要讨论
+xuexiaoshenqingcailiao{Space} -> 学校申请材料
+lishikecheng{Space} -> 历史课程
+shuxuezuoye{Space} -> 数学作业
+tushuguan{Space} -> 图书馆
+daxueshenghuo{Space} -> 大学生活
+yanjiushengkaoshi{Space} -> 研究生考试
+gongsideguanliceng{Space} -> 公司的管理层
+
+# Polyphones and ambiguous segmentation
+yinhang{Space} -> 银行
+xingren{Space} -> 行人
+zhongyao{Space} -> 重要
+chongxin{Space} -> 重新
+zhangda{Space} -> 长大
+changcheng{Space} -> 长城
+yinyue{Space} -> 音乐
+kuaile{Space} -> 快乐
+xi'an{Space} -> 西安
+fang'an{Space} -> 方案
+dang'an{Space} -> 档案
+haode{Space} -> 好的
+haoqi{Space} -> 好奇
+juede{Space} -> 觉得
+shuijiao{Space} -> 睡觉
+houlai{Space} -> 后来
+toufa{Space} -> 头发
+fazhan{Space} -> 发展
+ganjing{Space} -> 干净
+gongzuo{Space} -> 工作
+liaojie{Space} -> 了解
+zhidao{Space} -> 知道

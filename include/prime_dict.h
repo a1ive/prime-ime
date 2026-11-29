@@ -44,6 +44,8 @@ typedef struct prime_dict {
     uint32_t strings_size;
     const char *info;
     uint32_t info_size;
+    const char *syllables;    /* SYLL text (phonetic), validated; NULL if absent */
+    uint32_t syllables_size;
     uint16_t ascii_label[128]; /* label of ASCII symbols, 0 = not in alphabet */
 } prime_dict_t;
 
@@ -68,6 +70,27 @@ uint32_t prime_dict_symbol(const prime_dict_t *d, uint32_t label);
 
 /* Child of node for a key symbol, or PRIME_DICT_NODE_NONE. */
 uint32_t prime_dict_step(const prime_dict_t *d, uint32_t node, uint32_t symbol);
+
+/* Child of node for a label 1..alphabet_count, or PRIME_DICT_NODE_NONE. */
+uint32_t prime_dict_step_label(const prime_dict_t *d, uint32_t node, uint32_t label);
+
+/*
+ * Children of a node in ascending label order, following the LINK chains
+ * (the terminal child, label 0, is not listed):
+ *
+ *   prime_dict_iter_t it;
+ *   prime_dict_iter_init(d, &it, node);
+ *   while (prime_dict_iter_next(d, &it, &label, &child)) ...
+ *
+ * A corrupt chain ends the iteration.
+ */
+typedef struct prime_dict_iter {
+    uint32_t node;
+    uint32_t next; /* next label + 1, 0 = done */
+} prime_dict_iter_t;
+void prime_dict_iter_init(const prime_dict_t *d, prime_dict_iter_t *it, uint32_t node);
+bool prime_dict_iter_next(const prime_dict_t *d, prime_dict_iter_t *it, uint32_t *label,
+                          uint32_t *child);
 
 /* Walk a UTF-8 key from node. Returns the node reached or NODE_NONE. */
 uint32_t prime_dict_walk(const prime_dict_t *d, uint32_t node, const char *key, size_t len);
@@ -100,6 +123,12 @@ bool prime_dict_predict(const prime_dict_t *d, uint32_t node, prime_dict_visit_c
  * If the path does not fit, returns 0 and buf is empty.
  */
 size_t prime_dict_node_path(const prime_dict_t *d, uint32_t node, char *buf, size_t size);
+
+/*
+ * Spelling of syllable label (1..alphabet_count) of a phonetic dictionary:
+ * the line of SYLL ("lve lue": spelling and alternatives, no newline).
+ */
+bool prime_dict_syllable(const prime_dict_t *d, uint32_t label, const char **line, size_t *len);
 
 /* Value of an INFO line ("license"), not NUL-terminated. False if absent. */
 bool prime_dict_info(const prime_dict_t *d, const char *name, const char **value, size_t *len);

@@ -20,6 +20,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(DEFINED PRIME_UEFI_ARCH)
   set(PRIME_UEFI ON)
   set(PRIME_PLATFORM uefi)
+  # The Generic platform leaves the depfile flags empty for clang on a
+  # Windows host while Ninja still expects a GCC-style depfile, so header
+  # changes did not rebuild dependent objects (stale struct layouts).
+  if(NOT CMAKE_DEPFILE_FLAGS_C)
+    set(CMAKE_DEPFILE_FLAGS_C "-MD -MT <DEP_TARGET> -MF <DEP_FILE>")
+  endif()
 else()
   set(PRIME_UEFI OFF)
   set(PRIME_PLATFORM sdl)
@@ -36,6 +42,12 @@ set(PRIME_SDL_DIR "${PRIME_REF_DIR}/SDL" CACHE PATH "SDL3 source tree")
 set(PRIME_UNIFONT_DIR "${PRIME_REF_DIR}/unifont-18.0.01" CACHE PATH "GNU Unifont source release")
 set(PRIME_UNIFONT_VERSION "18.0.01" CACHE STRING "GNU Unifont version")
 set(PRIME_RIME_WUBI_DIR "${PRIME_REF_DIR}/rime-wubi" CACHE PATH "rime-wubi checkout (wubi86 table)")
+set(PRIME_RIME_LUNA_DIR "${PRIME_REF_DIR}/rime-luna-pinyin" CACHE PATH "rime-luna-pinyin checkout (Pinyin readings)")
+set(PRIME_RIME_ESSAY_DIR "${PRIME_REF_DIR}/rime-essay" CACHE PATH "rime-essay checkout (vocabulary, Traditional)")
+set(PRIME_RIME_ESSAY_SIMP_DIR "${PRIME_REF_DIR}/rime-essay-simp" CACHE PATH "rime-essay-simp checkout (vocabulary, Simplified)")
+set(PRIME_OPENCC_DIR "${PRIME_REF_DIR}/OpenCC" CACHE PATH "OpenCC checkout (t2s tables)")
+set(PRIME_PINYIN_VOCABULARY "essay" CACHE STRING "Vocabulary of the pinyin dictionary: essay (+ OpenCC t2s) or essay-simp")
+set_property(CACHE PRIME_PINYIN_VOCABULARY PROPERTY STRINGS essay essay-simp)
 set(PRIME_DEPLOY_DIR "${CMAKE_SOURCE_DIR}/qemu/uefi" CACHE PATH "ESP root used by the 'deploy' target (UEFI builds)")
 
 set(PRIME_STAGE_DIR "${CMAKE_BINARY_DIR}/stage")
@@ -90,6 +102,7 @@ add_library(prime STATIC
   core/punct.c
   core/trie.c
   core/utf8.c
+  engines/phonetic/phonetic.c
   engines/table/table.c)
 target_include_directories(prime PUBLIC include PRIVATE core)
 prime_warnings(prime)
@@ -231,6 +244,49 @@ else()
   message(WARNING "rime-wubi not found in ${PRIME_RIME_WUBI_DIR}: wubi86 is not built")
 endif()
 
+# Pinyin (plan.md §3.2): luna_pinyin readings + essay vocabulary, converted
+# to Simplified Chinese with OpenCC t2s (see tools/dictgen/dictgen.py).
+set(_luna "${PRIME_RIME_LUNA_DIR}/luna_pinyin.dict.yaml")
+set(_t2s "${PRIME_OPENCC_DIR}/data/dictionary")
+if(PRIME_PINYIN_VOCABULARY STREQUAL "essay-simp")
+  set(_essay "${PRIME_RIME_ESSAY_SIMP_DIR}/essay-zh-hans.txt")
+  set(_essay_args --vocabulary-simplified --vocabulary-source rime-essay-simp)
+  set(_essay_license "${PRIME_RIME_ESSAY_SIMP_DIR}/LICENSE")
+else()
+  set(_essay "${PRIME_RIME_ESSAY_DIR}/essay.txt")
+  set(_essay_args --vocabulary-source rime-essay)
+  set(_essay_license "${PRIME_RIME_ESSAY_DIR}/LICENSE")
+endif()
+if(EXISTS "${_luna}" AND EXISTS "${_essay}" AND EXISTS "${_t2s}/TSCharacters.txt")
+  set(_tsv "${CMAKE_BINARY_DIR}/dictgen/pinyin.tsv")
+  add_custom_command(
+    OUTPUT "${_tsv}"
+    COMMAND Python3::Interpreter -I "${_dictgen}" rime-pinyin "${_luna}"
+            --vocabulary "${_essay}" ${_essay_args} --opencc "${_t2s}" -o "${_tsv}"
+            --name pinyin --source rime-luna-pinyin --license LGPL-3.0-only
+    DEPENDS "${_dictgen}" "${_luna}" "${_essay}" "${_t2s}/TSCharacters.txt"
+            "${_t2s}/TSPhrases.txt"
+    COMMENT "dictgen: pinyin.tsv"
+    VERBATIM)
+  add_custom_command(
+    OUTPUT "${PRIME_STAGE_DIR}/dict/pinyin.dict"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_STAGE_DIR}/dict"
+    COMMAND "${PRIME_DICTTOOL}" build -k phonetic -o "${PRIME_STAGE_DIR}/dict/pinyin.dict" "${_tsv}"
+    DEPENDS "${_tsv}" ${PRIME_DICTTOOL_DEP}
+    COMMENT "dicttool: pinyin.dict"
+    VERBATIM)
+  list(APPEND _dict_outputs "${PRIME_STAGE_DIR}/dict/pinyin.dict")
+  list(APPEND _dict_stage_files
+    "methods/pinyin.ini|${CMAKE_SOURCE_DIR}/methods/pinyin/pinyin.ini"
+    "licenses/rime-luna-pinyin-LGPL-3.0.txt|${PRIME_RIME_LUNA_DIR}/LICENSE"
+    "licenses/${PRIME_PINYIN_VOCABULARY}-LGPL-3.0.txt|${_essay_license}"
+    "licenses/OpenCC-Apache-2.0.txt|${PRIME_OPENCC_DIR}/LICENSE")
+  set(PRIME_HAVE_PINYIN ON)
+else()
+  message(WARNING "rime-luna-pinyin, ${PRIME_PINYIN_VOCABULARY} or OpenCC not found: pinyin is not built")
+  set(PRIME_HAVE_PINYIN OFF)
+endif()
+
 set(_stage_files
   ${_dict_stage_files}
   "prime.ini|${CMAKE_SOURCE_DIR}/data/prime.ini"
@@ -337,5 +393,10 @@ if(NOT PRIME_UEFI)
     add_test(NAME harness_wubi86
       COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method wubi86
               --cases "${CMAKE_SOURCE_DIR}/tests/harness/wubi86.txt")
+  endif()
+  if(PRIME_HAVE_PINYIN)
+    add_test(NAME harness_pinyin
+      COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method pinyin
+              --cases "${CMAKE_SOURCE_DIR}/tests/harness/pinyin.txt")
   endif()
 endif()

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* Host unit tests: *.dict builder and reader, engine / context API and the
- * table engine. */
+/* Host unit tests: *.dict builder and reader, engine / context API, the
+ * table engine and the phonetic engine. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -678,4 +678,352 @@ void test_ime(void)
     CHECK(prime_engine_destroy(e) == PRIME_OK);
     CHECK(allocs == 0 && g_open_files == 0);
     free(dict);
+}
+
+/* ------------------------------------------------------ phonetic engine */
+
+/* Costs chosen so that every expectation below follows from the sums. */
+static const char test_py_tsv[] =
+    "#! name = py\n"
+    "#~ lue\tlve\n"
+    "zhong\t中\t1000\n"
+    "zhong\t种\t1500\n"
+    "guo\t国\t1200\n"
+    "guo\t过\t1100\n"
+    "zhong guo\t中国\t1500\n"
+    "ren\t人\t900\n"
+    "zhong guo ren\t中国人\t2000\n"
+    "xi\t西\t1300\n"
+    "an\t安\t1300\n"
+    "xian\t先\t1200\n"
+    "xi an\t西安\t2000\n"
+    "lve\t略\t1500\n"
+    "ni\t你\t800\n"
+    "hao\t好\t900\n"
+    "ni hao\t你好\t1200\n"
+    "a\t啊\t1000\n"
+    "o\t哦\t1500\n"
+    "nian\t年\t900\n";
+
+static const char test_py_ini[] =
+    "[method]\n"
+    "id = py\n"
+    "engine = phonetic\n"
+    "page_size = 3\n"
+    "[phonetic]\n"
+    "abbreviation_initials = zh, ch, sh\n"
+    "[punct]\n"
+    ", = ，\n";
+
+static void *build_phonetic(const char *src, size_t *size, prime_dictbuild_t **keep)
+{
+    prime_dictbuild_t *b = prime_dictbuild_new(PRIME_DICT_KIND_PHONETIC);
+    void *data = NULL;
+    *size = 0;
+    if (prime_dictbuild_load(b, src, strlen(src), "py") == 0)
+        prime_dictbuild_finish(b, &data, size);
+    if (keep)
+        *keep = b;
+    else
+        prime_dictbuild_free(b);
+    return data;
+}
+
+/* The SYLL section of a dictionary in a writable buffer. */
+static char *syll_section(uint8_t *data, uint32_t *size)
+{
+    const prime_dict_header_t *h = (const prime_dict_header_t *)data;
+    prime_dict_section_t *s = (prime_dict_section_t *)(data + h->section_offset);
+    for (uint32_t i = 0; i < h->section_count; i++) {
+        if (s[i].id == PRIME_DICT_SEC_SYLL) {
+            *size = s[i].size;
+            return (char *)data + s[i].offset;
+        }
+    }
+    return NULL;
+}
+
+static void test_phonetic_dict(void)
+{
+    size_t size;
+    prime_dictbuild_t *b;
+    uint8_t *data = build_phonetic(test_py_tsv, &size, &b);
+    prime_dict_t d;
+    char key[64];
+    uint32_t k, first;
+
+    CHECK(data != NULL);
+    if (!data)
+        return;
+    prime_dictbuild_stats_t st;
+    prime_dictbuild_get_stats(b, &st);
+    prime_dictbuild_free(b);
+    CHECK(st.syllables == 12 && st.alphabet == 12);
+    CHECK(prime_dict_open(&d, data, size, PRIME_DICT_OPEN_VERIFY_CHECKSUM) == PRIME_OK);
+    CHECK(d.kind == PRIME_DICT_KIND_PHONETIC && d.max_key_len == 3);
+
+    /* Syllables in spelling order, aliases on their syllable's line. */
+    const char *line;
+    size_t len;
+    CHECK(prime_dict_syllable(&d, 1, &line, &len) && len == 1 && memcmp(line, "a", 1) == 0);
+    CHECK(prime_dict_syllable(&d, 5, &line, &len) && len == 7 &&
+          memcmp(line, "lve lue", 7) == 0);
+    CHECK(prime_dict_syllable(&d, 12, &line, &len) && len == 5 &&
+          memcmp(line, "zhong", 5) == 0);
+    CHECK(!prime_dict_syllable(&d, 0, &line, &len) && !prime_dict_syllable(&d, 13, &line, &len));
+
+    size_t kl = prime_dictbuild_phonetic_key(d.syllables, d.syllables_size, "zhong guo", key,
+                                             sizeof(key));
+    CHECK(kl == 6);
+    CHECK(prime_dict_lookup(&d, key, kl, &k) && prime_dict_key_entries(&d, k, &first) == 1);
+    CHECK(prime_dictbuild_phonetic_key(d.syllables, d.syllables_size, "zhong gou", key,
+                                       sizeof(key)) == 0);
+    CHECK(prime_dictbuild_phonetic_key(d.syllables, d.syllables_size, "lue", key,
+                                       sizeof(key)) == 0); /* aliases are not keys */
+
+    /* Children of the root, in label order: every syllable starts a key. */
+    prime_dict_iter_t it;
+    uint32_t label, child, n = 0, last = 0;
+    bool ordered = true;
+    prime_dict_iter_init(&d, &it, PRIME_DICT_ROOT);
+    while (prime_dict_iter_next(&d, &it, &label, &child)) {
+        ordered = ordered && label > last &&
+                  child == prime_dict_step_label(&d, PRIME_DICT_ROOT, label);
+        last = label;
+        n++;
+    }
+    CHECK(n == 12 && ordered);
+    /* zhong -> guo is its only child; the terminal (label 0) is not listed. */
+    uint32_t zhong = prime_dict_step_label(&d, PRIME_DICT_ROOT, 12);
+    prime_dict_iter_init(&d, &it, zhong);
+    CHECK(prime_dict_iter_next(&d, &it, &label, &child) && label == 3);
+    CHECK(!prime_dict_iter_next(&d, &it, &label, &child));
+    CHECK(prime_dict_step_label(&d, PRIME_DICT_ROOT, 0) == PRIME_DICT_NODE_NONE);
+    CHECK(prime_dict_step_label(&d, PRIME_DICT_ROOT, 13) == PRIME_DICT_NODE_NONE);
+
+    /* A table dictionary has no syllables. */
+    size_t tsize;
+    void *tdata = build_dict(test_tsv, &tsize);
+    prime_dict_t td;
+    CHECK(prime_dict_open(&td, tdata, tsize, 0) == PRIME_OK && td.syllables == NULL);
+    free(tdata);
+
+    /* Builder errors. */
+    b = prime_dictbuild_new(PRIME_DICT_KIND_PHONETIC);
+    CHECK(prime_dictbuild_add(b, S("zhong  guo"), S("x"), 1) != 0);
+    CHECK(prime_dictbuild_add(b, S("zhong guo "), S("x"), 1) != 0);
+    CHECK(prime_dictbuild_add(b, S("zh'ong"), S("x"), 1) != 0);
+    CHECK(prime_dictbuild_add(b, S("abcdefghijklmnop"), S("x"), 1) != 0);
+    CHECK(prime_dictbuild_alias(b, "a b", "a") != 0);
+    void *out = NULL;
+    size_t osize;
+    CHECK(prime_dictbuild_load(b, S("a\tx\t1\n#~ b\ta\n#~ c\tq\n"), "t") == 0);
+    CHECK(prime_dictbuild_finish(b, &out, &osize) != 0); /* alias of unknown syllable */
+    prime_dictbuild_free(b);
+    b = prime_dictbuild_new(PRIME_DICT_KIND_PHONETIC);
+    CHECK(prime_dictbuild_load(b, S("a\tx\t1\nb\ty\t1\n#~ b\ta\n"), "t") == 0);
+    CHECK(prime_dictbuild_finish(b, &out, &osize) != 0); /* alias is a syllable */
+    prime_dictbuild_free(b);
+    b = prime_dictbuild_new(PRIME_DICT_KIND_TABLE);
+    CHECK(prime_dictbuild_load(b, S("a\tx\t1\n#~ b\ta\n"), "t") == 0);
+    CHECK(prime_dictbuild_finish(b, &out, &osize) != 0); /* aliases need syllables */
+    prime_dictbuild_free(b);
+
+    /* SYLL damage that the checksum would catch is also caught without it. */
+    uint8_t *buf = malloc(size);
+    uint32_t ssize;
+    memcpy(buf, data, size);
+    char *syll = syll_section(buf, &ssize);
+    CHECK(syll && ssize > 4 && memcmp(syll, "a\nan\n", 5) == 0);
+    syll[0] = 'b'; /* "b" > "an": not ascending */
+    CHECK(prime_dict_open(&d, buf, size, 0) == PRIME_E_FORMAT);
+    syll[0] = '\''; /* not a spelling character */
+    CHECK(prime_dict_open(&d, buf, size, 0) == PRIME_E_FORMAT);
+    syll[0] = 'a';
+    syll[1] = ' '; /* "a an": one line fewer than symbols */
+    CHECK(prime_dict_open(&d, buf, size, 0) == PRIME_E_FORMAT);
+    memcpy(buf, data, size);
+    syll[ssize - 1] = 'x'; /* missing final newline */
+    CHECK(prime_dict_open(&d, buf, size, 0) == PRIME_E_FORMAT);
+    memcpy(buf, data, size);
+    prime_dict_header_t *h = (prime_dict_header_t *)buf;
+    prime_dict_section_t *sec = (prime_dict_section_t *)(buf + h->section_offset);
+    for (uint32_t i = 0; i < h->section_count; i++) {
+        if (sec[i].id == PRIME_DICT_SEC_SYLL)
+            sec[i].id = PRIME_DICT_FOURCC('X', 'Y', 'L', 'L'); /* phonetic without SYLL */
+    }
+    CHECK(prime_dict_open(&d, buf, size, 0) == PRIME_E_FORMAT);
+    free(buf);
+    free(data);
+}
+
+/* Random damage: the engine must load or reject the dictionary, and never
+ * read out of bounds or loop while typing. */
+static void test_phonetic_corruption(void)
+{
+    size_t size;
+    uint8_t *good = build_phonetic(test_py_tsv, &size, NULL);
+    uint8_t *buf = malloc(size);
+    prime_keymap_t km;
+    unsigned seed = 7, loaded = 0;
+    int allocs = 0;
+    prime_host_t host = { &allocs, t_alloc, t_free, NULL, NULL, NULL };
+
+    prime_keymap_load_default(&km, "sdl");
+    for (int round = 0; round < 1500; round++) {
+        memcpy(buf, good, size);
+        for (int i = 0; i < 1 + round % 3; i++) {
+            seed = seed * 1103515245u + 12345u;
+            size_t pos = (seed >> 8) % size;
+            seed = seed * 1103515245u + 12345u;
+            buf[pos] ^= (uint8_t)(1u << ((seed >> 16) % 8));
+        }
+        prime_engine_t *e;
+        prime_context_t *ctx;
+        CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+        const char *cfg = "[ime]\nverify_checksum = no\nenabled = yes\n";
+        prime_engine_load_config(e, S(cfg));
+        if (prime_engine_add_method(e, S(test_py_ini), buf, size) == PRIME_OK) {
+            loaded++;
+            CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+            run(ctx, &km, "zhongguoren2{Backspace}xi'an zgnii{Enter}");
+            prime_context_destroy(ctx);
+        }
+        CHECK(prime_engine_destroy(e) == PRIME_OK);
+    }
+    CHECK(loaded > 0 && allocs == 0);
+    free(buf);
+    free(good);
+}
+
+void test_phonetic(void)
+{
+    test_phonetic_dict();
+    test_phonetic_corruption();
+
+    int allocs = 0;
+    prime_host_t host = { &allocs, t_alloc, t_free, NULL, NULL, t_log };
+    prime_engine_t *e;
+    prime_context_t *ctx;
+    prime_keymap_t km;
+    prime_state_t st;
+    size_t psize, tsize;
+    void *pdict = build_phonetic(test_py_tsv, &psize, NULL);
+    void *tdict = build_dict(test_tsv, &tsize);
+
+    prime_keymap_load_default(&km, "sdl");
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S(test_py_ini), pdict, psize) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, test_method_ini, strlen(test_method_ini), tdict, tsize) ==
+          PRIME_OK);
+    /* A phonetic method needs a phonetic dictionary. */
+    CHECK(prime_engine_add_method(e, S("[method]\nid=p2\nengine=phonetic\n"), tdict, tsize) ==
+          PRIME_E_FORMAT);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=p3\nengine=phonetic\n[phonetic]\n"
+                                       "abbreviation_initials = abcd\n"),
+                                  pdict, psize) == PRIME_OK); /* bad option: ignored */
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    prime_context_set_enabled(ctx, true);
+
+    /* Sentence first, then words by input length and cost; syllable
+     * boundaries of the best path in the preedit. */
+    CHECK_STR(run(ctx, &km, "zhongguo"), "");
+    CHECK_STR(preedit(ctx), "zhong guo");
+    CHECK_STR(page(ctx), "中国 中 种");
+    CHECK_STR(run(ctx, &km, "zhongguoren"), "");
+    CHECK_STR(page(ctx), "中国人 中国 中");
+    CHECK_STR(run(ctx, &km, "zhongguoren "), "中国人");
+    CHECK_STR(run(ctx, &km, "nihao"), "");
+    CHECK_STR(page(ctx), "你好 你"); /* not 你+h(ao)+啊: abbreviations pruned */
+    CHECK_STR(run(ctx, &km, "xian"), "");
+    CHECK_STR(page(ctx), "先 西安 西");
+    CHECK_STR(run(ctx, &km, "xi'an"), "");
+    CHECK_STR(preedit(ctx), "xi'an");
+    CHECK_STR(page(ctx), "西安 西");
+    CHECK_STR(run(ctx, &km, "xi''an "), "西安"); /* repeated separators ignored */
+
+    /* Partial selection, then the rest; Backspace edits, then undoes. */
+    CHECK_STR(run(ctx, &km, "zhongguoren2"), "");
+    CHECK_STR(preedit(ctx), "中国ren");
+    prime_segment_t seg[4];
+    CHECK(prime_context_get_segments(ctx, seg, 4) == 2);
+    CHECK(seg[0].start == 0 && seg[0].length == 6 && seg[0].status == PRIME_SEGMENT_CONVERTED);
+    CHECK(seg[1].start == 6 && seg[1].length == 3 && seg[1].status == PRIME_SEGMENT_INPUT);
+    CHECK_STR(page(ctx), "人");
+    CHECK_STR(run(ctx, &km, "zhongguoren2 "), "中国人");
+    CHECK_STR(run(ctx, &km, "zhongguoren2{Backspace}{Backspace}{Backspace}"), "");
+    CHECK_STR(preedit(ctx), "中国");
+    CHECK_STR(page(ctx), "");
+    CHECK_STR(run(ctx, &km, "zhongguoren2{Backspace}{Backspace}{Backspace} "), "中国");
+    CHECK_STR(run(ctx, &km, "zhongguoren2{Backspace}{Backspace}{Backspace}{Backspace}"), "");
+    CHECK_STR(preedit(ctx), "zhong guo");
+    CHECK_STR(run(ctx, &km, "zhongguoren2{Enter}"), "中国ren");
+
+    /* Abbreviations, completion, corrections. */
+    CHECK_STR(run(ctx, &km, "zg"), "");
+    CHECK_STR(preedit(ctx), "z g");
+    CHECK_STR(page(ctx), "中国 中 种");
+    CHECK_STR(run(ctx, &km, "zhon"), "");
+    CHECK_STR(page(ctx), "中 种");
+    CHECK_STR(run(ctx, &km, "ni"), "");
+    CHECK_STR(page(ctx), "你"); /* full spelling: no completion to nian */
+    CHECK_STR(run(ctx, &km, "lue "), "略");
+    CHECK_STR(run(ctx, &km, "lve "), "略");
+
+    /* Letters no syllable explains pass through. */
+    CHECK_STR(run(ctx, &km, "i "), "i");
+    CHECK_STR(run(ctx, &km, "nii "), "你i");
+
+    /* Paging, highlight, number keys beyond the list. */
+    CHECK_STR(run(ctx, &km, "zhongguoren="), "");
+    CHECK_STR(page(ctx), "种");
+    CHECK_STR(run(ctx, &km, "zhongguoren=-{Down} "), "");
+    CHECK_STR(preedit(ctx), "中国ren");
+    CHECK_STR(run(ctx, &km, "ni9"), "");
+    CHECK_STR(preedit(ctx), "ni");
+
+    /* Enter, Esc, punctuation, other characters, the IME toggle. */
+    CHECK_STR(run(ctx, &km, "nihao{Enter}"), "nihao");
+    CHECK_STR(run(ctx, &km, "nihao{Esc}"), "");
+    CHECK_STR(preedit(ctx), "");
+    CHECK_STR(run(ctx, &km, "nihao,"), "你好，");
+    CHECK_STR(run(ctx, &km, "nihaoA"), "你好A");
+    CHECK_STR(run(ctx, &km, "zhongguoren2,"), "中国人，");
+    CHECK_STR(run(ctx, &km, "'"), "'"); /* not composing, no [punct] entry */
+    CHECK_STR(run(ctx, &km, "ni{F12}"), "ni");
+    prime_context_set_enabled(ctx, true);
+    CHECK_STR(run(ctx, &km, "a{Backspace}"), "");
+    CHECK_STR(preedit(ctx), "");
+
+    /* Input is limited to 64 letters. */
+    char many[80];
+    memset(many, 'a', 70);
+    strcpy(many + 70, "{Enter}");
+    const char *out = run(ctx, &km, many);
+    CHECK(strlen(out) == 64);
+
+    /* Switching methods mid-composition frees the working memory. */
+    CHECK_STR(run(ctx, &km, "zhong{F11}"), "");
+    prime_context_get_state(ctx, &st);
+    CHECK(st.method == 1 && !st.composing);
+    CHECK_STR(run(ctx, &km, "a "), "工");
+    CHECK(prime_context_set_method(ctx, 0) == PRIME_OK);
+    CHECK_STR(run(ctx, &km, "ni "), "你");
+
+    /* Direct API. */
+    run(ctx, &km, "zhongguoren");
+    CHECK(prime_context_select_candidate(ctx, 1) == (PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE));
+    CHECK(prime_context_select_candidate(ctx, 0) & PRIME_RESULT_COMMIT);
+    size_t clen;
+    const char *ct = prime_context_commit_text(ctx, &clen);
+    CHECK(clen == strlen("中国人") && memcmp(ct, "中国人", clen) == 0);
+    run(ctx, &km, "nihao");
+    CHECK(prime_context_commit(ctx) & PRIME_RESULT_COMMIT);
+    CHECK(prime_context_resize_segment(ctx, 1) == 0);
+
+    prime_context_destroy(ctx);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    CHECK(allocs == 0);
+    free(pdict);
+    free(tdict);
 }

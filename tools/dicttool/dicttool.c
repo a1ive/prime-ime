@@ -2,13 +2,15 @@
 /*
  * dicttool: build and inspect PRIME *.dict files (host tool).
  *
- *   dicttool build [-k table] -o OUT.dict IN.tsv
+ *   dicttool build [-k table|phonetic] -o OUT.dict IN.tsv
  *   dicttool info FILE.dict
  *   dicttool lookup FILE.dict KEY...
  *   dicttool predict FILE.dict PREFIX [LIMIT]
  *   dicttool bench FILE.dict          time lookups and prefix enumeration
  *
  * IN.tsv is written by tools/dictgen/dictgen.py (format: dictbuild.h).
+ * Keys of phonetic dictionaries are given as space-separated syllables
+ * ("zhong guo").
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,11 +19,12 @@
 
 #include "dictbuild.h"
 #include "prime_dict.h"
+#include "prime_utf8.h"
 
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: dicttool build [-k table] -o OUT.dict IN.tsv\n"
+            "usage: dicttool build [-k table|phonetic] -o OUT.dict IN.tsv\n"
             "       dicttool info FILE.dict\n"
             "       dicttool lookup FILE.dict KEY...\n"
             "       dicttool predict FILE.dict PREFIX [LIMIT]\n"
@@ -63,6 +66,8 @@ static int cmd_build(int argc, char **argv)
             const char *k = argv[++i];
             if (!strcmp(k, "table"))
                 kind = PRIME_DICT_KIND_TABLE;
+            else if (!strcmp(k, "phonetic"))
+                kind = PRIME_DICT_KIND_PHONETIC;
             else {
                 fprintf(stderr, "dicttool: unknown kind '%s'\n", k);
                 return 2;
@@ -101,6 +106,8 @@ static int cmd_build(int argc, char **argv)
                    "%u trie units (%.1f%% used), %u bytes of text, %zu bytes\n",
                    out, st.keys, st.entries, st.dropped, st.alphabet, st.units,
                    st.units ? 100.0 * st.used_units / st.units : 0.0, st.strings_size, dsize);
+            if (kind == PRIME_DICT_KIND_PHONETIC)
+                printf("%u syllables\n", st.syllables);
             rc = 0;
         }
     }
@@ -140,12 +147,48 @@ typedef struct {
     long left;
 } predict_ctx_t;
 
+/* Key at node, printable: phonetic keys are spelled out. */
+static void print_key(const prime_dict_t *d, uint32_t node)
+{
+    char path[PRIME_DICT_MAX_KEY_LEN * 4 + 1];
+    size_t len = prime_dict_node_path(d, node, path, sizeof(path));
+    if (d->kind != PRIME_DICT_KIND_PHONETIC) {
+        printf("%s", path);
+        return;
+    }
+    size_t pos = 0;
+    while (pos < len) {
+        uint32_t cp;
+        size_t start = pos;
+        pos += prime_utf8_decode(path + pos, len - pos, &cp);
+        const char *s;
+        size_t n;
+        if (!prime_dict_syllable(d, prime_dict_label(d, cp), &s, &n)) {
+            s = "?";
+            n = 1;
+        }
+        size_t w = 0;
+        while (w < n && s[w] != ' ')
+            w++;
+        printf("%s%.*s", start ? " " : "", (int)w, s);
+    }
+}
+
+/* Key argument as the dictionary spells it. */
+static const char *key_arg(const prime_dict_t *d, const char *arg, char *buf, size_t size)
+{
+    if (d->kind != PRIME_DICT_KIND_PHONETIC)
+        return arg;
+    size_t n = prime_dictbuild_phonetic_key(d->syllables, d->syllables_size, arg, buf, size - 1);
+    buf[n] = '\0';
+    return buf;
+}
+
 static bool predict_cb(void *user, uint32_t key, uint32_t node, uint32_t depth)
 {
     predict_ctx_t *c = user;
-    char path[PRIME_DICT_MAX_KEY_LEN * 4 + 1];
-    prime_dict_node_path(c->d, node, path, sizeof(path));
-    printf("%s (+%u)\n", path, depth);
+    print_key(c->d, node);
+    printf(" (+%u)\n", depth);
     print_entries(c->d, key);
     return --c->left > 0;
 }
@@ -237,7 +280,9 @@ int main(int argc, char **argv)
     } else if (!strcmp(cmd, "lookup")) {
         for (int i = 3; i < argc; i++) {
             uint32_t key;
-            if (prime_dict_lookup(&d, argv[i], strlen(argv[i]), &key)) {
+            char kb[PRIME_DICT_MAX_KEY_LEN * 4 + 1];
+            const char *k = key_arg(&d, argv[i], kb, sizeof(kb));
+            if (prime_dict_lookup(&d, k, strlen(k), &key)) {
                 printf("%s\n", argv[i]);
                 print_entries(&d, key);
             } else {
@@ -249,7 +294,9 @@ int main(int argc, char **argv)
         bench(&d);
     } else if (!strcmp(cmd, "predict")) {
         predict_ctx_t c = { &d, argc > 4 ? atol(argv[4]) : 20 };
-        uint32_t node = prime_dict_walk(&d, PRIME_DICT_ROOT, argv[3], strlen(argv[3]));
+        char kb[PRIME_DICT_MAX_KEY_LEN * 4 + 1];
+        const char *k = key_arg(&d, argv[3], kb, sizeof(kb));
+        uint32_t node = prime_dict_walk(&d, PRIME_DICT_ROOT, k, strlen(k));
         if (node == PRIME_DICT_NODE_NONE || c.left <= 0)
             rc = 1;
         else

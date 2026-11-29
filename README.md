@@ -9,6 +9,7 @@
 - M0（基础运行环境）：clang/lld UEFI 工具链、libc shim、UEFI 与 SDL3 平台层、自研 LVGL 键盘 indev、逻辑动作与 F 键映射、Unifont 加载器、Keyboard Inspector。
 - M1（IME Core + 五笔）：双数组 Trie 词典格式、dictgen / dicttool、Engine / Context API（`include/prime_ime.h`）、Table Engine、五笔86、命令行测试 harness。
 - M2（Notepad 基础功能）：自研编辑控件（gap buffer、撤销 / 重做、选择）、内嵌 preedit 与候选窗口、文件读写（UTF-8 / UTF-16，LF / CRLF）、快捷键、状态栏。
+- M3（中文全拼）：音节 ID 词典（luna_pinyin 读音 + rime-essay 词频，OpenCC t2s 转为简体）、Phonetic Engine（音节图、Lattice、Viterbi、简拼、末音节补全、隔音符、纠错拼写）、整句与部分选择。
 
 ## 目录
 
@@ -16,7 +17,8 @@
 include/          公共头文件（prime.h、IME API、词典格式、键事件 / 逻辑动作 / keymap / INI / UTF-8）
 core/             IME Core（libprime.a）：Engine / Context、词典与双数组 Trie、候选、标点、keymap、INI、UTF-8
 engines/table/    Table Engine（五笔、仓颉、速成等形码）
-methods/          输入法配置（methods/<id>.ini），如 wubi/wubi86.ini
+engines/phonetic/ Phonetic Engine（全拼，以后的注音、粤拼）
+methods/          输入法配置（methods/<id>.ini），如 pinyin/pinyin.ini、wubi/wubi86.ini
 libc/             UEFI 精简 libc shim（mem*/str*/qsort/strto*/snprintf/setjmp/malloc）
 platform/         平台抽象：common（LVGL indev、日志、主循环）、uefi、sdl
 widgets/font/     Unifont 加载器（lv_font_t）及 unifont*.bin 格式定义
@@ -52,7 +54,7 @@ scripts/build.ps1 uefi-aa64          # AArch64
 scripts/build.ps1 sdl -Test          # 桌面 SDL3 版本 + 单元测试
 ```
 
-UEFI 构建会用主机编译器（`PRIME_HOST_C_COMPILER`，默认 clang）单独构建 dicttool。词典的上游源码目录默认是 `ref/rime-wubi`（`PRIME_RIME_WUBI_DIR`）。
+UEFI 构建会用主机编译器（`PRIME_HOST_C_COMPILER`，默认 clang）单独构建 dicttool。词典的上游源码目录默认在 `ref/` 下：`rime-wubi`（`PRIME_RIME_WUBI_DIR`）、`rime-luna-pinyin`（`PRIME_RIME_LUNA_DIR`）、`rime-essay`（`PRIME_RIME_ESSAY_DIR`）、`OpenCC`（`PRIME_OPENCC_DIR`）。拼音词表可用 `-DPRIME_PINYIN_VOCABULARY=essay-simp` 改为 rime-essay-simp（`PRIME_RIME_ESSAY_SIMP_DIR`，词典 11 MB，但停更于 2021 年，缺少新词，见 progress.md M3）。
 
 工具已在 PATH 中时也可以直接使用 preset：`cmake --preset uefi-x64`、`cmake --build --preset uefi-x64`、`ctest --preset sdl`。
 
@@ -63,7 +65,8 @@ Notepad.efi           (SDL 版本为 notepad.exe)
 KeyInspector.efi      (SDL 版本为 keyinspect.exe)
 prime.ini, notepad.ini
 layouts/ansi.ini, jis109.ini
-methods/wubi86.ini
+methods/pinyin.ini, wubi86.ini
+dict/pinyin.dict      (rime-luna-pinyin + rime-essay，LGPL-3.0；OpenCC t2s，Apache-2.0)
 dict/wubi86.dict      (rime-wubi，LGPL-3.0)
 fonts/unifont.bin, unifont_jp.bin
 licenses/
@@ -94,9 +97,13 @@ python tools/qemu/qemu_smoke.py --arch x64 --steps "wait:25;key:f12;key:ctrl-k;t
 build/sdl/prime_harness.exe --data build/sdl/stage --method wubi86 "wqvb{Space}" "khlg,"
 ```
 
-每个按键打印逻辑动作、处理结果、preedit 和当前候选页。用例格式见 `tests/harness/harness.c`。
+```powershell
+build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhongguoren" "zgrmjfj{Space}"
+```
 
-**词典工具**：`build/sdl/tools/dicttool/dicttool.exe info|lookup|predict|bench build/sdl/stage/dict/wubi86.dict ...`（`bench` 测量查找和前缀遍历速度，SDL 预设是 Debug 构建，测性能时请用 Release 构建的 dicttool）。
+每个按键打印逻辑动作、处理结果、preedit 和当前候选页。用例格式见 `tests/harness/harness.c`。`tests/harness/pinyin_eval.txt` 是拼音整句准确率评测集（不在 ctest 中，结果是得分而不是通过 / 失败）。
+
+**词典工具**：`build/sdl/tools/dicttool/dicttool.exe info|lookup|predict|bench build/sdl/stage/dict/wubi86.dict ...`（拼音词典的键写成空格分隔的音节：`lookup pinyin.dict "zhong guo"`）（`bench` 测量查找和前缀遍历速度，SDL 预设是 Debug 构建，测性能时请用 Release 构建的 dicttool）。
 
 ## Notepad
 
@@ -108,11 +115,24 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method wubi86 "wqvb{Space}"
 | Ctrl+Z / Y，Ctrl+X / C / V，Ctrl+A | 撤销、重做、剪切、复制、粘贴、全选 |
 | Ctrl+F 或 F2，F3 / Shift+F3 | 查找，下一个 / 上一个 |
 | Ctrl+G | 跳到行 |
-| F12 / F11 | IME 开关 / 下一个输入法 |
+| F12 / F11 | IME 开关 / 下一个输入法（全拼 → 五笔86） |
 | F4 / F5 | Keyboard Inspector 行 / 切换字体（unifont / unifont_jp） |
 | Ctrl+Q | 退出（有未保存修改时先确认） |
 
 编码（UTF-8、UTF-8 BOM、UTF-16LE/BE）和换行符（LF / CRLF）在打开时识别，保存时保持不变。
+
+全拼输入：字母组成拼音，preedit 按最优切分显示音节（`wo shi zhong guo ren`），第一个候选是整句，其后是从当前位置开始的词（长的在前）。
+
+| 按键 | 功能 |
+|---|---|
+| Space / 1–9 | 选择高亮 / 编号候选；只覆盖部分拼音时转换这一部分，继续转换其余部分 |
+| ' | 音节分隔（`xi'an` → 西安） |
+| Backspace | 删除最后一个字母；没有剩余字母时撤销上一次选择 |
+| Enter / Esc | 按原样提交拼音 / 取消 |
+| - = 或 PageUp / PageDown，↑ ↓ ← → | 翻页，移动高亮 |
+| 标点、其他字符 | 先提交（高亮候选 + 其余部分的整句），再输入该字符 |
+
+简拼（`zg` → 中国，声母或 zh / ch / sh）、末音节补全（`zhongg` → 中国）和纠错拼写（`lue` / `nue`、`jv`、`guen`）自动生效；若整个输入能用完整拼写切分，则不再考虑简拼（与 Rime 相同）。
 
 ## Keyboard Inspector
 
@@ -129,4 +149,4 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method wubi86 "wqvb{Space}"
 
 ## 许可证
 
-代码拟采用 MPL-2.0（见 plan.md §5.3，待定）。词典、码表、字体等数据作为独立文件分发，各自保留上游许可证；`unifont*.bin` 以 SIL OFL-1.1 分发；`wubi86.dict` 由 rime-wubi 编译，按 LGPL-3.0 分发，对应源码为 `tools/dictgen`、`tools/dicttool` 及词典 INFO 段记录的上游版本（`dicttool info`）。许可证随部署目录 `licenses/` 提供。
+代码拟采用 MPL-2.0（见 plan.md §5.3，待定）。词典、码表、字体等数据作为独立文件分发，各自保留上游许可证；`unifont*.bin` 以 SIL OFL-1.1 分发；`wubi86.dict` 由 rime-wubi 编译、`pinyin.dict` 由 rime-luna-pinyin 与 rime-essay 编译（经 OpenCC t2s 转换，Apache-2.0），按 LGPL-3.0 分发，对应源码为 `tools/dictgen`、`tools/dicttool` 及词典 INFO 段记录的上游版本（`dicttool info`）。许可证随部署目录 `licenses/` 提供。

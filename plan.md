@@ -108,7 +108,7 @@ Candidate Generation
 
 - 拼音 Trie 以**音节 ID**（无声调约 410 个）作为字母表，而不是字母串。音节切分、隔音符（`xi'an` / `xian`）、简拼（`zg` → 中国，按声母展开）及模糊音（P2）都在音节层处理。
 - 主词典采用 **luna_pinyin**（Rime 的主力拼音方案，essay 正是为它设计的）。terra_pinyin 只保留作带声调数据的参考。
-- 词组和词频来自 **rime-essay**（约 44 万条，格式为"词 + 词频"，**不含读音**）。luna_pinyin 和 terra_pinyin 都通过 `use_preset_vocabulary: true` 引入 essay；terra_pinyin 本身只有约 1600 条带权重的条目。
+- 词组和词频来自 **rime-essay**（约 44 万条，格式为"词 + 词频"，**不含读音**）。rime-essay-simp（简体版，约 24 万条）自 2021 年起未更新，缺少近年新词，只作为可选的小词典（M3 的比较见 progress.md）。luna_pinyin 和 terra_pinyin 都通过 `use_preset_vocabulary: true` 引入 essay；terra_pinyin 本身只有约 1600 条带权重的条目。
 - essay 中没有读音的词，需要由单字读音自动编码。dictgen 参考 librime 的 `src/rime/dict/entry_collector.cc` 实现这一步，包括多音字的取舍规则。
 - luna_pinyin 和 essay 都是**繁体字形**（例如 essay 中只有"中國"，没有"中国"）。简体词典在离线阶段用 OpenCC 的 t2s 数据（`TSCharacters.txt`、`TSPhrases.txt`）转换，转换后合并重复词条的权重（例如 乾 / 幹 → 干）。繁体方案直接使用原始数据。
 
@@ -169,6 +169,7 @@ Candidate Generation
 | rime-luna-pinyin | 普通话拼音主词典 | LGPL-3.0 |
 | rime-terra-pinyin | 带声调的普通话词典（参考） | LGPL-3.0 |
 | rime-essay | 中文词组及词频 | LGPL-3.0 |
+| rime-essay-simp | 简体词组及词频（可选，停更） | LGPL-3.0 |
 | rime-bopomofo | 注音映射规则 | LGPL-3.0 |
 | rime-wubi | 五笔码表 | LGPL-3.0 |
 | rime-cangjie | 仓颉码表 | LGPL-3.0 |

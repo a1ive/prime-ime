@@ -1,0 +1,72 @@
+# Pinyin regression cases for prime_harness (methods/pinyin.ini).
+# KEYS -> OUTPUT [| PREEDIT [| FIRST CANDIDATES OF THE CURRENT PAGE]]
+# Syntax: tests/harness/harness.c. Data: rime-luna-pinyin + rime-essay,
+# OpenCC t2s (tools/dictgen rime-pinyin). Sentence accuracy is measured
+# separately with tests/harness/pinyin_eval.txt.
+
+# Words and sentences: the best sentence is the first candidate.
+nihao -> | ni hao | 你好
+nihao{Space} -> 你好
+women{Space} -> 我们
+zhongguo{Space} -> 中国
+woshizhongguoren{Space} -> 我是中国人
+jintiantianqibucuo{Space} -> 今天天气不错
+zhonghuarenmingongheguo{Space} -> 中华人民共和国
+ruanjiankaifa{Space} -> 软件开发
+# Traditional source data converted to Simplified (OpenCC t2s).
+houlai{Space} -> 后来
+ganjing{Space} -> 干净
+toufa{Space} -> 头发
+# Polyphones: phrase readings from luna_pinyin.
+yinhang{Space} -> 银行
+zhangda{Space} -> 长大
+changcheng{Space} -> 长城
+# t2s per reading: 乾 qian stays 乾 (乾隆), 乾 gan becomes 干.
+qianlong{Space} -> 乾隆
+
+# Syllable boundaries: the best path, or the typed separator.
+xian -> | xian | 先
+xi'an -> | xi'an | 西安
+fang'an{Space} -> 方案
+# Abbreviations (initials, zh / ch / sh) and completion of the last syllable.
+zg -> | z g | 这个 中国
+bjdx{Space} -> 北京大学
+shurfa{Space} -> 输入法
+zhongg -> | zhong g | 中国
+zhon -> | zhon | 中
+# A full spelling does not complete: ni is 你, not 年 (nian).
+ni -> | ni | 你 拟 尼
+# Spelling corrections: nue / lue (nve / lve), jv (ju), guen (gun).
+nue{Space} -> 虐
+lue{Space} -> 略
+lve{Space} -> 略
+jvzi{Space} -> 句子
+# Letters no syllable explains pass through.
+i{Space} -> i
+
+# Selecting part of the input, then the rest.
+zhongguoren -> | zhong guo ren | 中国人 中国
+zhongguoren2 -> | 中国ren | 人
+zhongguoren2{Space} -> 中国人
+# Backspace deletes letters, then undoes the selection.
+zhongguoren2{Backspace} -> | 中国re
+zhongguoren2{Backspace}{Backspace}{Backspace}{Backspace} -> | zhong guo | 中国
+# Highlight and paging.
+xian{Down}{Space} -> 线
+nihao{PageDown}{PageUp}1 -> 你好
+nihao=-1 -> 你好
+
+# Enter commits the input as typed, Esc discards, punctuation commits.
+nihao{Enter} -> nihao
+zhongguoren2{Enter} -> 中国ren
+nihao{Esc} -> |
+nihao, -> 你好，
+nihao. -> 你好。
+nihao? -> 你好？
+nihaoA -> 你好A
+# After a digit, the separators stay ASCII.
+3.14 -> 3.14
+# Not composing: the apostrophe is a quote.
+' -> ‘
+# Turning the IME off commits the raw input.
+ni{F12} -> ni

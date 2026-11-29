@@ -22,6 +22,13 @@ uint32_t prime_dict_step(const prime_dict_t *d, uint32_t node, uint32_t symbol)
     return label ? child(d, node, label) : PRIME_DICT_NODE_NONE;
 }
 
+uint32_t prime_dict_step_label(const prime_dict_t *d, uint32_t node, uint32_t label)
+{
+    if (label == 0 || label > d->alphabet_count)
+        return PRIME_DICT_NODE_NONE;
+    return child(d, node, label);
+}
+
 uint32_t prime_dict_walk(const prime_dict_t *d, uint32_t node, const char *key, size_t len)
 {
     size_t pos = 0;
@@ -70,6 +77,33 @@ static uint32_t link_next(const prime_dict_t *d, uint32_t u)
     if (d->link_size == 2)
         return ((const prime_dict_link8_t *)d->links)[u].next;
     return ((const prime_dict_link16_t *)d->links)[u].next;
+}
+
+void prime_dict_iter_init(const prime_dict_t *d, prime_dict_iter_t *it, uint32_t node)
+{
+    it->node = node;
+    it->next = node < d->unit_count ? link_first(d, node) : 0;
+}
+
+bool prime_dict_iter_next(const prime_dict_t *d, prime_dict_iter_t *it, uint32_t *label,
+                          uint32_t *out)
+{
+    while (it->next) {
+        uint32_t enc = it->next;
+        uint32_t t = child(d, it->node, enc - 1);
+        if (t == PRIME_DICT_NODE_NONE) {
+            it->next = 0; /* corrupt link */
+            return false;
+        }
+        uint32_t next = link_next(d, t);
+        it->next = next > enc ? next : 0;
+        if (enc == 1)
+            continue; /* the terminal */
+        *label = enc - 1;
+        *out = t;
+        return true;
+    }
+    return false;
 }
 
 /*

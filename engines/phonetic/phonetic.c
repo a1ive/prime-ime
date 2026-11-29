@@ -1,0 +1,989 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * Phonetic engine (plan.md §3.2): syllable-based input methods such as
+ * Pinyin (and later Zhuyin, Jyutping). The dictionary is a phonetic *.dict:
+ * keys are syllable sequences, the syllable inventory is its SYLL section.
+ *
+ *   input letters
+ *     -> syllable graph: at every input position, the syllables that can
+ *        start there (complete spellings, corrections, abbreviations, and
+ *        at the end of the input, completions)
+ *     -> lattice: every dictionary word along every path of the graph,
+ *        found by walking the trie and the graph together
+ *     -> Viterbi: the cheapest sequence of words over the whole input
+ *        (word costs are 500 * -ln p, plus the penalties of the spellings
+ *        used)
+ *     -> candidates: the best sentence, then the words starting at the
+ *        first unconverted position, longest input first, cheapest first.
+ *
+ * Selecting a candidate that covers only part of the input converts that
+ * part; the rest stays in composition until all of it is converted, then
+ * the whole text is committed (Smart ABC / Rime style).
+ *
+ * Method options ([phonetic] section):
+ *
+ *   abbreviation          = true    ; an initial stands for its syllables
+ *                                   ; (zg -> 中国)
+ *   abbreviation_initials = zh ch sh ; initials of more than one letter
+ *   completion            = true    ; the last, unfinished syllable may be
+ *                                   ; any syllable it starts (zhongg -> 中国)
+ *   correction            = true    ; accept the SYLL alternative spellings
+ *   abbreviation_penalty  = 1151    ; costs added per syllable (500 * -ln p:
+ *   completion_penalty    = 1498    ; p = 0.1 and 0.05 as in Rime; corrections
+ *   correction_penalty    = 500     ; such as lue / nue are ordinary typing)
+ *   page_prev_keys        = -
+ *   page_next_keys        = =
+ *
+ * Keys while composing: letters extend the input, ' separates syllables;
+ * convert (Space) selects the highlighted candidate; select_1..9 select
+ * from the current page; commit (Enter) commits the converted text and the
+ * rest of the input as typed; cancel (Esc) discards; Backspace deletes the
+ * last letter, or undoes the last selection when no letter is left after
+ * it; any other character commits the composition (highlighted candidate,
+ * then the best sentence for the rest) and is then typed itself (or its
+ * [punct] mapping).
+ *
+ * All arithmetic is integer; working memory is allocated per context on
+ * first use and released with the context.
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "prime_internal.h"
+#include "prime_utf8.h"
+
+#define PH_MAX_INPUT 64       /* bytes of input (syllable boundaries fit a uint64) */
+#define PH_MAX_TOKENS 16      /* syllable graph edges per position */
+#define PH_MAX_INITIALS 8
+#define PH_INF 0xffffffffu
+#define PH_FALLBACK_COST 12000u /* a letter no syllable explains */
+#define PH_DFS_BUDGET 40000u    /* trie steps per lattice start position */
+#define PH_POOL_MAX 8192u       /* words collected for the candidate list */
+#define PH_DELIMITER '\''
+
+typedef struct ph_spelling {
+    const char *s;
+    uint16_t len;
+    uint16_t label;
+    bool alias;
+} ph_spelling_t;
+
+typedef struct ph_opts {
+    /* Syllables in label order (= spelling order): label i + 1. */
+    const char **syl;
+    uint8_t *syl_len;
+    uint32_t nsyl;
+    /* Every spelling (syllables and aliases), sorted, for exact matches. */
+    ph_spelling_t *sp;
+    uint32_t nsp;
+    uint32_t max_len;
+    bool code_char[128];
+
+    bool abbreviation, completion, correction;
+    char initials[PH_MAX_INITIALS][4];
+    uint32_t ninitials;
+    uint32_t abbrev_penalty, completion_penalty, correction_penalty;
+    char page_prev_keys[8];
+    char page_next_keys[8];
+} ph_opts_t;
+
+/* A syllable graph edge: labels lo..hi from pos to end. */
+typedef struct ph_token {
+    uint8_t end;
+    uint16_t lo, hi;
+    uint16_t penalty;
+    uint8_t type;        /* PH_FULL, PH_COMPLETION, PH_ABBREV */
+} ph_token_t;
+
+/* Spelling types, best first (librime SpellingType). */
+enum { PH_FULL, PH_COMPLETION, PH_ABBREV, PH_UNREACHED };
+
+/* Best word between two positions. */
+typedef struct ph_edge {
+    const char *text;
+    uint32_t cost;       /* PH_INF = none */
+    uint16_t text_len;
+    uint64_t bounds;     /* syllable ends inside the input */
+} ph_edge_t;
+
+typedef struct ph_cand {
+    const char *text;
+    uint32_t cost;
+    uint16_t text_len;
+    uint8_t end;
+} ph_cand_t;
+
+typedef struct ph_state {
+    char input[PH_MAX_INPUT + 1];
+    uint32_t len;
+    uint32_t consumed;           /* converted input [0, consumed) */
+    prime_buf_t selected;        /* text of the converted input */
+    struct {
+        uint8_t consumed;
+        uint32_t text_len;
+    } undo[PH_MAX_INPUT];
+    uint32_t nundo;
+
+    ph_token_t tok[PH_MAX_INPUT][PH_MAX_TOKENS];
+    uint8_t ntok[PH_MAX_INPUT];
+    ph_edge_t edge[PH_MAX_INPUT + 1][PH_MAX_INPUT + 1];
+    uint32_t dp[PH_MAX_INPUT + 1];
+    uint8_t from[PH_MAX_INPUT + 1];
+    uint64_t path_bounds;
+
+    ph_cand_t *pool;
+    uint32_t npool;
+    uint32_t *seen;              /* open-addressing set of pool indexes + 1 */
+    prime_buf_t sentence;
+    prime_buf_t preedit;
+
+    /* Lattice walk. */
+    uint32_t start;
+    bool collect;
+    uint32_t budget;
+} ph_state_t;
+
+static const ph_opts_t *opts(const prime_context_t *c)
+{
+    return c->method->data;
+}
+
+static ph_state_t *S(prime_context_t *c)
+{
+    return c->estate;
+}
+
+/* --------------------------------------------------------- options */
+
+static int span_cmp(const char *a, size_t an, const char *b, size_t bn)
+{
+    size_t n = an < bn ? an : bn;
+    int r = memcmp(a, b, n);
+    if (r)
+        return r;
+    return (an > bn) - (an < bn);
+}
+
+static int sp_cmp(const void *pa, const void *pb)
+{
+    const ph_spelling_t *a = pa, *b = pb;
+    int r = span_cmp(a->s, a->len, b->s, b->len);
+    if (r)
+        return r;
+    return (int)a->alias - (int)b->alias;
+}
+
+static void ph_method_fini(prime_method_t *m)
+{
+    ph_opts_t *o = m->data;
+    if (!o)
+        return;
+    prime_free(m->engine, o->syl);
+    prime_free(m->engine, o->syl_len);
+    prime_free(m->engine, o->sp);
+    prime_free(m->engine, o);
+    m->data = NULL;
+}
+
+static prime_status_t ph_method_init(prime_method_t *m)
+{
+    const prime_dict_t *d = &m->dict;
+    if (d->kind != PRIME_DICT_KIND_PHONETIC || !d->syllables)
+        return PRIME_E_FORMAT;
+
+    ph_opts_t *o = prime_alloc(m->engine, sizeof(*o));
+    if (!o)
+        return PRIME_E_NOMEM;
+    memset(o, 0, sizeof(*o));
+    m->data = o;
+    o->abbreviation = true;
+    o->completion = true;
+    o->correction = true;
+    o->abbrev_penalty = 1151;     /* 500 * ln 10 */
+    o->completion_penalty = 1498; /* 500 * ln 20 */
+    o->correction_penalty = 500;  /* 500 * ln 2.7: lue / nue are common */
+    memcpy(o->initials[0], "zh", 3);
+    memcpy(o->initials[1], "ch", 3);
+    memcpy(o->initials[2], "sh", 3);
+    o->ninitials = 3;
+    memcpy(o->page_prev_keys, "-", 2);
+    memcpy(o->page_next_keys, "=", 2);
+
+    /* SYLL was validated by prime_dict_open(): one line per label, words
+     * of spelling characters separated by single spaces. */
+    uint32_t nwords = 0;
+    for (uint32_t i = 0; i < d->syllables_size; i++)
+        nwords += d->syllables[i] == ' ' || d->syllables[i] == '\n';
+    o->nsyl = d->alphabet_count;
+    o->syl = prime_alloc(m->engine, o->nsyl * sizeof(*o->syl));
+    o->syl_len = prime_alloc(m->engine, o->nsyl);
+    o->sp = prime_alloc(m->engine, nwords * sizeof(*o->sp));
+    if (!o->syl || !o->syl_len || !o->sp) {
+        ph_method_fini(m);
+        return PRIME_E_NOMEM;
+    }
+    uint32_t label = 1, pos = 0;
+    bool first = true;
+    while (pos < d->syllables_size && o->nsp < nwords) {
+        uint32_t start = pos;
+        while (d->syllables[pos] != ' ' && d->syllables[pos] != '\n')
+            pos++;
+        ph_spelling_t *s = &o->sp[o->nsp++];
+        s->s = d->syllables + start;
+        s->len = (uint16_t)(pos - start);
+        s->label = (uint16_t)label;
+        s->alias = !first;
+        if (first) {
+            o->syl[label - 1] = s->s;
+            o->syl_len[label - 1] = (uint8_t)s->len;
+        }
+        if (s->len > o->max_len)
+            o->max_len = s->len;
+        for (uint32_t k = 0; k < s->len; k++)
+            o->code_char[(unsigned char)s->s[k]] = true;
+        first = d->syllables[pos] == '\n';
+        if (first)
+            label++;
+        pos++;
+    }
+    qsort(o->sp, o->nsp, sizeof(*o->sp), sp_cmp);
+    return PRIME_OK;
+}
+
+static bool ph_method_option(prime_method_t *m, prime_span_t key, prime_span_t value)
+{
+    ph_opts_t *o = m->data;
+    uint32_t n;
+
+    if (prime_span_eq(key, "abbreviation"))
+        return prime_span_bool(value, &o->abbreviation);
+    if (prime_span_eq(key, "completion"))
+        return prime_span_bool(value, &o->completion);
+    if (prime_span_eq(key, "correction"))
+        return prime_span_bool(value, &o->correction);
+    uint32_t *penalty = prime_span_eq(key, "abbreviation_penalty") ? &o->abbrev_penalty
+                        : prime_span_eq(key, "completion_penalty") ? &o->completion_penalty
+                        : prime_span_eq(key, "correction_penalty") ? &o->correction_penalty
+                                                                   : NULL;
+    if (penalty) {
+        if (!prime_span_uint(value, &n) || n > 65535)
+            return false;
+        *penalty = n;
+        return true;
+    }
+    if (prime_span_eq(key, "abbreviation_initials")) {
+        o->ninitials = 0;
+        size_t pos = 0;
+        while (pos < value.len) {
+            while (pos < value.len && (value.ptr[pos] == ' ' || value.ptr[pos] == ','))
+                pos++;
+            size_t start = pos;
+            while (pos < value.len && value.ptr[pos] != ' ' && value.ptr[pos] != ',')
+                pos++;
+            if (pos == start)
+                break;
+            if (pos - start > 3 || o->ninitials == PH_MAX_INITIALS)
+                return false;
+            memcpy(o->initials[o->ninitials], value.ptr + start, pos - start);
+            o->initials[o->ninitials][pos - start] = '\0';
+            o->ninitials++;
+        }
+        return true;
+    }
+    if (prime_span_eq(key, "page_prev_keys") || prime_span_eq(key, "page_next_keys")) {
+        char *dst = key.ptr[5] == 'p' ? o->page_prev_keys : o->page_next_keys;
+        if (value.len >= sizeof(o->page_prev_keys))
+            return false;
+        prime_span_copy(value, dst, sizeof(o->page_prev_keys));
+        return true;
+    }
+    return false;
+}
+
+/* ------------------------------------------------- syllable graph */
+
+/* Labels of the syllables spelled with this prefix: [*lo, *hi]. */
+static bool prefix_range(const ph_opts_t *o, const char *p, size_t n, uint32_t *lo,
+                         uint32_t *hi)
+{
+    uint32_t a = 0, b = o->nsyl;
+    while (a < b) { /* first syllable >= p */
+        uint32_t mid = a + (b - a) / 2;
+        if (span_cmp(o->syl[mid], o->syl_len[mid], p, n) < 0)
+            a = mid + 1;
+        else
+            b = mid;
+    }
+    uint32_t first = a;
+    b = o->nsyl;
+    while (a < b) { /* first syllable not starting with p */
+        uint32_t mid = a + (b - a) / 2;
+        if (o->syl_len[mid] >= n && memcmp(o->syl[mid], p, n) == 0)
+            a = mid + 1;
+        else
+            b = mid;
+    }
+    if (a == first)
+        return false;
+    *lo = first + 1;
+    *hi = a;
+    return true;
+}
+
+static bool is_initial(const ph_opts_t *o, const char *p, size_t n)
+{
+    if (n == 1)
+        return true;
+    for (uint32_t i = 0; i < o->ninitials; i++) {
+        if (strlen(o->initials[i]) == n && memcmp(o->initials[i], p, n) == 0)
+            return true;
+    }
+    return false;
+}
+
+static void add_token(ph_state_t *s, uint32_t pos, uint32_t end, uint32_t lo, uint32_t hi,
+                      uint32_t penalty, uint8_t type)
+{
+    if (lo > hi || s->ntok[pos] >= PH_MAX_TOKENS)
+        return;
+    ph_token_t *t = &s->tok[pos][s->ntok[pos]++];
+    t->end = (uint8_t)end;
+    t->lo = (uint16_t)lo;
+    t->hi = (uint16_t)hi;
+    t->penalty = (uint16_t)penalty;
+    t->type = type;
+}
+
+static uint32_t skip_delims(const ph_state_t *s, uint32_t pos)
+{
+    while (pos < s->len && s->input[pos] == PH_DELIMITER)
+        pos++;
+    return pos;
+}
+
+/*
+ * Rime's syllable graph pruning (librime algo/syllabifier.cc): a path's
+ * type is its worst spelling type; spellings worse than the best path to
+ * the end of the input are dropped, and so are edges that cannot reach the
+ * end. Without this, "nihao" would also offer 你好啊 (ni + h(ao) + a), and
+ * "ni" would offer 年 (completion nian). Only applies when the graph
+ * reaches the end; otherwise everything is kept and the lattice passes
+ * unexplained letters through.
+ */
+static void prune_graph(ph_state_t *s)
+{
+    uint8_t best[PH_MAX_INPUT + 1]; /* best path type to each position */
+    bool good[PH_MAX_INPUT + 1];
+    uint32_t first = skip_delims(s, s->consumed);
+
+    memset(best, PH_UNREACHED, sizeof(best));
+    best[first] = 0;
+    for (uint32_t pos = first; pos < s->len; pos++) {
+        if (best[pos] == PH_UNREACHED)
+            continue;
+        for (uint32_t i = 0; i < s->ntok[pos]; i++) {
+            const ph_token_t *t = &s->tok[pos][i];
+            uint32_t e = skip_delims(s, t->end);
+            uint8_t type = best[pos] > t->type ? best[pos] : t->type;
+            if (type < best[e])
+                best[e] = type;
+        }
+    }
+    if (best[s->len] == PH_UNREACHED)
+        return;
+    uint8_t last = best[s->len];
+    memset(good, 0, sizeof(good));
+    good[s->len] = true;
+    for (uint32_t pos = s->len; pos-- > first;) {
+        uint32_t kept = 0;
+        if (best[pos] <= last) {
+            for (uint32_t i = 0; i < s->ntok[pos]; i++) {
+                const ph_token_t *t = &s->tok[pos][i];
+                if (good[skip_delims(s, t->end)] && t->type <= last)
+                    s->tok[pos][kept++] = *t;
+            }
+        }
+        s->ntok[pos] = (uint8_t)kept;
+        good[pos] = kept > 0;
+    }
+}
+
+static void build_graph(const ph_opts_t *o, ph_state_t *s)
+{
+    memset(s->ntok, 0, sizeof(s->ntok));
+    for (uint32_t pos = s->consumed; pos < s->len; pos++) {
+        if (s->input[pos] == PH_DELIMITER)
+            continue;
+        for (uint32_t n = 1; n <= o->max_len && pos + n <= s->len; n++) {
+            const char *p = s->input + pos;
+            if (p[n - 1] == PH_DELIMITER)
+                break;
+            /* Exact spellings: syllables, then aliases. */
+            uint32_t a = 0, b = o->nsp;
+            while (a < b) {
+                uint32_t mid = a + (b - a) / 2;
+                if (span_cmp(o->sp[mid].s, o->sp[mid].len, p, n) < 0)
+                    a = mid + 1;
+                else
+                    b = mid;
+            }
+            uint32_t exact = 0; /* label of the syllable spelled p */
+            for (; a < o->nsp && o->sp[a].len == n && memcmp(o->sp[a].s, p, n) == 0; a++) {
+                if (!o->sp[a].alias) {
+                    exact = o->sp[a].label;
+                    add_token(s, pos, pos + n, exact, exact, 0, PH_FULL);
+                } else if (o->correction) {
+                    add_token(s, pos, pos + n, o->sp[a].label, o->sp[a].label,
+                              o->correction_penalty, PH_FULL);
+                }
+            }
+            /* Prefixes: abbreviations anywhere, completions at the end (a
+             * prefix at the end is the syllable being typed). */
+            bool abbrev = o->abbreviation && is_initial(o, p, n);
+            bool complete = o->completion && pos + n == s->len;
+            uint32_t lo, hi;
+            if ((abbrev || complete) && prefix_range(o, p, n, &lo, &hi)) {
+                if (exact == lo)
+                    lo++; /* p itself is already a token */
+                add_token(s, pos, pos + n, lo, hi,
+                          abbrev ? o->abbrev_penalty : o->completion_penalty,
+                          complete ? PH_COMPLETION : PH_ABBREV);
+            }
+        }
+    }
+    prune_graph(s);
+}
+
+/* ---------------------------------------------------------- lattice */
+
+static uint32_t text_hash(const char *t, size_t n)
+{
+    uint32_t h = 2166136261u;
+    while (n--) {
+        h ^= (uint8_t)*t++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void pool_add(ph_state_t *s, const char *text, uint32_t len, uint32_t cost, uint32_t end)
+{
+    if (s->npool >= PH_POOL_MAX)
+        return;
+    ph_cand_t *k = &s->pool[s->npool++];
+    k->text = text;
+    k->text_len = (uint16_t)len;
+    k->cost = cost;
+    k->end = (uint8_t)end;
+}
+
+static void found_word(prime_context_t *c, uint32_t key, uint32_t end, uint32_t cost,
+                       uint64_t bounds)
+{
+    ph_state_t *s = S(c);
+    const prime_dict_t *d = &c->method->dict;
+    uint32_t first, n = prime_dict_key_entries(d, key, &first);
+    prime_dict_entry_view_t e;
+
+    if (!n || !prime_dict_entry(d, first, &e))
+        return;
+    /* Entries are sorted by cost: the first is the lattice edge. */
+    ph_edge_t *g = &s->edge[s->start][end];
+    if (cost + e.cost < g->cost) {
+        g->cost = cost + e.cost;
+        g->text = e.text;
+        g->text_len = (uint16_t)e.text_len;
+        g->bounds = bounds;
+    }
+    if (!s->collect)
+        return;
+    for (uint32_t i = 0; i < n; i++) {
+        if (!prime_dict_entry(d, first + i, &e))
+            break;
+        pool_add(s, e.text, (uint32_t)e.text_len, cost + e.cost, end);
+    }
+}
+
+static void walk(prime_context_t *c, uint32_t pos, uint32_t node, uint32_t cost,
+                 uint64_t bounds, uint32_t depth);
+
+static void walk_child(prime_context_t *c, const ph_token_t *t, uint32_t child, uint32_t cost,
+                       uint64_t bounds, uint32_t depth)
+{
+    ph_state_t *s = S(c);
+    const prime_dict_t *d = &c->method->dict;
+    uint32_t key;
+    uint32_t next = skip_delims(s, t->end);
+
+    if (t->end < 64)
+        bounds |= (uint64_t)1 << t->end;
+    cost += t->penalty;
+    if (prime_dict_node_key(d, child, &key))
+        found_word(c, key, next, cost, bounds);
+    if (next < s->len && depth + 1 < d->max_key_len)
+        walk(c, next, child, cost, bounds, depth + 1);
+}
+
+/* Follow every token at pos from trie node. */
+static void walk(prime_context_t *c, uint32_t pos, uint32_t node, uint32_t cost,
+                 uint64_t bounds, uint32_t depth)
+{
+    ph_state_t *s = S(c);
+    const prime_dict_t *d = &c->method->dict;
+
+    for (uint32_t i = 0; i < s->ntok[pos]; i++) {
+        const ph_token_t *t = &s->tok[pos][i];
+        if (node == PRIME_DICT_ROOT || t->hi - t->lo < 8) {
+            for (uint32_t l = t->lo; l <= t->hi; l++) {
+                if (!s->budget)
+                    return;
+                s->budget--;
+                uint32_t child = prime_dict_step_label(d, node, l);
+                if (child != PRIME_DICT_NODE_NONE)
+                    walk_child(c, t, child, cost, bounds, depth);
+            }
+        } else {
+            prime_dict_iter_t it;
+            uint32_t l, child;
+            prime_dict_iter_init(d, &it, node);
+            while (prime_dict_iter_next(d, &it, &l, &child)) {
+                if (!s->budget)
+                    return;
+                s->budget--;
+                if (l > t->hi)
+                    break;
+                if (l >= t->lo)
+                    walk_child(c, t, child, cost, bounds, depth);
+            }
+        }
+    }
+}
+
+/* Lattice over [consumed, len) and the best path through it. */
+static void build_lattice(prime_context_t *c)
+{
+    ph_state_t *s = S(c);
+    uint32_t first = skip_delims(s, s->consumed);
+
+    for (uint32_t i = first; i <= s->len; i++) {
+        for (uint32_t j = i; j <= s->len; j++)
+            s->edge[i][j].cost = PH_INF;
+    }
+    s->npool = 0;
+    for (uint32_t i = first; i < s->len; i++) {
+        if (s->input[i] == PH_DELIMITER)
+            continue;
+        s->start = i;
+        s->collect = i == first;
+        s->budget = PH_DFS_BUDGET;
+        walk(c, i, PRIME_DICT_ROOT, 0, 0, 0);
+        /* A letter no word explains passes through as itself. */
+        bool any = false;
+        for (uint32_t j = i + 1; j <= s->len && !any; j++)
+            any = s->edge[i][j].cost != PH_INF;
+        if (!any) {
+            uint32_t j = skip_delims(s, i + 1);
+            ph_edge_t *g = &s->edge[i][j];
+            g->text = s->input + i;
+            g->text_len = 1;
+            g->cost = PH_FALLBACK_COST;
+            g->bounds = i + 1 < 64 ? (uint64_t)1 << (i + 1) : 0;
+            if (s->collect)
+                pool_add(s, g->text, 1, g->cost, j);
+        }
+    }
+
+    /* Viterbi over positions (edges only go forward). */
+    for (uint32_t i = first; i <= s->len; i++)
+        s->dp[i] = PH_INF;
+    s->dp[first] = 0;
+    for (uint32_t i = first; i < s->len; i++) {
+        if (s->dp[i] == PH_INF)
+            continue;
+        for (uint32_t j = i + 1; j <= s->len; j++) {
+            const ph_edge_t *g = &s->edge[i][j];
+            if (g->cost == PH_INF)
+                continue;
+            uint32_t v = s->dp[i] + g->cost;
+            if (v < s->dp[j]) {
+                s->dp[j] = v;
+                s->from[j] = (uint8_t)i;
+            }
+        }
+    }
+
+    /* Sentence text and syllable boundaries of the best path. */
+    uint32_t stack[PH_MAX_INPUT + 1], n = 0;
+    s->sentence.len = 0;
+    s->path_bounds = 0;
+    if (s->len > first && s->dp[s->len] != PH_INF) {
+        for (uint32_t j = s->len; j > first; j = s->from[j])
+            stack[n++] = j;
+        while (n) {
+            uint32_t j = stack[--n];
+            const ph_edge_t *g = &s->edge[s->from[j]][j];
+            prime_buf_append(c->engine, &s->sentence, g->text, g->text_len);
+            s->path_bounds |= g->bounds;
+        }
+    }
+}
+
+/* ------------------------------------------------------ candidates */
+
+static int cand_cmp(const void *pa, const void *pb)
+{
+    const ph_cand_t *a = pa, *b = pb;
+    if (a->end != b->end)
+        return a->end > b->end ? -1 : 1;
+    if (a->cost != b->cost)
+        return a->cost < b->cost ? -1 : 1;
+    /* Stable enough: equal costs keep text order. */
+    return span_cmp(a->text, a->text_len, b->text, b->text_len);
+}
+
+/* Add a candidate unless its text is already listed. */
+static void add_unique(prime_context_t *c, const char *text, uint32_t len, uint32_t cost,
+                       uint32_t end)
+{
+    ph_state_t *s = S(c);
+    uint32_t mask = PH_POOL_MAX * 2 - 1;
+    uint32_t h = text_hash(text, len) & mask;
+    while (s->seen[h]) {
+        const prime_cand_t *k = &c->cands[s->seen[h] - 1];
+        if (k->text_len == len && memcmp(k->text, text, len) == 0)
+            return;
+        h = (h + 1) & mask;
+    }
+    if (!prime_ctx_add_candidate(c, text, len, cost, end))
+        return;
+    s->seen[h] = c->cand_count;
+}
+
+static void build_candidates(prime_context_t *c)
+{
+    ph_state_t *s = S(c);
+
+    prime_ctx_clear_candidates(c);
+    if (s->consumed >= s->len)
+        return;
+    memset(s->seen, 0, PH_POOL_MAX * 2 * sizeof(*s->seen));
+    if (s->sentence.len)
+        add_unique(c, s->sentence.data, (uint32_t)s->sentence.len, s->dp[s->len], s->len);
+    qsort(s->pool, s->npool, sizeof(*s->pool), cand_cmp);
+    for (uint32_t i = 0; i < s->npool && c->cand_count < PRIME_MAX_CANDIDATES; i++)
+        add_unique(c, s->pool[i].text, s->pool[i].text_len, s->pool[i].cost, s->pool[i].end);
+}
+
+/* --------------------------------------------------------- preedit */
+
+static void update_preedit(prime_context_t *c)
+{
+    ph_state_t *s = S(c);
+    prime_buf_t *p = &s->preedit;
+    uint32_t sel = (uint32_t)s->selected.len;
+
+    p->len = 0;
+    prime_buf_append(c->engine, p, s->selected.data, s->selected.len);
+    for (uint32_t i = s->consumed; i < s->len; i++) {
+        bool boundary = i > s->consumed && i < 64 && (s->path_bounds >> i & 1) &&
+                        s->input[i] != PH_DELIMITER && s->input[i - 1] != PH_DELIMITER;
+        if (boundary)
+            prime_buf_append(c->engine, p, " ", 1);
+        prime_buf_append(c->engine, p, s->input + i, 1);
+    }
+    prime_ctx_set_preedit(c, p->data, p->len);
+    c->seg_count = 0;
+    if (sel) {
+        c->seg[c->seg_count].start = 0;
+        c->seg[c->seg_count].length = sel;
+        c->seg[c->seg_count].status = PRIME_SEGMENT_CONVERTED;
+        c->seg_count++;
+    }
+    if (p->len > sel) {
+        c->seg[c->seg_count].start = sel;
+        c->seg[c->seg_count].length = (uint32_t)p->len - sel;
+        c->seg[c->seg_count].status = PRIME_SEGMENT_INPUT;
+        c->seg_count++;
+    }
+}
+
+static void update(prime_context_t *c)
+{
+    ph_state_t *s = S(c);
+    if (s->consumed < s->len) {
+        build_graph(opts(c), s);
+        build_lattice(c);
+    } else {
+        s->sentence.len = 0;
+        s->npool = 0;
+        s->path_bounds = 0;
+    }
+    build_candidates(c);
+    update_preedit(c);
+}
+
+/* ------------------------------------------------------------ state */
+
+static void ph_context_fini(prime_context_t *c)
+{
+    ph_state_t *s = S(c);
+    if (!s)
+        return;
+    prime_engine_t *e = c->engine;
+    prime_buf_free(e, &s->selected);
+    prime_buf_free(e, &s->sentence);
+    prime_buf_free(e, &s->preedit);
+    prime_free(e, s->pool);
+    prime_free(e, s->seen);
+    prime_free(e, s);
+    c->estate = NULL;
+}
+
+static ph_state_t *state(prime_context_t *c)
+{
+    if (c->estate)
+        return c->estate;
+    ph_state_t *s = prime_alloc(c->engine, sizeof(*s));
+    if (!s)
+        return NULL;
+    memset(s, 0, sizeof(*s));
+    c->estate = s;
+    s->pool = prime_alloc(c->engine, PH_POOL_MAX * sizeof(*s->pool));
+    s->seen = prime_alloc(c->engine, PH_POOL_MAX * 2 * sizeof(*s->seen));
+    if (!s->pool || !s->seen) {
+        ph_context_fini(c);
+        return NULL;
+    }
+    return s;
+}
+
+static void ph_reset(prime_context_t *c)
+{
+    ph_state_t *s = S(c);
+    if (!s)
+        return;
+    s->len = 0;
+    s->consumed = 0;
+    s->nundo = 0;
+    s->selected.len = 0;
+    s->sentence.len = 0;
+    s->npool = 0;
+    s->input[0] = '\0';
+}
+
+static bool composing(prime_context_t *c)
+{
+    ph_state_t *s = S(c);
+    return s && s->len > 0;
+}
+
+static uint32_t clear(prime_context_t *c)
+{
+    ph_reset(c);
+    prime_ctx_clear(c);
+    return PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE;
+}
+
+/* Commit the converted text and the rest of the input as typed. */
+static uint32_t ph_commit(prime_context_t *c)
+{
+    ph_state_t *s = S(c);
+    if (!composing(c))
+        return 0;
+    prime_ctx_commit_append(c, s->selected.data, s->selected.len);
+    prime_ctx_commit_append(c, s->input + s->consumed, s->len - s->consumed);
+    return clear(c);
+}
+
+/* Convert the input covered by candidate index; commit when all is done. */
+static uint32_t ph_select(prime_context_t *c, uint32_t index)
+{
+    ph_state_t *s = S(c);
+    if (!s || index >= c->cand_count)
+        return 0;
+    const prime_cand_t *k = &c->cands[index];
+    uint32_t end = k->node;
+    if (end <= s->consumed || end > s->len || s->nundo >= PH_MAX_INPUT)
+        return 0;
+    s->undo[s->nundo].consumed = (uint8_t)s->consumed;
+    s->undo[s->nundo].text_len = (uint32_t)s->selected.len;
+    s->nundo++;
+    prime_buf_append(c->engine, &s->selected, k->text, k->text_len);
+    s->consumed = end;
+    if (s->consumed >= s->len) {
+        prime_ctx_commit_append(c, s->selected.data, s->selected.len);
+        return clear(c);
+    }
+    update(c);
+    return PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE;
+}
+
+/* Commit what the composition stands for: the highlighted candidate, then
+ * the best sentence for whatever is left. */
+static void commit_current(prime_context_t *c)
+{
+    for (int guard = 0; composing(c) && guard < PH_MAX_INPUT + 1; guard++) {
+        if (!c->cand_count) {
+            ph_commit(c);
+            return;
+        }
+        uint32_t i = guard == 0 ? c->highlight : 0;
+        if (!ph_select(c, i))
+            ph_select(c, 0);
+    }
+    if (composing(c))
+        ph_commit(c);
+}
+
+static bool append(ph_state_t *s, char ch)
+{
+    if (s->len >= PH_MAX_INPUT)
+        return false;
+    s->input[s->len++] = ch;
+    s->input[s->len] = '\0';
+    return true;
+}
+
+static bool is_code_char(const prime_context_t *c, uint32_t ch)
+{
+    return ch && ch < 128 && ch != PH_DELIMITER && opts(c)->code_char[ch];
+}
+
+/* A character that is not part of the input: punctuation or plain text. */
+static uint32_t type_other_char(prime_context_t *c, uint32_t ch)
+{
+    const char *punct;
+    size_t plen;
+    bool was_composing = composing(c);
+
+    if (was_composing)
+        commit_current(c);
+    if (!prime_ctx_punct(c, ch, &punct, &plen)) {
+        if (!was_composing)
+            return 0; /* typed by the application */
+        char u[4];
+        size_t n = prime_utf8_encode(ch, u);
+        prime_ctx_commit_append(c, u, n);
+        return PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE;
+    }
+    prime_ctx_commit_append(c, punct, plen);
+    return PRIME_RESULT_CONSUMED | (was_composing ? PRIME_RESULT_UPDATE : 0);
+}
+
+static uint32_t backspace(prime_context_t *c)
+{
+    ph_state_t *s = S(c);
+    if (s->len > s->consumed) {
+        s->input[--s->len] = '\0';
+    } else if (s->nundo) {
+        s->nundo--;
+        s->consumed = s->undo[s->nundo].consumed;
+        s->selected.len = s->undo[s->nundo].text_len;
+    }
+    if (s->len == 0)
+        return clear(c);
+    update(c);
+    return PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE;
+}
+
+static uint32_t ph_process_key(prime_context_t *c, const prime_key_event_t *ev, uint32_t ch)
+{
+    const ph_opts_t *o = opts(c);
+    const uint32_t done = PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE;
+    uint32_t act = ev->action;
+
+    if (!composing(c)) {
+        if (is_code_char(c, ch)) {
+            ph_state_t *s = state(c);
+            if (!s)
+                return 0;
+            append(s, (char)ch);
+            update(c);
+            return done;
+        }
+        return ch ? type_other_char(c, ch) : 0;
+    }
+
+    ph_state_t *s = S(c);
+    switch (act) {
+    case PRIME_ACTION_CONVERT:
+        if (c->cand_count)
+            return ph_select(c, c->highlight) | PRIME_RESULT_CONSUMED;
+        return ph_commit(c);
+    case PRIME_ACTION_COMMIT:
+        return ph_commit(c);
+    case PRIME_ACTION_CANCEL:
+        return clear(c);
+    case PRIME_ACTION_BACKSPACE:
+        return backspace(c);
+    case PRIME_ACTION_CANDIDATE_PREV:
+    case PRIME_ACTION_SEGMENT_PREV:
+        prime_ctx_set_highlight(c, (int64_t)c->highlight - 1);
+        return done;
+    case PRIME_ACTION_CANDIDATE_NEXT:
+    case PRIME_ACTION_SEGMENT_NEXT:
+        prime_ctx_set_highlight(c, (int64_t)c->highlight + 1);
+        return done;
+    case PRIME_ACTION_PAGE_PREV:
+        prime_ctx_page(c, -1);
+        return done;
+    case PRIME_ACTION_PAGE_NEXT:
+        prime_ctx_page(c, 1);
+        return done;
+    case PRIME_ACTION_SELECT_1:
+    case PRIME_ACTION_SELECT_2:
+    case PRIME_ACTION_SELECT_3:
+    case PRIME_ACTION_SELECT_4:
+    case PRIME_ACTION_SELECT_5:
+    case PRIME_ACTION_SELECT_6:
+    case PRIME_ACTION_SELECT_7:
+    case PRIME_ACTION_SELECT_8:
+    case PRIME_ACTION_SELECT_9: {
+        uint32_t n = act - PRIME_ACTION_SELECT_1;
+        uint32_t ps = c->method->page_size;
+        uint32_t index = c->highlight - c->highlight % ps + n;
+        if (n < ps && index < c->cand_count)
+            return ph_select(c, index) | PRIME_RESULT_CONSUMED;
+        return PRIME_RESULT_CONSUMED;
+    }
+    default:
+        break;
+    }
+
+    if (ch && ch < 0x80 && strchr(o->page_prev_keys, (int)ch)) {
+        prime_ctx_page(c, -1);
+        return done;
+    }
+    if (ch && ch < 0x80 && strchr(o->page_next_keys, (int)ch)) {
+        prime_ctx_page(c, 1);
+        return done;
+    }
+    if (is_code_char(c, ch)) {
+        if (append(s, (char)ch))
+            update(c);
+        return done;
+    }
+    if (ch == PH_DELIMITER) {
+        /* A separator between letters; repeated ones are ignored. */
+        if (s->len > s->consumed && s->input[s->len - 1] != PH_DELIMITER && append(s, (char)ch))
+            update(c);
+        return done;
+    }
+    if (ch)
+        return type_other_char(c, ch);
+    return PRIME_RESULT_CONSUMED; /* other keys do nothing while composing */
+}
+
+const prime_engine_class_t prime_phonetic_engine_class = {
+    .name = "phonetic",
+    .needs_dict = true,
+    .method_init = ph_method_init,
+    .method_option = ph_method_option,
+    .method_fini = ph_method_fini,
+    .context_fini = ph_context_fini,
+    .reset = ph_reset,
+    .process_key = ph_process_key,
+    .select = ph_select,
+    .commit = ph_commit,
+    .resize_segment = NULL,
+};

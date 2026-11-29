@@ -35,6 +35,55 @@ static const prime_dict_section_t *find_section(const prime_dict_header_t *h, co
     return NULL;
 }
 
+static bool spelling_char(char c)
+{
+    return c > ' ' && c < 0x7f && c != '\'';
+}
+
+/* Compare two spellings (byte order, then length). */
+static int spelling_cmp(const char *a, size_t an, const char *b, size_t bn)
+{
+    size_t n = an < bn ? an : bn;
+    int c = memcmp(a, b, n);
+    if (c)
+        return c;
+    return (an > bn) - (an < bn);
+}
+
+static bool check_syllables(const char *s, size_t size, uint32_t count)
+{
+    size_t pos = 0;
+    const char *prev = NULL;
+    size_t prev_len = 0;
+
+    for (uint32_t i = 0; i < count; i++) {
+        bool first_word = true;
+        for (;;) {
+            size_t start = pos;
+            while (pos < size && spelling_char(s[pos]))
+                pos++;
+            size_t n = pos - start;
+            if (n == 0 || n > PRIME_DICT_MAX_SPELLING || pos >= size)
+                return false;
+            if (first_word) {
+                if (prev && spelling_cmp(prev, prev_len, s + start, n) >= 0)
+                    return false;
+                prev = s + start;
+                prev_len = n;
+                first_word = false;
+            }
+            if (s[pos] == '\n') {
+                pos++;
+                break;
+            }
+            if (s[pos] != ' ')
+                return false;
+            pos++;
+        }
+    }
+    return pos == size;
+}
+
 prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, unsigned flags)
 {
     const uint8_t *p = data;
@@ -85,7 +134,10 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
     const prime_dict_section_t *kidx = find_section(h, p, PRIME_DICT_SEC_KIDX);
     const prime_dict_section_t *entr = find_section(h, p, PRIME_DICT_SEC_ENTR);
     const prime_dict_section_t *strs = find_section(h, p, PRIME_DICT_SEC_STRS);
+    const prime_dict_section_t *syll = find_section(h, p, PRIME_DICT_SEC_SYLL);
     if (!alph || !trie || !link || !kidx || !entr || !strs)
+        return PRIME_E_FORMAT;
+    if (h->kind == PRIME_DICT_KIND_PHONETIC && !syll)
         return PRIME_E_FORMAT;
 
     /* Alphabet: strictly ascending valid code points. */
@@ -137,6 +189,10 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
             return PRIME_E_FORMAT;
     }
 
+    /* Syllables: one line per symbol, first spellings ascending. */
+    if (syll && !check_syllables((const char *)(p + syll->offset), syll->size, alph->count))
+        return PRIME_E_FORMAT;
+
     d->data = p;
     d->size = size;
     d->kind = h->kind;
@@ -157,6 +213,10 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
     if (info) {
         d->info = (const char *)(p + info->offset);
         d->info_size = info->size;
+    }
+    if (syll) {
+        d->syllables = (const char *)(p + syll->offset);
+        d->syllables_size = syll->size;
     }
     for (uint32_t i = 0; i < alph->count && alphabet[i] < 128; i++)
         d->ascii_label[alphabet[i]] = (uint16_t)(i + 1);
@@ -204,6 +264,26 @@ bool prime_dict_entry(const prime_dict_t *d, uint32_t index, prime_dict_entry_vi
     out->cost = e->cost;
     out->flags = e->flags;
     return true;
+}
+
+bool prime_dict_syllable(const prime_dict_t *d, uint32_t label, const char **line, size_t *len)
+{
+    /* Linear scan: callers build their own tables once. */
+    size_t pos = 0;
+    if (!d->syllables || label == 0 || label > d->alphabet_count)
+        return false;
+    for (uint32_t i = 1; pos < d->syllables_size; i++) {
+        size_t start = pos;
+        while (pos < d->syllables_size && d->syllables[pos] != '\n')
+            pos++;
+        if (i == label) {
+            *line = d->syllables + start;
+            *len = pos - start;
+            return true;
+        }
+        pos++;
+    }
+    return false;
 }
 
 bool prime_dict_info(const prime_dict_t *d, const char *name, const char **value, size_t *len)

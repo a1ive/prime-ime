@@ -28,6 +28,10 @@ typedef struct {
 struct prime_dictbuild {
     uint32_t kind;
     buf_t info;
+    buf_t aliases; /* phonetic: "alias\0syllable\0" pairs */
+    buf_t syll;    /* phonetic: SYLL section */
+    bool phonetic_done; /* keys rewritten to symbols */
+    uint32_t nsyllables;
     buf_t keybuf;
     buf_t textbuf;
     record_t *rec;
@@ -123,6 +127,8 @@ void prime_dictbuild_free(prime_dictbuild_t *b)
         return;
     free_build_state(b);
     free(b->info.p);
+    free(b->aliases.p);
+    free(b->syll.p);
     free(b->keybuf.p);
     free(b->textbuf.p);
     free(b->rec);
@@ -167,13 +173,63 @@ static bool valid_utf8(const char *s, size_t len, size_t *count)
     return true;
 }
 
+static bool spelling_char(char c)
+{
+    return c > ' ' && c < 0x7f && c != '\'';
+}
+
+/* A valid spelling: 1..PRIME_DICT_MAX_SPELLING spelling characters. */
+static bool valid_spelling(const char *s, size_t n)
+{
+    if (n == 0 || n > PRIME_DICT_MAX_SPELLING)
+        return false;
+    for (size_t i = 0; i < n; i++) {
+        if (!spelling_char(s[i]))
+            return false;
+    }
+    return true;
+}
+
+/* Phonetic key: syllables separated by single spaces. Returns the count. */
+static size_t count_syllables(const char *key, size_t len)
+{
+    size_t n = 0, pos = 0;
+    while (pos <= len) {
+        size_t start = pos;
+        while (pos < len && key[pos] != ' ')
+            pos++;
+        if (!valid_spelling(key + start, pos - start))
+            return 0;
+        n++;
+        pos++; /* the space, or past the end */
+    }
+    return n;
+}
+
+int prime_dictbuild_alias(prime_dictbuild_t *b, const char *alias, const char *syllable)
+{
+    if (!valid_spelling(alias, strlen(alias)) || !valid_spelling(syllable, strlen(syllable)))
+        return fail(b, "bad syllable alias '%s' -> '%s'", alias, syllable);
+    if (buf_add(&b->aliases, alias, strlen(alias) + 1) ||
+        buf_add(&b->aliases, syllable, strlen(syllable) + 1))
+        return fail(b, "out of memory");
+    return 0;
+}
+
 int prime_dictbuild_add(prime_dictbuild_t *b, const char *key, size_t key_len, const char *text,
                         size_t text_len, unsigned cost)
 {
     size_t nsym, ntext;
 
-    if (key_len == 0 || !valid_utf8(key, key_len, &nsym))
+    if (b->phonetic_done)
+        return fail(b, "entries added after finish()");
+    if (b->kind == PRIME_DICT_KIND_PHONETIC) {
+        nsym = count_syllables(key, key_len);
+        if (nsym == 0)
+            return fail(b, "bad syllables in key '%.*s'", (int)key_len, key);
+    } else if (key_len == 0 || !valid_utf8(key, key_len, &nsym)) {
         return fail(b, "empty or invalid UTF-8 key");
+    }
     if (nsym > PRIME_DICT_MAX_KEY_LEN)
         return fail(b, "key longer than %d symbols", PRIME_DICT_MAX_KEY_LEN);
     if (text_len == 0 || !valid_utf8(text, text_len, &ntext))
@@ -253,6 +309,23 @@ int prime_dictbuild_load(prime_dictbuild_t *b, const char *src, size_t len, cons
                 if (prime_dictbuild_info(b, k, v)) {
                     free(copy);
                     return fail(b, "%s:%u: %s", name, line, b->err);
+                }
+            } else if (le - p >= 2 && p[1] == '~') {
+                char *tab = memchr(p + 2, '\t', (size_t)(le - p - 2));
+                if (!tab) {
+                    free(copy);
+                    return fail(b, "%s:%u: alias line without a tab", name, line);
+                }
+                char *ae, *se;
+                char *a = trim(p + 2, tab, &ae);
+                char *s = trim(tab + 1, le, &se);
+                *ae = '\0';
+                *se = '\0';
+                if (prime_dictbuild_alias(b, a, s)) {
+                    char msg[256];
+                    snprintf(msg, sizeof(msg), "%s", b->err);
+                    free(copy);
+                    return fail(b, "%s:%u: %s", name, line, msg);
                 }
             }
             p = next;
@@ -502,6 +575,185 @@ static uint32_t hash_bytes(const char *s, size_t n)
     return h;
 }
 
+/* ------------------------------------------------------------ phonetic */
+
+typedef struct {
+    const char *s;
+    uint32_t len;
+} span_t;
+
+static int cmp_span(const void *pa, const void *pb)
+{
+    const span_t *a = pa, *b = pb;
+    uint32_t n = a->len < b->len ? a->len : b->len;
+    int c = memcmp(a->s, b->s, n);
+    if (c)
+        return c;
+    return (a->len > b->len) - (a->len < b->len);
+}
+
+static size_t put_symbol(char *out, uint32_t index)
+{
+    return prime_utf8_encode(PRIME_DICT_SYLLABLE_BASE + index, out);
+}
+
+/*
+ * Collect the syllable inventory, write the SYLL text and rewrite every
+ * key from "zhong guo" to its symbols.
+ */
+static int phonetic_prepare(prime_dictbuild_t *b)
+{
+    size_t ntok = 0;
+    for (size_t i = 0; i < b->nrec; i++)
+        ntok += count_syllables(b->keybuf.p + b->rec[i].key, b->rec[i].key_len);
+    span_t *tok = malloc((ntok ? ntok : 1) * sizeof(*tok));
+    if (!tok)
+        return fail(b, "out of memory");
+    size_t k = 0;
+    for (size_t i = 0; i < b->nrec; i++) {
+        const char *s = b->keybuf.p + b->rec[i].key;
+        size_t len = b->rec[i].key_len, pos = 0;
+        while (pos <= len) {
+            size_t start = pos;
+            while (pos < len && s[pos] != ' ')
+                pos++;
+            tok[k].s = s + start;
+            tok[k].len = (uint32_t)(pos - start);
+            k++;
+            pos++;
+        }
+    }
+    qsort(tok, ntok, sizeof(*tok), cmp_span);
+    size_t nsyl = 0;
+    for (size_t i = 0; i < ntok; i++) {
+        if (nsyl == 0 || cmp_span(&tok[nsyl - 1], &tok[i]) != 0)
+            tok[nsyl++] = tok[i];
+    }
+    if (nsyl > 0x1900) { /* U+E000..U+F8FF */
+        free(tok);
+        return fail(b, "too many syllables (%zu)", nsyl);
+    }
+
+    /* Aliases, attached to their syllables' lines. */
+    size_t nalias = 0;
+    for (size_t pos = 0; pos < b->aliases.len; nalias++) {
+        pos += strlen(b->aliases.p + pos) + 1;
+        pos += strlen(b->aliases.p + pos) + 1;
+    }
+    uint32_t *alias_of = malloc((nalias ? nalias : 1) * sizeof(*alias_of));
+    const char **alias_text = malloc((nalias ? nalias : 1) * sizeof(*alias_text));
+    if (!alias_of || !alias_text) {
+        free(tok);
+        free(alias_of);
+        free(alias_text);
+        return fail(b, "out of memory");
+    }
+    size_t pos = 0;
+    for (size_t i = 0; i < nalias; i++) {
+        const char *a = b->aliases.p + pos;
+        pos += strlen(a) + 1;
+        const char *t = b->aliases.p + pos;
+        pos += strlen(t) + 1;
+        span_t ka = { a, (uint32_t)strlen(a) }, kt = { t, (uint32_t)strlen(t) };
+        span_t *fa = bsearch(&ka, tok, nsyl, sizeof(*tok), cmp_span);
+        span_t *ft = bsearch(&kt, tok, nsyl, sizeof(*tok), cmp_span);
+        if (fa || !ft) {
+            int r = fail(b, fa ? "alias '%s' is a syllable" : "alias of unknown syllable '%s'",
+                         fa ? a : t);
+            free(tok);
+            free(alias_of);
+            free(alias_text);
+            return r;
+        }
+        alias_of[i] = (uint32_t)(ft - tok);
+        alias_text[i] = a;
+    }
+
+    b->syll.len = 0;
+    for (size_t i = 0; i < nsyl; i++) {
+        int bad = buf_add(&b->syll, tok[i].s, tok[i].len);
+        for (size_t j = 0; j < nalias && !bad; j++) {
+            if (alias_of[j] == i)
+                bad = buf_add(&b->syll, " ", 1) ||
+                      buf_add(&b->syll, alias_text[j], strlen(alias_text[j]));
+        }
+        if (bad || buf_add(&b->syll, "\n", 1)) {
+            free(tok);
+            free(alias_of);
+            free(alias_text);
+            return fail(b, "out of memory");
+        }
+    }
+    free(alias_of);
+    free(alias_text);
+
+    /* Rewrite the keys (tok points into the old key buffer). */
+    buf_t keys = { 0 };
+    for (size_t i = 0; i < b->nrec; i++) {
+        record_t *r = &b->rec[i];
+        const char *s = b->keybuf.p + r->key;
+        size_t len = r->key_len, p = 0;
+        uint32_t off = (uint32_t)keys.len;
+        while (p <= len) {
+            size_t start = p;
+            while (p < len && s[p] != ' ')
+                p++;
+            span_t key = { s + start, (uint32_t)(p - start) };
+            span_t *f = bsearch(&key, tok, nsyl, sizeof(*tok), cmp_span);
+            char u[4];
+            size_t ul = put_symbol(u, (uint32_t)(f - tok));
+            if (buf_add(&keys, u, ul)) {
+                free(keys.p);
+                free(tok);
+                return fail(b, "out of memory");
+            }
+            p++;
+        }
+        r->key = off;
+        r->key_len = (uint32_t)(keys.len - off);
+    }
+    free(tok);
+    free(b->keybuf.p);
+    b->keybuf = keys;
+    b->nsyllables = (uint32_t)nsyl;
+    b->phonetic_done = true;
+    return 0;
+}
+
+size_t prime_dictbuild_phonetic_key(const char *syll, size_t syll_size, const char *spelled,
+                                    char *buf, size_t size)
+{
+    size_t out = 0, pos = 0, len = strlen(spelled);
+    while (pos <= len) {
+        size_t start = pos;
+        while (pos < len && spelled[pos] != ' ')
+            pos++;
+        size_t n = pos - start;
+        /* Find the line whose first spelling matches. */
+        size_t lp = 0;
+        uint32_t index = 0;
+        bool found = false;
+        while (lp < syll_size) {
+            size_t ls = lp;
+            while (lp < syll_size && syll[lp] != ' ' && syll[lp] != '\n')
+                lp++;
+            if (lp - ls == n && n && memcmp(syll + ls, spelled + start, n) == 0) {
+                found = true;
+                break;
+            }
+            while (lp < syll_size && syll[lp] != '\n')
+                lp++;
+            lp++;
+            index++;
+        }
+        if (!found || out + 4 > size)
+            return 0;
+        out += put_symbol(buf + out, index);
+        pos++;
+    }
+    return out;
+}
+
 /* ---------------------------------------------------------------- build */
 
 int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
@@ -521,6 +773,10 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
 
     if (b->nrec == 0)
         return fail(b, "no entries");
+    if (b->kind == PRIME_DICT_KIND_PHONETIC && !b->phonetic_done && phonetic_prepare(b))
+        return -1;
+    if (b->kind != PRIME_DICT_KIND_PHONETIC && b->aliases.len)
+        return fail(b, "syllable aliases in a non-phonetic dictionary");
 
     /* 1. Alphabet: every code point used in a key. */
     size_t nsym = 0;
@@ -676,9 +932,10 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
     size_t link_size = na <= PRIME_DICT_LINK8_MAX_ALPHABET ? 2 : 4;
 
     /* 6. Serialize. */
-    enum { NSEC = 7 };
+    enum { NSEC_MAX = 8 };
+    int nsec = b->kind == PRIME_DICT_KIND_PHONETIC ? 8 : 7;
     prime_dict_header_t hdr;
-    prime_dict_section_t sec[NSEC];
+    prime_dict_section_t sec[NSEC_MAX];
     memset(&hdr, 0, sizeof(hdr));
     memset(sec, 0, sizeof(sec));
     memcpy(hdr.magic, PRIME_DICT_MAGIC, PRIME_DICT_MAGIC_LEN);
@@ -686,19 +943,20 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
     hdr.header_size = PRIME_DICT_HEADER_SIZE;
     hdr.byte_order = PRIME_DICT_BYTE_ORDER;
     hdr.kind = b->kind;
-    hdr.section_count = NSEC;
+    hdr.section_count = (uint32_t)nsec;
     hdr.section_offset = PRIME_DICT_HEADER_SIZE;
     hdr.key_count = b->nkeys;
     hdr.max_key_len = max_key_len;
 
-    if (buf_add(&file, &hdr, sizeof(hdr)) || buf_add(&file, sec, sizeof(sec)))
+    if (buf_add(&file, &hdr, sizeof(hdr)) ||
+        buf_add(&file, sec, (size_t)nsec * sizeof(sec[0])))
         goto oom;
     struct {
         uint32_t id;
         const void *p;
         size_t size;
         uint32_t count;
-    } parts[NSEC] = {
+    } parts[NSEC_MAX] = {
         { PRIME_DICT_SEC_INFO, b->info.p, b->info.len, 0 },
         { PRIME_DICT_SEC_ALPH, syms, (size_t)na * 4, na },
         { PRIME_DICT_SEC_TRIE, NULL, (size_t)nunits * sizeof(prime_dict_da_unit_t), nunits },
@@ -706,8 +964,9 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
         { PRIME_DICT_SEC_KIDX, kidx, ((size_t)b->nkeys + 1) * 4, b->nkeys + 1 },
         { PRIME_DICT_SEC_ENTR, ents, (size_t)nentries * sizeof(*ents), nentries },
         { PRIME_DICT_SEC_STRS, strs.p, strs.len, 0 },
+        { PRIME_DICT_SEC_SYLL, b->syll.p, b->syll.len, 0 },
     };
-    for (int i = 0; i < NSEC; i++) {
+    for (int i = 0; i < nsec; i++) {
         if (buf_pad(&file, PRIME_DICT_ALIGN))
             goto oom;
         if (file.len + parts[i].size > 0xffffffffu) {
@@ -750,7 +1009,7 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
     }
     hdr.file_size = (uint32_t)file.len;
     memcpy(file.p, &hdr, sizeof(hdr));
-    memcpy(file.p + PRIME_DICT_HEADER_SIZE, sec, sizeof(sec));
+    memcpy(file.p + PRIME_DICT_HEADER_SIZE, sec, (size_t)nsec * sizeof(sec[0]));
     hdr.checksum = prime_crc32(0, file.p, file.len);
     memcpy(file.p, &hdr, sizeof(hdr));
     free(kidx);
@@ -784,6 +1043,7 @@ int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size)
         b->stats.used_units += b->check[u] != PRIME_DICT_DA_FREE;
     b->stats.used_units++; /* the root */
     b->stats.strings_size = (uint32_t)strs.len;
+    b->stats.syllables = b->nsyllables;
 
     *out = file.p;
     *out_size = file.len;

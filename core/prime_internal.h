@@ -16,6 +16,7 @@
 #define PRIME_MAX_CANDIDATES 1024
 #define PRIME_PAGE_SIZE_MAX 9
 #define PRIME_PUNCT_OUT_MAX 16
+#define PRIME_MAX_SEGMENTS 16
 
 typedef struct prime_method prime_method_t;
 
@@ -62,6 +63,8 @@ typedef struct prime_engine_class {
     void (*method_fini)(prime_method_t *m);
     /* Discard the composition and engine state of a context. */
     void (*reset)(prime_context_t *c);
+    /* Free c->estate (the context is destroyed or switches method). May be NULL. */
+    void (*context_fini)(prime_context_t *c);
     /* ch: the character the key types (0 if none). Returns PRIME_RESULT_*. */
     uint32_t (*process_key)(prime_context_t *c, const prime_key_event_t *ev, uint32_t ch);
     uint32_t (*select)(prime_context_t *c, uint32_t index);
@@ -70,6 +73,7 @@ typedef struct prime_engine_class {
 } prime_engine_class_t;
 
 extern const prime_engine_class_t prime_table_engine_class;
+extern const prime_engine_class_t prime_phonetic_engine_class;
 
 struct prime_method {
     prime_engine_t *engine;
@@ -117,14 +121,17 @@ struct prime_context {
     prime_cand_t *cands;
     uint32_t cand_count, cand_cap;
     uint32_t highlight;
-    prime_segment_t seg[1];
+    prime_segment_t seg[PRIME_MAX_SEGMENTS];
     uint32_t seg_count;
     uint32_t cursor;
 
     uint32_t last_char;      /* last character typed or committed */
     uint32_t punct_alt[4];   /* alternation state of paired punctuation */
 
-    /* Engine state, sized for the largest engine. */
+    /* Engine working memory allocated by the method's class (context_fini). */
+    void *estate;
+
+    /* Small engine state, sized for the largest engine. */
     union {
         struct {
             char input[PRIME_DICT_MAX_KEY_LEN * 4 + 1];

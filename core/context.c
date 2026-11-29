@@ -7,6 +7,7 @@
 
 static const prime_engine_class_t *const engine_classes[] = {
     &prime_table_engine_class,
+    &prime_phonetic_engine_class,
 };
 
 /* ----------------------------------------------------------- helpers */
@@ -448,6 +449,8 @@ void prime_context_destroy(prime_context_t *c)
     if (!c)
         return;
     prime_engine_t *e = c->engine;
+    if (c->method && c->method->cls->context_fini)
+        c->method->cls->context_fini(c);
     prime_buf_free(e, &c->preedit);
     prime_buf_free(e, &c->commit);
     prime_buf_free(e, &c->comments);
@@ -495,6 +498,8 @@ prime_status_t prime_context_set_method(prime_context_t *c, uint32_t index)
         return PRIME_E_NOT_FOUND;
     begin_call(c);
     engine_reset(c);
+    if (c->method && c->method->cls->context_fini)
+        c->method->cls->context_fini(c);
     c->method_index = index;
     c->method = c->engine->methods[index];
     memset(c->punct_alt, 0, sizeof(c->punct_alt));

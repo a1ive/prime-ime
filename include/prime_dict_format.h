@@ -36,6 +36,16 @@
  *         sizeof(prime_dict_entry_t); dictionary kinds may append fields).
  *         Within a key, entries are sorted by cost, best first.
  *   STRS  UTF-8 text referenced by the entries (not NUL-terminated).
+ *   SYLL  phonetic dictionaries only (and required there): the syllable
+ *         inventory, ASCII text with one line per alphabet symbol in label
+ *         order, each ending with '\n'. A line is the syllable's spelling
+ *         followed by alternative spellings (accepted corrections such as
+ *         "lve lue"), separated by single spaces. Spellings are 1 to
+ *         PRIME_DICT_MAX_SPELLING bytes of printable ASCII other than
+ *         space and '\''. The first spellings of the lines are strictly
+ *         ascending (byte order), so the syllables sharing a prefix have
+ *         consecutive labels. The builder uses U+E000 + i as the symbol of
+ *         syllable i; readers must use the labels, not the symbols.
  *
  * The checksum is the CRC-32 (IEEE) of the whole file with the checksum
  * field taken as zero.
@@ -47,7 +57,7 @@
 
 #define PRIME_DICT_MAGIC "PRIMEDIC"
 #define PRIME_DICT_MAGIC_LEN 8
-#define PRIME_DICT_VERSION 2
+#define PRIME_DICT_VERSION 3
 #define PRIME_DICT_HEADER_SIZE 64
 #define PRIME_DICT_SECTION_SIZE 16
 #define PRIME_DICT_BYTE_ORDER 0x01020304u
@@ -59,6 +69,10 @@
 #define PRIME_DICT_MAX_TEXT_LEN 255
 /* Largest alphabet (labels 1..65534, so that label + 1 fits in a LINK). */
 #define PRIME_DICT_MAX_ALPHABET 65534u
+/* Longest syllable spelling (SYLL). */
+#define PRIME_DICT_MAX_SPELLING 15
+/* First symbol of a phonetic dictionary's alphabet (as built). */
+#define PRIME_DICT_SYLLABLE_BASE 0xe000u
 /* Largest alphabet with 8-bit LINK pairs. */
 #define PRIME_DICT_LINK8_MAX_ALPHABET 254u
 
@@ -66,7 +80,7 @@
 
 /* prime_dict_header_t.kind */
 #define PRIME_DICT_KIND_TABLE 1u    /* code -> text (Wubi, Cangjie...) */
-#define PRIME_DICT_KIND_PHONETIC 2u /* reserved: syllable IDs -> text (M3) */
+#define PRIME_DICT_KIND_PHONETIC 2u /* syllables -> text (Pinyin...), has SYLL */
 #define PRIME_DICT_KIND_JAPANESE 3u /* reserved: reading -> text + POS (M4) */
 
 #define PRIME_DICT_FOURCC(a, b, c, d)                                                  \
@@ -79,6 +93,7 @@
 #define PRIME_DICT_SEC_KIDX PRIME_DICT_FOURCC('K', 'I', 'D', 'X')
 #define PRIME_DICT_SEC_ENTR PRIME_DICT_FOURCC('E', 'N', 'T', 'R')
 #define PRIME_DICT_SEC_STRS PRIME_DICT_FOURCC('S', 'T', 'R', 'S')
+#define PRIME_DICT_SEC_SYLL PRIME_DICT_FOURCC('S', 'Y', 'L', 'L')
 
 typedef struct prime_dict_header {
     char magic[PRIME_DICT_MAGIC_LEN]; /* "PRIMEDIC" */
