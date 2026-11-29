@@ -134,7 +134,7 @@ Candidate Generation
 | 语法约束 | Left ID / Right ID |
 | 文节转换 | 最优路径及文节边界规则 |
 | 候选选择 | 局部 K-best 搜索 |
-| 文节长度调整 | 限定范围重新解码 |
+| 文节长度调整 | 对受影响的读音区间重新解码，保留区间外已选的文节候选 |
 | 未知词 | 原始假名回退 |
 | 片假名转换 | Unicode 字符转换（F7 / F8） |
 | 全角、半角转换 | 字符映射（F9 / F10） |
@@ -148,16 +148,40 @@ Candidate Generation
 | 词典 | `dictionary_oss/dictionary0*.txt` | 约 128 万行，文本约 58 MB |
 | POS ID | `dictionary_oss/id.def` | 2672 个 ID |
 | 连接代价 | `dictionary_oss/connection_single_column.txt` | 2672 × 2672 ≈ 714 万项 |
-| 文节边界 | `rules/segmenter.def`、`rules/boundary.def` | Mozc 离线生成 bit array，dictgen 需重新实现 |
+| 文节边界判断 | `rules/segmenter.def` | 按左侧词的 `rid` 和右侧词的 `lid` 查询两词之间是否切分文节 |
+| 前缀、后缀代价 | `rules/boundary.def` | 每个 POS ID 对应两个整数代价，前缀按词条的 `lid` 查询，后缀按 `rid` 查询 |
 | POS 匹配 | `rules/pos_matcher_rule.def`、`rules/user_pos.def` | 用户词典及特殊词性 |
 | 罗马字规则 | `preedit/romanji-hiragana.tsv` | Composition Engine 直接使用 |
-| 评测集 | `dictionary_oss/evaluation.tsv` | 日语转换回归测试 |
+| 评测集 | `dictionary_oss/evaluation.tsv` | Mozc 的评测结果快照，按命令和上游状态选取整句回归用例（§4.2） |
+
+dictgen 分别导入两份规则。用同一 Mozc 修订生成参照数据，对所有有效的 `(rid, lid)` 组合逐对核对边界判断，再对每个 POS ID 分别核对前缀和后缀代价。
 
 数据规模控制：
 
 - 连接矩阵原始 int16 约 13.6 MB，需参考 Mozc 做量化或稀疏压缩。
 - dictgen 支持生成 **full** 与 **lite** 两个版本。lite 版裁剪低频词和专有名词，用于读取速度较慢的固件。
 - 需在实机上测量从 ESP 读取 20–40 MB 词典的耗时（见 §12）。
+
+### 4.2 整句转换与文节交互验收
+
+主机参考版本使用完整词表和未压缩的原始整数连接矩阵。先用 PRIME 的 Viterbi 解码器跑通从句首到句尾的最优路径，逐条记录整句首选文本和各文节的读音区间。
+
+固定 Mozc 修订和回归集。`evaluation.tsv` 的 `output` 是 Mozc 当次的首选输出，`argument` 给出断言目标。在修订 `add20269d1d3` 的 683 条记录中，首轮采用以下 308 条上游标为 `OK:` 的用例，按命令分别统计 PRIME 的通过数。
+
+| 命令 | 条数 | 对整句首选文本的断言 |
+|---|---:|---|
+| `Conversion Expected`（无排名后缀） | 233 | 等于 `argument` |
+| `Conversion Match` | 40 | 按 Mozc 的 RE2 全串匹配规则匹配 `argument` |
+| `Conversion Not Match` | 35 | 对 `argument` 做同样的全串匹配，结果为假 |
+
+候选排名、预测、建议及上游标为 `FAILED:` 的记录另列。带排名的转换命令按跨文节候选组合计算名次，PRIME 支持该排名算法后再纳入对应评测。
+
+用同一解码器、输入和断言比较三组结果。先比较主机参考版本与 full（完整词表、量化矩阵），测量量化影响。再比较 full 与 lite（裁剪词表、同一量化矩阵），测量裁剪影响。每次比较都列出首选文本变化、文节边界变化和新增失败的用例。
+
+在 `tests/harness/` 中另设两类按键用例：
+
+1. 将输入转成三个文节，为第一文节选一个非首选候选，再将焦点移到第二文节。从该状态分别测试伸长和缩短第二文节。检查第一文节的读音区间和所选文本，并确认按 Enter 后提交的整句保留该选择。
+2. 移动与已选文节共用的边界，使其读音区间发生变化。检查受影响的文节按新读音重新解码，读音区间未变的已选文节仍保留所选文本。
 
 ## 5. 词典系统
 
@@ -597,7 +621,7 @@ dictgen 与 dicttool、Dictionary、Table Engine、Context。命令行测试 har
 引入 rime-essay。Phonetic Engine、音节 ID Trie、Lattice、Viterbi、简拼，达到智能 ABC 级别的音节切分及词组转换。
 
 **M4：日文输入法**
-Mozc 数据导入（full / lite）、Romaji、KKC、文节边界、文节调整、F6–F10 转换。以 `evaluation.tsv` 做回归测试。
+实现 Romaji、假名汉字转换（KKC）、文节候选与边界调整、F6–F10 转换。按 §4.1 核对 Mozc 导入数据，按 §4.2 建立整句主机基线，依次评测 full 的矩阵量化和 lite 的词表裁剪，并用按键回归验证文节调整后的候选保留行为。
 
 **M5：EFI Protocol**
 PrimeDxe.efi 与 Protocol Client，验证静态链接与共享 Driver 两种使用方式，以及用户词典写入策略。
@@ -620,7 +644,7 @@ Hangul、自定义 USB HID 驱动、其他输入方案，向 LLM Agent 提供组
 |---|---|
 | 项目许可证 | 已定：主体 MPL-2.0，公开 API 头文件与 EFI Protocol BSD-2-Clause（§5.3）；进入 edk2-platforms 时是否需要 BSD-2-Clause-Patent 待评估 |
 | 拼音词典质量 | essay 自动编码的多音字准确率；OpenCC t2s 转换后的权重合并 |
-| Mozc 数据导入 | 活用词形、连接矩阵压缩、segmenter / boundary 规则生成 |
+| Mozc 数据导入 | 活用词形、文节边界判断与前后缀代价的上游对照（§4.1）、矩阵量化及词表裁剪对转换结果的影响（§4.2） |
 | 词典加载性能 | 实机上从 ESP 读取 20–40 MB 词典的耗时；lite 版裁剪策略 |
 | 词典格式 | Double-array Trie 的空间及查询性能 |
 | LVGL 自研 textedit | Preedit、文节下划线及候选窗口定位 |
