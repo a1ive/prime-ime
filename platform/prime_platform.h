@@ -39,13 +39,28 @@ size_t prime_platform_log_tail(char *buf, size_t size);
 uint32_t prime_platform_ticks_ms(void);
 
 /*
- * Read a whole file relative to the data root ('/' separated). The data root
- * is the directory containing the application image (EFI\PRIME\ on the ESP)
- * or the executable. The buffer is 16-byte aligned and NUL-terminated
- * (not counted in *size). Free it with prime_platform_free_file().
+ * Read a whole file. Paths are UTF-8, '/' or '\' separated and relative to
+ * the data root: the directory containing the application image (EFI\PRIME\
+ * on the ESP) or the executable. A path starting with '/' or '\' starts at
+ * the root of the data root's volume (UEFI) or is absolute (SDL; so is
+ * "C:\..."). The buffer is 16-byte aligned and NUL-terminated (not counted
+ * in *size). Free it with prime_platform_free_file().
  */
 prime_status_t prime_platform_read_file(const char *path, void **data, size_t *size);
 void prime_platform_free_file(void *data);
+
+/*
+ * Create or replace a file (same paths as read_file). The directory must
+ * exist. Returns PRIME_E_IO on write errors (e.g. read-only media).
+ */
+prime_status_t prime_platform_write_file(const char *path, const void *data, size_t size);
+
+/*
+ * Command-line arguments after the program name and the platform's own
+ * options (UEFI Shell: parsed from the image's LoadOptions), UTF-8.
+ */
+uint32_t prime_platform_arg_count(void);
+const char *prime_platform_arg(uint32_t index);
 
 /*
  * Get the next normalized key event without blocking. The action field is

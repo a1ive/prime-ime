@@ -24,6 +24,8 @@ UEFI 构建应当没有任何警告。修改平台层或 UI 后，要用 `qemu_s
 - `tools/fontgen/fontgen.py` 与 `widgets/font/prime_unifont_format.h` 同步修改，格式变化时提升 `PRIME_UFNT_VERSION`。
 - 词典格式只在 `include/prime_dict_format.h` 定义，`tools/dicttool` 与运行时共用读取代码（`core/dictionary.c`、`core/trie.c`）；格式变化时提升 `PRIME_DICT_VERSION`。运行时不得信任词典内容：所有偏移和 Trie 访问都要做边界检查（`tests/test_ime.c` 有随机损坏测试）。
 - 修改 IME 行为时，同步更新 `tests/harness/*.txt` 回归用例。
+- 应用的按键由 indev hook 以 `prime_key_event_t` 依次交给 IME（`widgets/ime`）、快捷键和 `prime_textedit_handle_key()`，不使用 LVGL 的 `LV_EVENT_KEY`（没有修饰键）。`widgets/textedit/prime_textbuf.c`、`prime_textcodec.c` 不依赖 LVGL，改动时在 `tests/test_textbuf.c` 补充测试。
+- LVGL v10 的许多 getter 不接受 NULL（如 `lv_display_get_horizontal_resolution(NULL)` 返回 0），要传入具体对象。
 - 新增形码输入法只需加 `methods/<name>/<id>.ini`、dictgen 步骤和 CMake 中的词典规则，不改 C 代码。
 - F6–F10 固定用于日语转换；F1–F5 留给应用（plan.md §7.2）。
 - 新文件加 `SPDX-License-Identifier: MPL-2.0` 头；代码注释用英文。

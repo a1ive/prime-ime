@@ -8,6 +8,7 @@
 
 - M0（基础运行环境）：clang/lld UEFI 工具链、libc shim、UEFI 与 SDL3 平台层、自研 LVGL 键盘 indev、逻辑动作与 F 键映射、Unifont 加载器、Keyboard Inspector。
 - M1（IME Core + 五笔）：双数组 Trie 词典格式、dictgen / dicttool、Engine / Context API（`include/prime_ime.h`）、Table Engine、五笔86、命令行测试 harness。
+- M2（Notepad 基础功能）：自研编辑控件（gap buffer、撤销 / 重做、选择）、内嵌 preedit 与候选窗口、文件读写（UTF-8 / UTF-16，LF / CRLF）、快捷键、状态栏。
 
 ## 目录
 
@@ -19,6 +20,9 @@ methods/          输入法配置（methods/<id>.ini），如 wubi/wubi86.ini
 libc/             UEFI 精简 libc shim（mem*/str*/qsort/strto*/snprintf/setjmp/malloc）
 platform/         平台抽象：common（LVGL indev、日志、主循环）、uefi、sdl
 widgets/font/     Unifont 加载器（lv_font_t）及 unifont*.bin 格式定义
+widgets/textedit/ 编辑控件：gap buffer、文件编码转换、LVGL 绘制
+widgets/ime/      IME 前端：preedit、候选窗口
+apps/notepad/     Notepad
 apps/keyinspect/  Keyboard Inspector
 config/           lv_conf.h（只写覆盖项）
 data/             prime.ini、layouts/*.ini
@@ -55,8 +59,9 @@ UEFI 构建会用主机编译器（`PRIME_HOST_C_COMPILER`，默认 clang）单�
 每个构建都会生成与 ESP 上 `EFI\PRIME\` 结构相同的 `build/<preset>/stage/`：
 
 ```
+Notepad.efi           (SDL 版本为 notepad.exe)
 KeyInspector.efi      (SDL 版本为 keyinspect.exe)
-prime.ini
+prime.ini, notepad.ini
 layouts/ansi.ini, jis109.ini
 methods/wubi86.ini
 dict/wubi86.dict      (rime-wubi，LGPL-3.0)
@@ -69,8 +74,11 @@ licenses/
 **QEMU**：`scripts/build.ps1 uefi-x64 -Deploy` 后运行 `qemu/run_qemu.bat`，在 UEFI Shell 中执行：
 
 ```
+fs0:\EFI\PRIME\Notepad.efi notes.txt
 fs0:\EFI\PRIME\KeyInspector.efi
 ```
+
+文件路径相对 `EFI\PRIME\`，以 `\` 开头时从卷根开始。注意 `run_qemu.bat` 用 `snapshot=on` 挂载 ESP，保存的文件在 QEMU 退出后不会保留。
 
 **自动冒烟测试**（无界面运行，发送按键并截图到 `build/qemu-smoke/`）：
 
@@ -78,7 +86,7 @@ fs0:\EFI\PRIME\KeyInspector.efi
 python tools/qemu/qemu_smoke.py --arch x64 --steps "wait:25;key:f12;key:ctrl-k;type:hello;shot:inspector;key:ctrl-q;wait:3"
 ```
 
-**桌面**：`build/sdl/stage/keyinspect.exe [--size 1280x800] [--zoom 2]`。桌面版不启用系统输入法（不调用 `SDL_StartTextInput`），PRIME 看到的是原始按键，与 UEFI 下一致。
+**桌面**：`build/sdl/stage/notepad.exe [--size 1280x800] [--zoom 2] [FILE]`、`build/sdl/stage/keyinspect.exe`。桌面版不启用系统输入法（不调用 `SDL_StartTextInput`），PRIME 看到的是原始按键，与 UEFI 下一致。
 
 **测试 harness**（不需要图形界面，`ctest --preset sdl` 会运行 `tests/harness/*.txt` 中的用例）：
 
@@ -89,6 +97,22 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method wubi86 "wqvb{Space}"
 每个按键打印逻辑动作、处理结果、preedit 和当前候选页。用例格式见 `tests/harness/harness.c`。
 
 **词典工具**：`build/sdl/tools/dicttool/dicttool.exe info|lookup|predict|bench build/sdl/stage/dict/wubi86.dict ...`（`bench` 测量查找和前缀遍历速度，SDL 预设是 Debug 构建，测性能时请用 Release 构建的 dicttool）。
+
+## Notepad
+
+纯文本编辑器（Markdown 预览在 M6），用于集成测试 IME。F1 显示全部快捷键。
+
+| 按键 | 功能 |
+|---|---|
+| Ctrl+N / O / S，Ctrl+Shift+S | 新建、打开、保存、另存为 |
+| Ctrl+Z / Y，Ctrl+X / C / V，Ctrl+A | 撤销、重做、剪切、复制、粘贴、全选 |
+| Ctrl+F 或 F2，F3 / Shift+F3 | 查找，下一个 / 上一个 |
+| Ctrl+G | 跳到行 |
+| F12 / F11 | IME 开关 / 下一个输入法 |
+| F4 / F5 | Keyboard Inspector 行 / 切换字体（unifont / unifont_jp） |
+| Ctrl+Q | 退出（有未保存修改时先确认） |
+
+编码（UTF-8、UTF-8 BOM、UTF-16LE/BE）和换行符（LF / CRLF）在打开时识别，保存时保持不变。
 
 ## Keyboard Inspector
 

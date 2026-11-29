@@ -160,26 +160,34 @@ static void files_init(void)
         g_root = NULL;
 }
 
+/* Data-root relative (or volume-absolute with a leading '/' or '\') UTF-8
+ * path -> UEFI path. */
+static void uefi_path(const char *path, CHAR16 *name, size_t size)
+{
+    size_t n = 0;
+    if (path[0] != '/' && path[0] != '\\') {
+        for (size_t i = 0; g_data_dir[i] && n + 2 < size; i++)
+            name[n++] = g_data_dir[i];
+        name[n++] = L'\\';
+    }
+    for (size_t i = 0, len = strlen(path); i < len && n + 2 < size;) {
+        uint32_t cp;
+        i += prime_utf8_decode(path + i, len - i, &cp);
+        name[n++] = cp == '/' ? L'\\' : cp > 0xffff ? L'?' : (CHAR16)cp;
+    }
+    name[n] = 0;
+}
+
 prime_status_t prime_platform_read_file(const char *path, void **data, size_t *size)
 {
     CHAR16 name[512];
-    size_t n = 0;
     EFI_FILE_PROTOCOL *f = NULL;
 
     *data = NULL;
     *size = 0;
     if (!g_root)
         return PRIME_E_UNSUPPORTED;
-
-    for (size_t i = 0; g_data_dir[i] && n < 255; i++)
-        name[n++] = g_data_dir[i];
-    name[n++] = L'\\';
-    for (size_t i = 0, len = strlen(path); i < len && n < 510;) {
-        uint32_t cp;
-        i += prime_utf8_decode(path + i, len - i, &cp);
-        name[n++] = cp == '/' ? L'\\' : cp > 0xffff ? L'?' : (CHAR16)cp;
-    }
-    name[n] = 0;
+    uefi_path(path, name, sizeof(name) / sizeof(name[0]));
 
     if (g_root->Open(g_root, &f, name, EFI_FILE_MODE_READ, 0) != EFI_SUCCESS)
         return PRIME_E_NOT_FOUND;
@@ -219,6 +227,117 @@ out:
 void prime_platform_free_file(void *data)
 {
     free(data);
+}
+
+/*
+ * Write in place and then set the file size: an existing file is never
+ * deleted first, so a failed write cannot lose more than the new data.
+ */
+prime_status_t prime_platform_write_file(const char *path, const void *data, size_t size)
+{
+    CHAR16 name[512];
+    EFI_FILE_PROTOCOL *f = NULL;
+
+    if (!g_root)
+        return PRIME_E_UNSUPPORTED;
+    uefi_path(path, name, sizeof(name) / sizeof(name[0]));
+    EFI_STATUS s = g_root->Open(g_root, &f, name,
+                                EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
+    if (s != EFI_SUCCESS)
+        return s == EFI_NOT_FOUND ? PRIME_E_NOT_FOUND : PRIME_E_IO;
+
+    prime_status_t st = PRIME_E_IO;
+    const UINT8 *p = data;
+    size_t done = 0;
+    while (done < size) {
+        UINTN chunk = size - done > (1u << 20) ? (1u << 20) : (UINTN)(size - done);
+        if (f->Write(f, &chunk, (VOID *)(p + done)) != EFI_SUCCESS || chunk == 0)
+            goto out;
+        done += chunk;
+    }
+    UINT8 info_buf[SIZE_OF_EFI_FILE_INFO + 1024];
+    UINTN info_size = sizeof(info_buf);
+    if (f->GetInfo(f, &guid_file_info, &info_size, info_buf) != EFI_SUCCESS)
+        goto out;
+    EFI_FILE_INFO *info = (EFI_FILE_INFO *)info_buf;
+    if (info->FileSize != size) {
+        info->FileSize = size;
+        if (f->SetInfo(f, &guid_file_info, info_size, info) != EFI_SUCCESS)
+            goto out;
+    }
+    if (f->Flush(f) != EFI_SUCCESS)
+        goto out;
+    st = PRIME_OK;
+out:
+    f->Close(f);
+    return st;
+}
+
+/* ------------------------------------------------------------ arguments --- */
+
+#define MAX_ARGS 16
+static char g_arg_buf[1024];
+static const char *g_args[MAX_ARGS];
+static uint32_t g_arg_count;
+
+uint32_t prime_platform_arg_count(void)
+{
+    return g_arg_count;
+}
+
+const char *prime_platform_arg(uint32_t index)
+{
+    return index < g_arg_count ? g_args[index] : NULL;
+}
+
+/*
+ * The UEFI Shell passes the whole command line as LoadOptions (CHAR16):
+ * "fs0:\EFI\PRIME\Notepad.efi notes.md". Boot manager entries may pass
+ * binary data, so only printable text is accepted, and the first word is
+ * dropped when it names the image (*.efi).
+ */
+static void args_init(void)
+{
+    EFI_LOADED_IMAGE_PROTOCOL *li = NULL;
+    if (g_bs->HandleProtocol(g_image, &guid_loaded_image, (VOID **)&li) != EFI_SUCCESS || !li ||
+        !li->LoadOptions || li->LoadOptionsSize < 2 || (li->LoadOptionsSize & 1))
+        return;
+    const CHAR16 *s = li->LoadOptions;
+    size_t len = li->LoadOptionsSize / 2;
+    for (size_t i = 0; i < len && s[i]; i++) {
+        if (s[i] < 0x20 && s[i] != L'\t')
+            return;
+    }
+
+    size_t pos = 0, out = 0;
+    bool first = true;
+    while (pos < len && s[pos] && g_arg_count < MAX_ARGS) {
+        while (pos < len && (s[pos] == L' ' || s[pos] == L'\t'))
+            pos++;
+        if (pos >= len || !s[pos])
+            break;
+        size_t start = out;
+        bool quoted = s[pos] == L'"';
+        if (quoted)
+            pos++;
+        while (pos < len && s[pos] && (quoted ? s[pos] != L'"' : (s[pos] != L' ' && s[pos] != L'\t'))) {
+            if (out + 5 >= sizeof(g_arg_buf))
+                return;
+            out += prime_utf8_encode(s[pos], g_arg_buf + out);
+            pos++;
+        }
+        if (quoted && pos < len && s[pos] == L'"')
+            pos++;
+        g_arg_buf[out++] = '\0';
+        const char *arg = g_arg_buf + start;
+        size_t alen = out - 1 - start;
+        if (first && alen >= 4 && strncasecmp(arg + alen - 4, ".efi", 4) == 0) {
+            out = start; /* the image itself */
+        } else {
+            g_args[g_arg_count++] = arg;
+        }
+        first = false;
+    }
 }
 
 /* ------------------------------------------------------------- keyboard --- */
@@ -404,6 +523,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
     time_init();
     files_init();
+    args_init();
     keyboard_init();
     prime_platform_log("PRIME %s (UEFI %s), keyboard: %s", PRIME_VERSION_STRING,
 #if defined(__x86_64__)

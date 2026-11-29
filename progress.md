@@ -91,6 +91,43 @@
 - Keyboard Inspector 里的 IME 显示只是调试用的一行文字；正式的 preedit / 候选窗口留到 M2。
 - Unifont 缺少部分 CJK 扩展字（候选中显示为方框），见 plan.md §9.2。
 
-## 下一步：M2 Notepad 基础功能
+## M2：Notepad 基础功能 — 完成（2026-11-29）
 
-自研 textedit、文件读写、基本快捷键、Preedit 与候选窗口、输入法切换。
+| plan.md 条目 | 实现 |
+|---|---|
+| 自研 textedit | `widgets/textedit/prime_textbuf.c`：gap buffer、增量维护的行索引、撤销 / 重做（连续输入、Backspace、Delete 合并为一步，记录修改状态）、按码点和单词移动、查找；不依赖 LVGL，主机上单元测试。`prime_textedit.c`：基于普通 `lv_obj` 的 DRAW_MAIN 绘制，只画可见行，Tab 对齐，行号栏，选区，光标闪烁，鼠标点击 / 拖动选择，单行模式（对话框） |
+| Preedit 与候选窗口 | Preedit 插在光标处绘制，文节下划线，焦点文节加底色；`widgets/ime/prime_ime_ui.c` 把 IME 接到 textedit：上屏、preedit、浮动候选窗（编号、剩余编码提示、高亮、页码，放不下时显示在上方），点击编辑区前先提交组字 |
+| 文件读写 | 平台层新增 `prime_platform_write_file()`（UEFI：原地写入后用 SetInfo 截断，不先删除文件）；`prime_textcodec.c`：UTF-8 / UTF-8 BOM / UTF-16LE / UTF-16BE，LF / CRLF，保存时保持原格式 |
+| 基本快捷键 | 新建 / 打开 / 保存 / 另存为 / 退出（有未保存修改时确认）、撤销 / 重做、剪切 / 复制 / 粘贴、全选、查找（F2 / Ctrl+F，F3 / Shift+F3）、跳到行（Ctrl+G）、Shift+方向键选择、Ctrl+方向键按词移动、自动缩进、F1 帮助 |
+| 输入法切换 | F12 开关、F11 切换（keymap），状态栏显示当前方法、指示符和开关键 |
+| 状态栏 | 行列号、编码与换行符、提示信息、IME 状态；标题栏显示文件名和修改标记；F4 显示 Keyboard Inspector 行（plan.md §8.1） |
+| 命令行参数 | 平台层新增 `prime_platform_arg*()`：UEFI 从 LoadOptions 解析（跳过映像名），SDL 取位置参数；`Notepad.efi notes.txt` |
+
+### 验证
+
+- 主机单元测试新增 gap buffer（4000 次随机插入 / 删除与模型比对，每步校验行索引，然后全部撤销、全部重做）、撤销合并与修改状态、单词移动、查找、编码往返（含代理对、孤立代理、奇数长度）。
+- UEFI x64 / AArch64 构建无警告。QEMU（`qemu_smoke.py --app "Notepad.efi notes.txt"`）实测：
+  - 输入、回车自动缩进、五笔组字（preedit 下划线、候选窗位置、翻页）、标点、保存、新建、在打开对话框中输入路径重新打开（内容与字节数一致）、Shift+← 选择、F4 Keyboard Inspector、F1 帮助、Ctrl+Q 退出。
+  - 2.2 MB、136925 行的文件：解码和建立行索引 54 ms，PageDown、Ctrl+End、Ctrl+G 跳到第 50000 行响应正常。
+- SDL 桌面版能启动并打开同一文件（没有自动按键注入，桌面上只做了启动检查）。
+
+### 与 plan.md 的差异 / 实现决定
+
+- 键盘输入不走 LVGL 的 `LV_EVENT_KEY`（LV_KEY 不带修饰键，无法区分 Shift+←）：Notepad 的 indev hook 依次交给 IME、快捷键、当前 textedit（`prime_textedit_handle_key()`），LVGL 只处理指针。
+- textedit 用普通 `lv_obj` 加事件回调实现，没有定义 LVGL 类（v10 的类结构在私有头文件中）。
+- 不自动换行，长行横向滚动。查找只对 ASCII 字母忽略大小写。剪贴板只在程序内部，不接系统剪贴板。
+- 文件路径相对 `EFI\PRIME\`，以 `\` 开头时从卷根开始；SDL 版相对可执行文件目录。还没有文件浏览器，路径要手动输入。
+- 新增 `notepad.ini`（`[editor] tab_width`、`line_numbers`）；状态栏提示一直保留到下一次按键。
+- LVGL v10 的 `lv_display_get_*_resolution(NULL)` 返回 0，不会回退到默认显示器（候选窗口曾因此被固定在左上角），改用 `lv_layer_top()` 的尺寸。
+
+### 未完成 / 已知限制
+
+- 固件不置位 `EFI_SHIFT_STATE_VALID` 时无法用 Shift+方向键选择（Ctrl+Shift+S 同理），只能用鼠标；OVMF 无此问题。
+- 没有鼠标滚轮和滚动条。光标按码点移动，组合字符序列中间也会停下。
+- 撤销历史不设上限。
+- `qemu/run_qemu.bat` 用 `snapshot=on` 挂载 ESP，保存的文件在 QEMU 退出后丢失（plan.md §5.4）；`qemu_smoke.py` 用可写的临时 ESP。
+- 文节调整的显示已实现，但五笔只有一个文节，要到 M4（日语）才能实际验证。
+
+## 下一步：M3 中文全拼
+
+引入 rime-essay。Phonetic Engine、音节 ID Trie、Lattice、Viterbi、简拼。

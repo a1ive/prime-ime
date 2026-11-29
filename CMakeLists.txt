@@ -133,11 +133,17 @@ include(cmake/lvgl.cmake)
 add_library(prime_platform STATIC
   platform/common/prime_common.c
   platform/common/prime_indev.c
-  widgets/font/prime_unifont.c)
+  widgets/font/prime_unifont.c
+  widgets/ime/prime_ime_ui.c
+  widgets/textedit/prime_textbuf.c
+  widgets/textedit/prime_textcodec.c
+  widgets/textedit/prime_textedit.c)
 target_include_directories(prime_platform PUBLIC
   platform
   platform/common
-  widgets/font)
+  widgets/font
+  widgets/ime
+  widgets/textedit)
 target_compile_definitions(prime_platform PUBLIC PRIME_UNIFONT_LVGL)
 target_link_libraries(prime_platform PUBLIC prime lvgl)
 prime_warnings(prime_platform)
@@ -228,6 +234,7 @@ endif()
 set(_stage_files
   ${_dict_stage_files}
   "prime.ini|${CMAKE_SOURCE_DIR}/data/prime.ini"
+  "notepad.ini|${CMAKE_SOURCE_DIR}/data/notepad.ini"
   "layouts/ansi.ini|${CMAKE_SOURCE_DIR}/data/layouts/ansi.ini"
   "layouts/jis109.ini|${CMAKE_SOURCE_DIR}/data/layouts/jis109.ini"
   "licenses/Unifont-OFL-1.1.txt|${PRIME_UNIFONT_DIR}/OFL-1.1.txt"
@@ -266,13 +273,14 @@ function(prime_add_app target efi_name)
 endfunction()
 
 prime_add_app(keyinspect KeyInspector apps/keyinspect/keyinspect.c)
+prime_add_app(notepad Notepad apps/notepad/notepad.c)
 
 if(PRIME_UEFI)
   # Copy the staging directory to <ESP>/EFI/PRIME (default: qemu/uefi).
   add_custom_target(deploy
     COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_DEPLOY_DIR}/EFI/PRIME"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${PRIME_STAGE_DIR}" "${PRIME_DEPLOY_DIR}/EFI/PRIME"
-    DEPENDS keyinspect prime_data
+    DEPENDS keyinspect notepad prime_data
     COMMENT "Deploying to ${PRIME_DEPLOY_DIR}/EFI/PRIME"
     VERBATIM)
   install(DIRECTORY "${PRIME_STAGE_DIR}/" DESTINATION "EFI/PRIME")
@@ -297,9 +305,12 @@ if(NOT PRIME_UEFI)
   add_executable(test_core
     tests/test_core.c
     tests/test_ime.c
+    tests/test_textbuf.c
+    widgets/textedit/prime_textbuf.c
+    widgets/textedit/prime_textcodec.c
     platform/uefi/uefi_key_translate.c
     $<TARGET_OBJECTS:prime_libc_host>)
-  target_include_directories(test_core PRIVATE platform/uefi widgets/font core)
+  target_include_directories(test_core PRIVATE platform/uefi widgets/font widgets/textedit core)
   target_compile_definitions(test_core PRIVATE
     PRIME_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     PRIME_STAGE_DIR="${PRIME_STAGE_DIR}")

@@ -59,13 +59,20 @@ uint32_t prime_platform_ticks_ms(void)
 
 /* ---------------------------------------------------------------- files --- */
 
+static void full_path(const char *path, char *full, size_t size)
+{
+    bool absolute = path[0] == '/' || path[0] == '\\' ||
+                    (path[0] && path[1] == ':' && (path[2] == '/' || path[2] == '\\'));
+    snprintf(full, size, "%s%s", absolute ? "" : g_data_dir, path);
+}
+
 prime_status_t prime_platform_read_file(const char *path, void **data, size_t *size)
 {
     char full[2048];
 
     *data = NULL;
     *size = 0;
-    snprintf(full, sizeof(full), "%s%s", g_data_dir, path);
+    full_path(path, full, sizeof(full));
     void *p = SDL_LoadFile(full, size); /* NUL-terminated, SDL_malloc'd */
     if (!p)
         return PRIME_E_NOT_FOUND;
@@ -76,6 +83,27 @@ prime_status_t prime_platform_read_file(const char *path, void **data, size_t *s
 void prime_platform_free_file(void *data)
 {
     SDL_free(data);
+}
+
+prime_status_t prime_platform_write_file(const char *path, const void *data, size_t size)
+{
+    char full[2048];
+    full_path(path, full, sizeof(full));
+    return SDL_SaveFile(full, data, size) ? PRIME_OK : PRIME_E_IO;
+}
+
+#define MAX_ARGS 16
+static const char *g_args[MAX_ARGS];
+static uint32_t g_arg_count;
+
+uint32_t prime_platform_arg_count(void)
+{
+    return g_arg_count;
+}
+
+const char *prime_platform_arg(uint32_t index)
+{
+    return index < g_arg_count ? g_args[index] : NULL;
 }
 
 void *prime_lv_pool_alloc(size_t size)
@@ -247,7 +275,7 @@ void prime_platform_pointer_create(lv_obj_t *cursor)
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--size WxH] [--zoom N] [--data DIR]\n"
+            "usage: %s [--size WxH] [--zoom N] [--data DIR] [ARGS...]\n"
             "  --size WxH   screen resolution (default 1024x768)\n"
             "  --zoom N     integer window zoom (default 1)\n"
             "  --data DIR   data root (default: directory of the executable)\n",
@@ -271,6 +299,8 @@ int main(int argc, char **argv)
                 g_zoom = 1;
         } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
             data = argv[++i];
+        } else if (argv[i][0] != '-' && g_arg_count < MAX_ARGS) {
+            g_args[g_arg_count++] = argv[i];
         } else {
             usage(argv[0]);
             return 2;
