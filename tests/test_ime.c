@@ -976,11 +976,40 @@ void test_japanese(void)
         CHECK(prime_context_resize_segment(ctx, INT32_MAX) == PRIME_RESULT_CONSUMED);
         CHECK(prime_context_resize_segment(ctx, 1) & PRIME_RESULT_UPDATE);
         CHECK(prime_context_get_reading_ranges(ctx, ranges, 2) == 1);
+        /* Every POS pair is a boundary, so XY cannot form one segment. */
+        CHECK_STR(preedit(ctx), "Z");
+        prime_candidate_t cands[8];
+        uint32_t ncands = prime_context_get_candidates(ctx, 0, cands, 8);
+        for (uint32_t i = 0; i < ncands; ++i)
+            CHECK(!(cands[i].text_len == 2 && !memcmp(cands[i].text, "XY", 2)));
+        CHECK(ncands == 2); /* Z, あい */
         CHECK(prime_context_resize_segment(ctx, -1) & PRIME_RESULT_UPDATE);
         CHECK_STR(preedit(ctx), "XY");
         prime_context_destroy(ctx);
     }
     CHECK(failures > 0);
+
+    /* Editor keys must not reach the application while composing. */
+    static const prime_key_t editor_keys[] = {PRIME_KEY_DELETE, PRIME_KEY_HOME, PRIME_KEY_TAB,
+                                              PRIME_KEY_LEFT};
+    for (int converted = 0; converted < 2; ++converted) {
+        prime_context_t *ctx;
+        CHECK(prime_context_create(engine, &ctx) == PRIME_OK);
+        prime_context_set_enabled(ctx, true);
+        run(ctx, &km, "ai");
+        if (converted)
+            prime_context_process_key(ctx, &convert);
+        const char *before = converted ? "XY" : "あい";
+        for (size_t i = 0; i < sizeof(editor_keys) / sizeof(*editor_keys); ++i) {
+            prime_key_event_t ev = {.key = editor_keys[i]};
+            prime_keymap_apply(&km, &ev);
+            if (converted && ev.action == PRIME_ACTION_SEGMENT_PREV)
+                continue; /* handled: moves the focus */
+            CHECK(prime_context_process_key(ctx, &ev) & PRIME_RESULT_CONSUMED);
+            CHECK_STR(preedit(ctx), before);
+        }
+        prime_context_destroy(ctx);
+    }
     CHECK(prime_engine_destroy(engine) == PRIME_OK);
     test_dict_corruption(data, size);
     prime_dict_header_t *h = data;

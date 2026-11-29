@@ -275,7 +275,8 @@ static uint32_t process(prime_context_t *c, const prime_key_event_t *ev, uint32_
         if (!jp_compose(c, f, false))
             return PRIME_RESULT_CONSUMED;
     } else {
-        return 0;
+        /* Like the other engines, keep editor keys away from the preedit. */
+        return active ? PRIME_RESULT_CONSUMED : 0;
     }
     if (commit_previous && !prime_ctx_commit_append(c, c->preedit.data, c->preedit.len))
         return NO_MEMORY;
