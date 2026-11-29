@@ -296,3 +296,38 @@ SDL 的 11 组 CTest 全部通过，共 46695 项主机检查；拼音整句评�
 - 学习不影响整句解码；日语只在相同文节读音时生效。词频学习之外的造词（形码 encoder 规则）未实现。
 - 驱动只在启动时读取 prime.ini，修改后需 `unload` 再加载。应用异常退出而没有销毁 Context 时，驱动无法卸载。
 - Secure Boot 下未签名的 PrimeDxe 无法加载（客户端回退到进程内引擎），签名说明留到 M8。实机 FAT 的断电可靠性和只读介质行为尚未在硬件上验证。
+
+## M10 第一步：Windows TSF 前端 — 完成（2026-11-29）
+
+| plan.md 条目 | 实现 |
+|---|---|
+| 形态 | `platform/tsf/`：进程内 COM DLL `PrimeTsf.dll`（C++17，无异常 / RTTI / STL，静态 CRT），只导入 kernel32、user32、gdi32、advapi32、ole32、oleaut32；x64 约 300 KB（含 19 KB 图标），x86、ARM64 各一个 |
+| TSF 接口 | `ITfTextInputProcessorEx`、`ITfThreadMgrEventSink`、`ITfKeyEventSink`、`ITfCompositionSink`、`ITfDisplayAttributeProvider`（三种文节状态）、`ITfInputProcessorProfileActivationSink`、`ITfCompartmentEventSink`（OPENCLOSE 同步）、`ITfThreadFocusSink`；托盘输入模式按钮（`GUID_LBI_INPUTMODE`，图标按方法的 indicator 绘制，左键开关，右键方法菜单） |
+| 按键 | `platform/win32/win32_key_translate.c`（C，不含 `<windows.h>`）：VK + 扫描码 + 键盘状态 + ToUnicodeEx 文本 → `prime_key_event_t`；`[keymap.windows]`；按 Weasel 的做法在 `OnTestKeyDown` 中处理并记住结果；单击 Shift 开关（Ctrl / Alt / Win 按住时不算） |
+| 组字 | edit session 每次按 Core 当前状态同步（提交文本、内嵌 preedit、显示属性、光标）；UTF-8 → UTF-16 偏移在 `platform/win32/win32_utf16.c` |
+| 候选窗 | 不激活的 popup，GDI 双缓冲，按窗口 DPI 选字体；中文横排、日文竖排（`candidate_layout`）；鼠标点击选字；`GetTextExt` 失败时用系统光标位置 |
+| 词典与内存 | `read_file` 用只读文件映射（`FILE_SHARE_DELETE`），`free_file` 解除映射；每进程每 profile 一个 engine；不做 CRC，结构检查保留 |
+| 配置 | `prime.ini` `[windows]`：各 profile 的方法、`enabled`、`shift_toggle`、`candidate_layout`；`PRIME_TSF_LOG=<文件>` 写日志 |
+| 构建与安装 | CMake 选项 `PRIME_DESKTOP` / `PRIME_WINDOWS_IME` / `PRIME_BUILD_DATA`；preset `win-x64`（含数据）、`win-x86`、`win-arm64`（只有 DLL）；`scripts/tsf.ps1 install / uninstall`（管理员） |
+
+### 验证
+
+- 主机单元测试新增 Windows 按键翻译（字母大小写、Ctrl / AltGr / Alt、Alt+` 的 VK_KANJI、F11 / F12 不绑定、日文键、小键盘与 Num Lock、修饰键、补充平面字符）和 UTF-16 转换，共 51421 项通过；SDL 的 11 组 CTest 全部通过。
+- `win-x64`、`win-x86`、`win-arm64`、`uefi-x64`、`uefi-aa64` 构建无警告。
+- 进程内冒烟测试（不注册，直接用类工厂在 TSF 线程管理器上 ActivateEx / Deactivate）：显示属性枚举 3 项，激活时打开拼音词典（19 MB 映射 + 结构检查）15 ms，最后 `DllCanUnloadNow` 为 S_OK。
+- 安装后在 Notepad3（Scintilla，x64）中实测简体 profile：拼音内嵌 preedit 和下划线、候选窗位置与分页、空格 / 数字 / 鼠标选字、整句（woshizhongguoren → 我是中国人）、全角标点、Esc 取消、Enter 提交原文、单击 Shift 开关、`Ctrl+Shift+Space` 切到五笔（wqvb → 你好）、托盘显示「拼」；输入中点击文档其他位置，应用终止组字后继续输入正常。
+
+### 与 plan.md 的差异 / 实现决定
+
+- 不做"安装时校验"：词典在构建时由 dicttool 自检，运行时 `verify_checksum = false`。
+- 每个 profile 一个 engine（各自的方法列表），engine 缓存到 DLL 卸载；IME 关闭时只把开关和 `method_next` 交给 Core。
+- F11 / F12 在 Windows 上不绑定，开关为 `Zenkaku`、`Ctrl+Space`，切换方法为 `Ctrl+Shift+Space`。
+- 焦点离开、切换 profile、停用时按显示内容提交；组字立即脱离，由单独的 edit session 在原文档结束。
+- TSF 前端直接使用 Engine API，不经过协议客户端。
+
+### 未完成 / 已知限制
+
+- 只在 Notepad3 中实测了简体中文；繁体、香港、日语 profile、32 位程序、ARM64、商店应用 / 浏览器 / 控制台和 WinPE 尚未实测。
+- 学习关闭（多进程用户词典待做）；没有 UILess 模式和安全桌面（`TIPCAP_SECUREMODE`）支持。
+- 应用自己终止组字时，文档保留显示的 preedit（如拼音字母）。
+- 托盘按钮的右键菜单以隐藏的候选窗为所有者，点击菜单外部时可能不会立即关闭。

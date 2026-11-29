@@ -8,10 +8,11 @@
   scripts/build.ps1 uefi-x64          # build EFI images
   scripts/build.ps1 uefi-x64 -Deploy  # ... and copy them to qemu/uefi/EFI/PRIME
   scripts/build.ps1 sdl -Test         # desktop build + unit tests
+  scripts/build.ps1 win-x64           # PrimeTsf.dll + data (also win-x86, win-arm64)
 #>
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('uefi-x64', 'uefi-aa64', 'sdl')]
+  [ValidateSet('uefi-x64', 'uefi-aa64', 'sdl', 'win-x64', 'win-x86', 'win-arm64')]
   [string]$Preset = 'uefi-x64',
   [switch]$Deploy,
   [switch]$Test,
@@ -51,7 +52,7 @@ try {
   cmake --build --preset $Preset
   if ($LASTEXITCODE) { throw 'build failed' }
   if ($Deploy) {
-    if ($Preset -eq 'sdl') { throw '-Deploy applies to the UEFI presets' }
+    if ($Preset -notlike 'uefi-*') { throw '-Deploy applies to the UEFI presets' }
     cmake --build --preset $Preset --target deploy
     if ($LASTEXITCODE) { throw 'deploy failed' }
   }

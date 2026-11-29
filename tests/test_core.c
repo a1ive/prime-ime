@@ -10,6 +10,8 @@
 #include "prime.h"
 #include "prime_unifont.h"
 #include "uefi_key_translate.h"
+#include "win32_key_translate.h"
+#include "win32_utf16.h"
 #include "test.h"
 
 int g_failures, g_checks;
@@ -442,6 +444,137 @@ static void test_uefi_translate(void)
     CHECK(ev.raw_scan == 5 && ev.raw_shift == 0x1234 && ev.raw_toggle == 0x56 && ev.source == ex);
 }
 
+/* ---------------------------------------------------- Windows translation */
+
+static bool win32_key(uint32_t vk, uint32_t text, bool extended, const uint8_t *ks,
+                      prime_key_event_t *ev)
+{
+    prime_win32_key_t k = { vk, 0x1e, extended, false, ks, text };
+    return prime_win32_translate_key(&k, ev);
+}
+
+static void test_win32_translate(void)
+{
+    static prime_keymap_t km;
+    uint8_t ks[256] = { 0 };
+    prime_key_event_t ev;
+
+    prime_keymap_load_default(&km, "windows");
+
+    /* Letters: code folded to lower case, text as typed. */
+    CHECK(win32_key('A', 'a', false, ks, &ev));
+    CHECK(ev.key == PRIME_KEY_CHAR && ev.code == 'a' && ev.text == 'a' && ev.mods == 0);
+    CHECK(ev.source == PRIME_KEY_SOURCE_WIN32 && ev.raw_char == 'A' && ev.raw_scan == 0x1e);
+    ks[0x10] = 0x80; /* Shift */
+    CHECK(win32_key('A', 'A', false, ks, &ev));
+    CHECK(ev.code == 'a' && ev.text == 'A' && ev.mods == PRIME_MOD_SHIFT);
+    CHECK(win32_key('1', '!', false, ks, &ev) && ev.code == '!');
+    ks[0x10] = 0;
+    CHECK(win32_key('1', '1', false, ks, &ev));
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_SELECT_1);
+    /* Dead keys and keys without text are not translated. */
+    CHECK(!win32_key(0xde, 0, false, ks, &ev));
+    CHECK(!win32_key(0x0c, 0, false, ks, &ev)); /* VK_CLEAR */
+
+    /* Ctrl clears the text; Ctrl+Space toggles, Ctrl+Shift+Space cycles. */
+    ks[0x11] = ks[0xa2] = 0x80;
+    CHECK(win32_key('K', 'k', false, ks, &ev));
+    CHECK(ev.code == 'k' && ev.text == 0 && ev.mods == PRIME_MOD_CTRL);
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_SEGMENT_SHRINK);
+    CHECK(win32_key(0x20, ' ', false, ks, &ev) && ev.key == PRIME_KEY_SPACE && ev.text == 0);
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_IME_TOGGLE);
+    ks[0x10] = 0x80;
+    CHECK(win32_key(0x20, ' ', false, ks, &ev));
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_METHOD_NEXT);
+    ks[0x10] = 0;
+
+    /* AltGr (LCtrl + RAlt) types; Alt alone does not. */
+    ks[0x12] = ks[0xa5] = 0x80;
+    CHECK(win32_key('Q', '@', false, ks, &ev));
+    CHECK(ev.text == '@' && (ev.mods & PRIME_MOD_ALTGR) && !(ev.mods & PRIME_MOD_CTRL));
+    ks[0x11] = ks[0xa2] = ks[0xa5] = 0;
+    ks[0xa4] = 0x80;
+    CHECK(win32_key('X', 'x', false, ks, &ev) && ev.text == 0 && ev.mods == PRIME_MOD_ALT);
+    /* Alt+` arrives as VK_KANJI: a toggle whatever the modifiers. */
+    CHECK(win32_key(0x19, 0, false, ks, &ev));
+    CHECK(ev.key == PRIME_KEY_ZENKAKU_HANKAKU && ev.mods == 0);
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_IME_TOGGLE);
+    ks[0x12] = ks[0xa4] = 0;
+
+    /* F11 / F12 belong to applications on Windows. */
+    CHECK(win32_key(0x7b, 0, false, ks, &ev) && ev.key == PRIME_KEY_F12);
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_NONE);
+    CHECK(win32_key(0x7a, 0, false, ks, &ev) && ev.key == PRIME_KEY_F11);
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_NONE);
+    CHECK(win32_key(0x75, 0, false, ks, &ev));
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_TO_HIRAGANA);
+    CHECK(win32_key(0x87, 0, false, ks, &ev) && ev.key == PRIME_KEY_F24);
+
+    /* Japanese keys. */
+    CHECK(win32_key(0xf3, 0, false, ks, &ev) && ev.key == PRIME_KEY_ZENKAKU_HANKAKU);
+    CHECK(win32_key(0xf4, 0, false, ks, &ev) && ev.key == PRIME_KEY_ZENKAKU_HANKAKU);
+    CHECK(win32_key(0xf2, 0, false, ks, &ev) && ev.key == PRIME_KEY_KATAKANA_HIRAGANA);
+    CHECK(win32_key(0xf0, 0, false, ks, &ev) && ev.key == PRIME_KEY_EISU);
+    CHECK(win32_key(0x1c, 0, false, ks, &ev) && ev.key == PRIME_KEY_HENKAN);
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_CONVERT);
+    CHECK(win32_key(0x1d, 0, false, ks, &ev) && ev.key == PRIME_KEY_MUHENKAN);
+
+    /* Navigation: extended keys, or the keypad with Num Lock off. */
+    ks[0x10] = 0x80;
+    CHECK(win32_key(0x25, 0, true, ks, &ev) && ev.key == PRIME_KEY_LEFT && !(ev.flags & PRIME_KEYF_KEYPAD));
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_SEGMENT_SHRINK);
+    ks[0x10] = 0;
+    CHECK(win32_key(0x24, 0, false, ks, &ev) && ev.key == PRIME_KEY_HOME && (ev.flags & PRIME_KEYF_KEYPAD));
+    CHECK(win32_key(0x0d, '\r', true, ks, &ev) && ev.key == PRIME_KEY_ENTER && (ev.flags & PRIME_KEYF_KEYPAD));
+    CHECK(win32_key(0x0d, '\r', false, ks, &ev) && ev.key == PRIME_KEY_ENTER && !(ev.flags & PRIME_KEYF_KEYPAD));
+    CHECK(win32_key(0x08, 8, false, ks, &ev) && ev.key == PRIME_KEY_BACKSPACE && ev.text == 0);
+    CHECK(win32_key(0x1b, 0x1b, false, ks, &ev) && ev.key == PRIME_KEY_ESCAPE);
+
+    /* Keypad characters: the layout's text wins (decimal comma). */
+    ks[0x90] = 1; /* Num Lock */
+    CHECK(win32_key(0x63, '3', false, ks, &ev));
+    CHECK(ev.key == PRIME_KEY_CHAR && ev.code == '3' && (ev.flags & PRIME_KEYF_KEYPAD));
+    CHECK(ev.mods == PRIME_MOD_NUM_LOCK);
+    CHECK(win32_key(0x6e, ',', false, ks, &ev) && ev.code == ',');
+    CHECK(win32_key(0x6b, 0, false, ks, &ev) && ev.code == '+');
+    ks[0x90] = 0;
+
+    /* Modifiers alone are partial keystrokes; locks are reported. */
+    ks[0x14] = 1;
+    CHECK(win32_key(0x10, 0, false, ks, &ev));
+    CHECK(ev.key == PRIME_KEY_MODIFIER && (ev.flags & PRIME_KEYF_PARTIAL) &&
+          ev.mods == PRIME_MOD_CAPS_LOCK);
+    CHECK(prime_win32_is_modifier(0xa1) && prime_win32_is_modifier(0x5b) &&
+          !prime_win32_is_modifier('A'));
+    ks[0x14] = 0;
+
+    /* A supplementary-plane character from the layout. */
+    CHECK(win32_key('A', 0x1f600, false, ks, &ev) && ev.text == 0x1f600);
+}
+
+static void test_utf16(void)
+{
+    uint16_t buf[16];
+    const char s[] = "a\xe4\xb8\xad\xf0\x9f\x98\x80z"; /* a 中 😀 z */
+    size_t len = sizeof(s) - 1;
+
+    CHECK(prime_utf8_to_utf16(s, len, buf, 16) == 5);
+    CHECK(buf[0] == 'a' && buf[1] == 0x4e2d && buf[2] == 0xd83d && buf[3] == 0xde00 &&
+          buf[4] == 'z');
+    /* A surrogate pair is never split. */
+    buf[2] = 0;
+    CHECK(prime_utf8_to_utf16(s, len, buf, 3) == 5 && buf[2] == 0);
+    CHECK(prime_utf8_to_utf16(s, len, NULL, 0) == 5);
+    /* Invalid UTF-8 becomes U+FFFD. */
+    CHECK(prime_utf8_to_utf16("\xff", 1, buf, 16) == 1 && buf[0] == 0xfffd);
+
+    CHECK(prime_utf16_offset(s, len, 0) == 0);
+    CHECK(prime_utf16_offset(s, len, 1) == 1);
+    CHECK(prime_utf16_offset(s, len, 4) == 2);
+    CHECK(prime_utf16_offset(s, len, 8) == 4);
+    CHECK(prime_utf16_offset(s, len, 100) == 5);
+}
+
 /* -------------------------------------------------------------- unifont */
 
 static void test_unifont(void)
@@ -533,6 +666,8 @@ int main(void)
     RUN(test_ini);
     RUN(test_keymap);
     RUN(test_uefi_translate);
+    RUN(test_win32_translate);
+    RUN(test_utf16);
     RUN(test_unifont);
     RUN(test_dict);
     RUN(test_ime);

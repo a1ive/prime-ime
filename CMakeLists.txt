@@ -35,6 +35,32 @@ else()
   endif()
 endif()
 
+# What a non-UEFI build contains. The win-* presets build only the core and
+# PrimeTsf.dll (plan.md §7.4); the x86 / ARM64 ones take the data files from
+# the x64 build.
+if(PRIME_UEFI)
+  set(PRIME_DESKTOP OFF)
+  set(PRIME_WINDOWS_IME OFF)
+  set(PRIME_BUILD_DATA ON)
+else()
+  option(PRIME_DESKTOP "Build the LVGL / SDL3 applications and the tests" ON)
+  set(_prime_ime_default OFF)
+  if(WIN32)
+    set(_prime_ime_default ON)
+  endif()
+  option(PRIME_WINDOWS_IME "Build PrimeTsf.dll, the Windows TSF input method" ${_prime_ime_default})
+  option(PRIME_BUILD_DATA "Build dictionaries, fonts and the staging directory" ON)
+endif()
+if(PRIME_UEFI OR PRIME_DESKTOP)
+  set(PRIME_APPS ON)
+else()
+  set(PRIME_APPS OFF)
+endif()
+if(PRIME_WINDOWS_IME)
+  enable_language(CXX)
+  enable_language(RC)
+endif()
+
 set(PRIME_REF_DIR "${CMAKE_SOURCE_DIR}/ref" CACHE PATH "Directory with the upstream checkouts (plan.md 5.1)")
 set(PRIME_LVGL_DIR "${PRIME_REF_DIR}/lvgl" CACHE PATH "LVGL source tree")
 set(PRIME_EDK2_DIR "${PRIME_REF_DIR}/edk2-stable202611" CACHE PATH "EDK2 tree (only MdePkg/Include is used)")
@@ -56,8 +82,8 @@ set(PRIME_DEPLOY_DIR "${CMAKE_SOURCE_DIR}/qemu/uefi" CACHE PATH "ESP root used b
 set(PRIME_STAGE_DIR "${CMAKE_BINARY_DIR}/stage")
 
 function(prime_warnings target)
-  target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-unused-parameter
-    -Wno-missing-field-initializers)
+  target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wall -Wextra
+    -Wno-unused-parameter -Wno-missing-field-initializers>)
 endfunction()
 
 # ---------------------------------------------------------------- UEFI base
@@ -77,14 +103,16 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
 else()
   set(_edk2_arch X64)
 endif()
-if(NOT EXISTS "${PRIME_EDK2_DIR}/MdePkg/Include/Uefi.h")
-  message(FATAL_ERROR "EDK2 headers not found in ${PRIME_EDK2_DIR} (set PRIME_EDK2_DIR)")
+if(PRIME_APPS)
+  if(NOT EXISTS "${PRIME_EDK2_DIR}/MdePkg/Include/Uefi.h")
+    message(FATAL_ERROR "EDK2 headers not found in ${PRIME_EDK2_DIR} (set PRIME_EDK2_DIR)")
+  endif()
+  add_library(prime_efi_headers INTERFACE)
+  target_include_directories(prime_efi_headers SYSTEM INTERFACE
+    "${PRIME_EDK2_DIR}/MdePkg/Include"
+    "${PRIME_EDK2_DIR}/MdePkg/Include/${_edk2_arch}"
+    "${CMAKE_SOURCE_DIR}/platform/uefi")
 endif()
-add_library(prime_efi_headers INTERFACE)
-target_include_directories(prime_efi_headers SYSTEM INTERFACE
-  "${PRIME_EDK2_DIR}/MdePkg/Include"
-  "${PRIME_EDK2_DIR}/MdePkg/Include/${_edk2_arch}"
-  "${CMAKE_SOURCE_DIR}/platform/uefi")
 
 if(PRIME_UEFI)
 
@@ -126,10 +154,12 @@ prime_warnings(prime)
 
 # EFI_PRIME_PROTOCOL over the engine (service) and the application side
 # (client), plan.md §6. Both builds use it; only UEFI can find a driver.
-add_library(prime_protocol STATIC protocol/service.c protocol/client.c)
-target_include_directories(prime_protocol PUBLIC protocol)
-target_link_libraries(prime_protocol PUBLIC prime prime_efi_headers)
-prime_warnings(prime_protocol)
+if(PRIME_APPS)
+  add_library(prime_protocol STATIC protocol/service.c protocol/client.c)
+  target_include_directories(prime_protocol PUBLIC protocol)
+  target_link_libraries(prime_protocol PUBLIC prime prime_efi_headers)
+  prime_warnings(prime_protocol)
+endif()
 if(PRIME_UEFI)
   # Time and files shared by the applications' platform layer and PrimeDxe.
   add_library(prime_uefi_base STATIC platform/uefi/uefi_base.c)
@@ -164,7 +194,7 @@ if(PRIME_UEFI)
   # Target plus file dependency: dictionaries are rebuilt when dicttool
   # (and thus possibly the format) changes.
   set(PRIME_DICTTOOL_DEP dicttool_host "${PRIME_DICTTOOL}")
-else()
+elseif(PRIME_APPS OR PRIME_BUILD_DATA)
   add_subdirectory(tools/dicttool)
   set(PRIME_DICTTOOL "$<TARGET_FILE:dicttool>")
   set(PRIME_DICTTOOL_DEP dicttool)
@@ -172,6 +202,7 @@ endif()
 
 # ----------------------------------------------------------------- LVGL
 
+if(PRIME_APPS)
 include(cmake/lvgl.cmake)
 
 # ------------------------------------------------------------- platform
@@ -217,9 +248,11 @@ else()
   target_include_directories(prime_platform PRIVATE platform/sdl)
   target_link_libraries(prime_platform PUBLIC SDL3::SDL3-static)
 endif()
+endif() # PRIME_APPS
 
 # ----------------------------------------------------------- data files
 
+if(PRIME_BUILD_DATA)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(_uf "${PRIME_UNIFONT_DIR}/font/precompiled")
@@ -337,7 +370,7 @@ set(_stage_files
   "licenses/PRIME-BSD-2-Clause.txt|${CMAKE_SOURCE_DIR}/LICENSES/BSD-2-Clause.txt"
   "licenses/Unifont-OFL-1.1.txt|${PRIME_UNIFONT_DIR}/OFL-1.1.txt"
   "licenses/LVGL-MIT.txt|${PRIME_LVGL_DIR}/LICENCE.txt")
-if(NOT PRIME_UEFI)
+if(PRIME_DESKTOP)
   list(APPEND _stage_files "licenses/SDL-zlib.txt|${PRIME_SDL_DIR}/LICENSE.txt")
 endif()
 # Methods sharing upstream data list the same license file.
@@ -357,6 +390,7 @@ foreach(_entry IN LISTS _stage_files)
   list(APPEND _stage_outputs "${PRIME_STAGE_DIR}/${_dst}")
 endforeach()
 add_custom_target(prime_data ALL DEPENDS ${_stage_outputs})
+endif() # PRIME_BUILD_DATA
 
 # ---------------------------------------------------------- applications
 
@@ -372,8 +406,10 @@ function(prime_add_app target efi_name)
   add_dependencies(${target} prime_data)
 endfunction()
 
+if(PRIME_APPS)
 prime_add_app(keyinspect KeyInspector apps/keyinspect/keyinspect.c)
 prime_add_app(notepad Notepad apps/notepad/notepad.c)
+endif()
 
 if(PRIME_UEFI)
   # PrimeDxe.efi: EFI_PRIME_PROTOCOL as a boot service driver (plan.md §6).
@@ -403,9 +439,16 @@ if(PRIME_UEFI)
   install(DIRECTORY "${PRIME_STAGE_DIR}/" DESTINATION "EFI/PRIME")
 endif()
 
+# ------------------------------------------------------ Windows TSF IME
+
+if(PRIME_WINDOWS_IME)
+  set(PRIME_TSF_OUTPUT_DIR "${PRIME_STAGE_DIR}")
+  add_subdirectory(platform/tsf)
+endif()
+
 # ----------------------------------------------------------------- tests
 
-if(NOT PRIME_UEFI)
+if(PRIME_DESKTOP)
   enable_testing()
 
   # The UEFI libc shim, compiled for the host with every symbol renamed
@@ -427,8 +470,11 @@ if(NOT PRIME_UEFI)
     tests/textbuf_alloc.c
     widgets/textedit/prime_textcodec.c
     platform/uefi/uefi_key_translate.c
+    platform/win32/win32_key_translate.c
+    platform/win32/win32_utf16.c
     $<TARGET_OBJECTS:prime_libc_host>)
-  target_include_directories(test_core PRIVATE platform/uefi widgets/font widgets/textedit core)
+  target_include_directories(test_core PRIVATE platform/uefi platform/win32 widgets/font
+    widgets/textedit core)
   target_compile_definitions(test_core PRIVATE
     PRIME_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     PRIME_STAGE_DIR="${PRIME_STAGE_DIR}")

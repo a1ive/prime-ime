@@ -12,6 +12,7 @@
 - M3（中文全拼）：音节 ID 词典（luna_pinyin 读音 + rime-essay 词频，OpenCC t2s 转为简体）、Phonetic Engine（音节图、Lattice、Viterbi、简拼、末音节补全、隔音符、纠错拼写）、整句与部分选择。
 - M4（日文输入）：Mozc OSS 词典、罗马字转假名、整句假名汉字转换、文节候选与边界调整、F6–F10 字形转换。
 - M5（EFI Protocol）：`EFI_PRIME_PROTOCOL`（`protocol/prime_protocol.h`）、驱动 PrimeDxe.efi（多个应用共享已加载的词典）、客户端（找到常驻驱动 → 从应用目录加载 PrimeDxe.efi → 进程内引擎，三种方式走同一套协议代码）；用户词典与学习（默认关闭，写临时文件再改名，由驱动节流保存）。
+- M10 第一步（Windows 输入法）：`PrimeTsf.dll`，TSF 文本服务（Win32 + GDI，约 290 KB，不依赖 LVGL / SDL3），词典只读映射、多进程共享；简体、繁体、香港、日语四个 profile。
 - M7 输入法部分（繁体中文、粤语）：倉頡五代、速成、粵拼、注音（大千键盘），词典按需加载，预编辑按 `[preedit]` 显示字根或注音符号。地区字形（FreeType + Noto）尚未开始。
 
 ## 目录
@@ -24,7 +25,7 @@ engines/phonetic/ Phonetic Engine（全拼，以后的注音、粤拼）
 engines/japanese/ 日语罗马字组合、带词性连接代价的 Viterbi 解码和文节编辑
 methods/          输入法配置（methods/<id>.ini），如 pinyin/pinyin.ini、wubi/wubi86.ini、cangjie/cangjie5.ini
 libc/             UEFI 精简 libc shim（mem*/str*/qsort/strto*/snprintf/setjmp/malloc）
-platform/         平台抽象：common（LVGL indev、日志、主循环）、uefi、sdl
+platform/         平台抽象：common（LVGL indev、日志、主循环）、uefi、sdl；win32（VK 翻译）、tsf（Windows 输入法 DLL）
 widgets/font/     Unifont 加载器（lv_font_t）及 unifont*.bin 格式定义
 widgets/textedit/ 编辑控件：gap buffer、文件编码转换、LVGL 绘制
 widgets/ime/      IME 前端：preedit、候选窗口
@@ -58,6 +59,14 @@ scripts/build.ps1 uefi-aa64          # AArch64
 
 ```powershell
 scripts/build.ps1 sdl -Test          # 桌面 SDL3 版本 + 单元测试
+```
+
+```powershell
+scripts/build.ps1 win-x64            # Windows 输入法 PrimeTsf.dll + 数据（Release，静态 CRT）
+```
+
+```powershell
+scripts/build.ps1 win-x86            # 32 位程序用的 DLL（win-arm64 同理），只构建 DLL
 ```
 
 UEFI 构建会用主机编译器（`PRIME_HOST_C_COMPILER`，默认 clang）单独构建 dicttool。词典的上游源码目录默认在 `ref/` 下：`rime-wubi`（`PRIME_RIME_WUBI_DIR`）、`rime-luna-pinyin`（`PRIME_RIME_LUNA_DIR`）、`rime-essay`（`PRIME_RIME_ESSAY_DIR`）、`OpenCC`（`PRIME_OPENCC_DIR`）。拼音词表可用 `-DPRIME_PINYIN_VOCABULARY=essay-simp` 改为 rime-essay-simp（`PRIME_RIME_ESSAY_SIMP_DIR`，词典 11 MB，但停更于 2021 年，缺少新词，见 progress.md M3）。
@@ -118,6 +127,14 @@ python tools/qemu/qemu_smoke.py --arch x64 --set ime.learning=true --run "PrimeT
 `--run` 可重复，依次写入 startup.nsh；`--set` 修改临时 ESP 中的 prime.ini。PrimeTest 的结果在 `build/qemu-smoke/out-<arch>/serial.log`。
 
 **桌面**：`build/sdl/stage/notepad.exe [--size 1280x800] [--zoom 2] [FILE]`、`build/sdl/stage/keyinspect.exe`。桌面版不启用系统输入法（不调用 `SDL_StartTextInput`），PRIME 看到的是原始按键，与 UEFI 下一致。
+
+**Windows 输入法**：构建 `win-x64`（和 `win-x86`）后，在管理员 PowerShell 中运行：
+
+```powershell
+scripts/tsf.ps1 install
+```
+
+文件安装到 `%ProgramFiles%\PRIME`，DLL 注册到中文（简体、繁体、香港）和日语。按 Win+Space 切换到「PRIME 输入法」；如果列表中没有，在 设置 › 时间和语言 › 语言和区域 › 语言选项 › 键盘 中添加。单击 Shift、`Ctrl+Space` 或半角/全角键开关输入法，`Ctrl+Shift+Space` 切换方法（也可右键单击任务栏上的输入法图标）。各 profile 的方法在 `prime.ini` 的 `[windows]` 段配置。重新安装时，正在使用的旧 DLL 改名保留，之后启动的程序加载新 DLL。卸载：`scripts/tsf.ps1 uninstall`。设置环境变量 `PRIME_TSF_LOG=<文件>` 后，加载词典等消息会写入该文件（否则只用 OutputDebugString 输出）。
 
 **测试 harness**（不需要图形界面，`ctest --preset sdl` 会运行 `tests/harness/*.txt` 中的用例）：
 

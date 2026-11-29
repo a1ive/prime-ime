@@ -6,7 +6,7 @@
 
 项目目标：
 
-- 使用 C 语言实现，不依赖 C++ Runtime 或操作系统服务。
+- 使用 C 语言实现，不依赖 C++ Runtime 或操作系统服务。Windows TSF 前端是唯一例外（C++，见 §7.4），它只调用 Core，不影响 Core 和 UEFI 部分。
 - 支持静态链接和 EFI Protocol 两种使用方式。
 - 输入法核心与 GUI、键盘驱动、平台实现解耦。
 - 完全离线运行，不依赖 LLM 或网络服务。
@@ -39,7 +39,7 @@ PRIME Core
 Platform Abstraction / Keyboard Input
  ├─ UEFI (main)
  ├─ Desktop / SDL3 (test)
- └─ TSF / IMM32 (for WinPE, TBD)
+ └─ Windows TSF (Win32 + GDI, desktop / WinPE, §7.4)
 ```
 
 核心设计原则：
@@ -210,6 +210,7 @@ dictgen 分别导入两份规则。用同一 Mozc 修订生成参照数据，对
 | LVGL | GUI | MIT |
 | MD4C | Markdown Parser | MIT |
 | SDL3 | Desktop Backend | zlib |
+| Weasel（小狼毫） | TSF 前端结构及兼容性参考（§7.4），不复制代码 | GPL-3.0 |
 | FreeType | 阶段二字体渲染 | FTL / GPL-2.0 二选一，选用 FTL |
 | EDK2 stable202611 | UEFI 头文件（只用 `MdePkg/Include`，位于 `ref/edk2-stable202611`） | BSD-2-Clause-Patent |
 
@@ -417,6 +418,86 @@ UEFI 默认映射**只使用单独的 F 键**（`SCAN_F1`…`SCAN_F12` 由所有
 
 所有 IME 算法、词典及 Markdown 渲染测试应尽可能在桌面环境完成，只有 Firmware 相关功能才需要进入 QEMU 或实体机。
 
+### 7.4 Windows TSF 前端
+
+把 PRIME 注册为真正的 Windows 输入法（TSF Text Input Processor），在日常使用中发现问题。它体积小、不依赖第三方库，也可以部署到 WinPE。SDL3 后端继续用于测试。
+
+**形态**
+
+- 进程内 COM DLL（`PrimeTsf.dll`），由 TSF 加载到每个有文本输入的 GUI 进程。不依赖 LVGL 和 SDL3，界面用 Win32 + GDI。
+- 每个进程、每个语言 profile 一个 engine，首次激活时创建，DLL 卸载时销毁；每个 TSF 线程（`ITfThreadMgr`）一个 context。所有 Core 调用都持有进程内的一把锁，调用 TSF 时不持锁。不设服务进程：Weasel 用 WeaselServer + IPC，PRIME 的 Core 足够小，进程内即可，也更适合 WinPE。
+- C++17，不用异常、RTTI、STL 容器和 ATL/WRL，COM 接口用多重继承实现。静态链接 CRT（`/MT`），只依赖系统 DLL。所有 COM 回调都不能让错误传出：DLL 崩溃会带崩宿主程序。
+- MSVC 或 clang-cl，使用 Windows SDK 的 `msctf.h`。64 位系统需要 x64 和 x86 两个 DLL（32 位程序加载 x86 版），ARM64 设备还需要 ARM64 版（x64 模拟程序另需 ARM64X，参考 Weasel 的 `arm64x_wrapper`）。WinPE 只需与 PE 相同的架构。
+
+**TSF 接口**
+
+| 接口 | 用途 | 对应 Core |
+|---|---|---|
+| `ITfTextInputProcessorEx` | 激活、停用 | 创建/销毁 engine 与 context |
+| `ITfThreadMgrEventSink`、`ITfThreadFocusSink` | 焦点切换 | 结束组字 |
+| `ITfKeyEventSink` | 按键 | `prime_context_process_key()` |
+| `ITfCompositionSink`、`ITfEditSession` | 组字、提交 | preedit、commit |
+| `ITfDisplayAttributeProvider` | 文节下划线 | `prime_segment_t.status` |
+| `ITfContextView::GetTextExt` | 候选窗定位 | — |
+| `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE`、`GUID_LBI_INPUTMODE` | 开关状态、托盘图标 | `prime_context_set_enabled()`、方法的 `indicator` |
+
+**按键**
+
+- 用 VK、扫描码和 `GetKeyboardState()` 生成 `prime_key_event_t`（`platform/win32/win32_key_translate.c`，C 代码，在主机单元测试中覆盖），再经 `prime_keymap_apply()` 映射为逻辑动作。键位配置沿用 `data/layouts/`，平台段为 `[keymap.windows]`：F11 / F12 留给应用（全屏、开发者工具），IME 开关改为 `Zenkaku`、`Ctrl+Space`，`method_next` 改为 `Ctrl+Shift+Space`。IME 关闭时只把开关和 `method_next` 交给 Core，其余键直接交给应用。`VK_CONVERT`、`VK_NONCONVERT`、`VK_DBE_*`、`VK_KANJI` 对应日文键。新增 `PRIME_KEY_SOURCE_WIN32`（在枚举末尾追加）。
+- TSF 要求在 `OnTestKeyDown` 中先回答是否吃键，而 Core 处理之后才知道 `CONSUMED`。采用 Weasel 的做法：在 `OnTestKeyDown` 中直接处理按键，吃键时记下 pending，随后的 `OnKeyDown` 直接返回"已吃"。重复的 `OnTestKeyDown`（Word）返回 pending 的结果；只发 `OnKeyDown` 的程序照常处理。Core 不需要新增预判 API。
+- Core 没有按键松开事件。按下被吃掉的键，松开也吃掉；其余放行。单击 Shift 切换中英这类依赖松开的功能由前端实现（按下与松开之间没有其他键时调用 `prime_context_set_enabled()`），不进入 Core。
+- 按 §6 的约定，`process_key` 返回错误时 context 不变，该键不能交给应用，即吃掉。
+
+**组字与提交**
+
+- 文本修改都在 edit session 中进行（`TF_ES_ASYNCDONTCARE | TF_ES_READWRITE`）。处理按键后按结果标志操作：`COMMIT` 时用 `prime_context_peek_commit()` 取出提交文本，插入成功后再 `consume_commit`；`UPDATE` 时更新组字范围的文本和显示属性。
+- preedit 内嵌显示在应用中。三种文节状态各对应一种显示属性（INPUT 虚线、CONVERTED 细实线、FOCUSED 粗线），光标取自 `state.cursor`。Core 使用 UTF-8 字节偏移，TSF 使用 UTF-16，转换只在前端边界进行。
+- 焦点离开、切换 profile 或停用时，按显示的内容提交（与 LVGL 前端切换目标时相同）。组字立即与服务脱离，由单独的 edit session 在原文档中结束，之后的按键不会写进旧文档。应用自己终止组字（`OnCompositionTerminated`）时，文档保留显示的文本，context 被 reset。
+
+**候选窗**
+
+- 宿主进程内的 popup（`WS_POPUP`，`WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE`），不抢焦点。鼠标点击候选调用 `prime_context_select_candidate()`。
+- 用 `GetTextExt` 取组字范围的屏幕矩形，在其下方显示；靠近工作区边缘时移到上方或平移。
+- GDI 双缓冲（DIB section），按窗口所在显示器的 DPI 缩放。横排显示编号、候选、注释（剩余编码）和分页标记。
+- 字体：桌面使用系统 UI 字体，缺字由 GDI 字体链接处理。WinPE 字体可能不全，可以改用 `fonts/unifont*.bin` 在 DIB 上绘制位图字形；需要从 `widgets/font` 拆出不依赖 LVGL 的读取代码。
+- 暂不做 UILess 模式（`ITfCandidateListUIElement`，用于全屏游戏），以后需要时再加。
+
+**词典与内存**
+
+- `prime_host_t.read_file` 用只读文件映射实现：`CreateFileW`（`FILE_SHARE_READ | FILE_SHARE_DELETE`）→ `CreateFileMappingW(PAGE_READONLY)` → `MapViewOfFile(FILE_MAP_READ)`；`free_file` 调用 `UnmapViewOfFile`。所有进程共用系统缓存中的同一份物理页。
+- Core 不用修改：词典只借用缓冲区，不复制也不写入，只要求 4 字节对齐（映射地址按 64 KB 对齐）。各引擎 `method_init` 在堆上分配的数据都很小。
+- 必须这样做的原因：japanese.dict 70 MB、jyutping 35 MB、pinyin 19 MB。如果读进堆，30 个进程就要占用 GB 级内存。
+- `verify_checksum = false`：否则每个进程首次打开时都要读遍整个文件。词典在构建时已由 dicttool 自检。`prime_dict_open()` 的结构检查（逐项扫描 entries 和 key index）保留，因为运行时不信任词典内容；需要测量它在每个进程首次打开时的耗时。
+- 方法在首次选中时才打开词典（现有行为）。
+- 映射期间文件不能被覆盖。更新词典时使用新文件名，或者先把旧文件改名（`FILE_SHARE_DELETE` 允许），再放入新文件；已经打开的进程继续使用旧映射。
+- WinPE 的 X: 盘是内存中的 boot.wim，词典页还要解压到缓存中，建议只部署 japanese-lite。
+
+**用户词典**
+
+- §6 的设计假设所有 context 共用一个 engine。TSF 下每个进程有自己的 engine：一个进程学到的内容其他进程看不到，各自保存时后写入的覆盖先写入的。
+- 第一版关闭学习（WinPE 也不需要）。之后的方案：保存时用命名 mutex 加锁，读出磁盘上的版本合并后写回；发现文件变化（时间戳）时重新加载。这需要 Core 提供合并用户词典的接口。
+- AppContainer 进程（Edge、商店应用、开始菜单搜索）不能写用户目录，这些进程只读用户词典，不保存。
+- 数据目录：只读数据放在安装目录（`%ProgramFiles%\PRIME\`，布局与 `EFI\PRIME\` 相同）。DLL 在自己的目录或上一级目录中找 `prime.ini`（x86 DLL 在 `x86\` 下）。以后的用户词典放在 `%LOCALAPPDATA%\PRIME\user\`，由 host 的 `read_file` / `write_file` 按路径前缀映射。
+- 配置：`prime.ini` 的 `[windows]` 段给出各 profile 的方法列表（如 `zh_CN = pinyin, wubi86`）、激活时的开关状态、Shift 切换和候选排列；`[ime]` 段的方法列表、校验和学习选项不用于 Windows。
+
+**注册与部署**
+
+- `DllRegisterServer` 注册 COM 类（`InprocServer32`，`ThreadingModel = Apartment`），并用 `ITfInputProcessorProfileMgr::RegisterProfile` 为每种语言注册一个 profile，共用一个 CLSID。profile 决定可用的方法：zh-CN 为拼音、五笔，zh-TW 为注音、仓颉，zh-HK 为粤拼、仓颉、速成，ja-JP 为日文。
+- `ITfCategoryMgr` 注册：`GUID_TFCAT_TIP_KEYBOARD`、`TIPCAP_IMMERSIVESUPPORT`、`TIPCAP_SYSTRAYSUPPORT`、`TIPCAP_INPUTMODECOMPARTMENT`、`DISPLAYATTRIBUTEPROVIDER`。`TIPCAP_SECUREMODE`（登录、UAC 界面）在确认安全模式下不写文件之后再加；`TIPCAP_UIELEMENTENABLED` 在实现 UILess 后再加。
+- 安装：文件放在 Program Files 下（ALL APPLICATION PACKAGES 默认可读），用 `regsvr32` 注册 x64 和 x86 DLL。第一版用 PowerShell 脚本（`scripts/tsf.ps1`），不做安装程序。正在使用的 DLL 先改名为 `*.old` 再复制新文件，之后的安装会删除不再使用的旧文件。
+- WinPE：注册表在内存中，每次启动都要注册（在 `startnet.cmd` 中运行 `regsvr32`），或者在制作镜像时把注册项写入离线 SOFTWARE hive。官方 WinPE 是否带完整的 TSF（msctf.dll、ctfmon）需要验证；第三方 PE 一般都带。
+
+**开发与测试**
+
+- 与 COM 无关的逻辑（键码转换、UTF-8/UTF-16 偏移转换、候选窗布局计算）放在独立文件中，在主机单元测试中覆盖。
+- DLL 一旦加载就被所有进程锁定。开发时每次构建使用带序号的文件名重新注册（新进程加载新文件），或者注销后再替换。
+- 在记事本、Edge、Windows Terminal、cmd（conhost）中验证，调试时把调试器附加到宿主进程。
+
+**参考**
+
+- `ref/weasel/WeaselTSF`（GPL-3.0）：只参考结构和兼容性处理（按键测试序列、组字、显示属性、注册分类），不复制代码。PRIME 主体是 MPL-2.0。
+- Microsoft Windows-classic-samples 中的 SampleIME（C++ TSF + GDI 候选窗），使用前核实许可证。
+
 ## 8. Notepad 测试应用
 
 Notepad 是第一阶段的集成测试程序，也是未来 LLM Agent GUI 的原型。
@@ -475,6 +556,7 @@ Notepad 是第一阶段的集成测试程序，也是未来 LLM Agent GUI 的原
 | LVGL | GUI |
 | MD4C | Markdown Parser |
 | SDL3 | Desktop Backend |
+| Windows SDK | TSF 前端（只用系统 API，§7.4） |
 | GNU Unifont | 默认位图字体（M0 起） |
 | FreeType（后期） | CFF/OTF 字体渲染 |
 | Noto Sans CJK Super OTC（后期） | 中日韩地区字形 |
@@ -560,7 +642,9 @@ prime-ime/
 │   └── hangul/
 ├── platform/
 │   ├── uefi/                 # 含自研 LVGL indev、按键映射
-│   └── sdl/
+│   ├── sdl/
+│   ├── win32/                # VK → prime_key_event_t（C，不依赖 COM）
+│   └── tsf/                  # Windows 输入法 DLL（C++，Win32 + GDI，§7.4）
 ├── libc/                     # UEFI 精简 libc shim
 ├── protocol/
 │   ├── prime_protocol.h      # BSD-2-Clause
@@ -661,6 +745,12 @@ OVMF、实体机、CI，覆盖不同 Firmware、键盘及 CPU 架构；Secure Bo
 **M9：后续扩展**
 Hangul、自定义 USB HID 驱动、其他输入方案，向 LLM Agent 提供组件，以及串口文本前端。
 
+**M10：Windows TSF 前端**（§7.4，不依赖 M6–M9，可以提前进行）
+1. 最小可用：注册、五笔、内嵌 preedit、GDI 候选窗、词典文件映射，x64。
+2. 拼音、日文（文节显示属性、F6–F10）、繁体与粤语 profile，x86 / ARM64。
+3. WinPE 部署验证，Unifont 候选窗字体。
+4. 多进程用户词典（合并保存）、UILess 模式、安全桌面。
+
 ## 12. 待验证的技术决策
 
 | 项目 | 内容 |
@@ -676,3 +766,6 @@ Hangul、自定义 USB HID 驱动、其他输入方案，向 LLM Agent 提供组
 | EFI Protocol ABI | 已定（§6 接口约定与 ABI 细节，M5）；实机固件上的验证待 M8 |
 | Firmware 键盘 | F 键上报、`EFI_SHIFT_STATE_VALID` 支持情况、Ctrl 控制码、JIS 及不同厂商兼容性 |
 | 用户词典写入 | 策略已定（§6，M5）；实机 FAT 断电可靠性待 M8 测量 |
+| TSF 词典打开耗时 | 映射后每个进程首次 `prime_dict_open()` 的结构检查耗时（尤其 japanese.dict）（§7.4） |
+| TSF 多进程用户词典 | 合并保存的方式及 Core 接口（§7.4） |
+| WinPE 中的 TSF | 官方 WinPE 是否带完整 TSF；conhost 中的输入法支持；注册方式（§7.4） |

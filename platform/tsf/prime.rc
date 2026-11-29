@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
+// Icon 0 of PrimeTsf.dll: the language profile icon (RegisterProfile).
+// prime.ico is written by make_icon.py.
+1 ICON "prime.ico"

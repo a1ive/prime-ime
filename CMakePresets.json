@@ -27,14 +27,55 @@
       "displayName": "Desktop SDL3 test build",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_C_COMPILER": "clang"
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    },
+    {
+      "name": "win-base",
+      "hidden": true,
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
+        "PRIME_DESKTOP": "OFF",
+        "PRIME_WINDOWS_IME": "ON"
+      }
+    },
+    {
+      "name": "win-x64",
+      "inherits": "win-base",
+      "displayName": "Windows TSF input method, x64 (+ data files)"
+    },
+    {
+      "name": "win-x86",
+      "inherits": "win-base",
+      "displayName": "Windows TSF input method, x86 (DLL only)",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER_TARGET": "i686-pc-windows-msvc",
+        "CMAKE_CXX_COMPILER_TARGET": "i686-pc-windows-msvc",
+        "PRIME_BUILD_DATA": "OFF"
+      }
+    },
+    {
+      "name": "win-arm64",
+      "inherits": "win-base",
+      "displayName": "Windows TSF input method, ARM64 (DLL only)",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER_TARGET": "aarch64-pc-windows-msvc",
+        "CMAKE_CXX_COMPILER_TARGET": "aarch64-pc-windows-msvc",
+        "PRIME_BUILD_DATA": "OFF"
       }
     }
   ],
   "buildPresets": [
     { "name": "uefi-x64", "configurePreset": "uefi-x64" },
     { "name": "uefi-aa64", "configurePreset": "uefi-aa64" },
-    { "name": "sdl", "configurePreset": "sdl" }
+    { "name": "sdl", "configurePreset": "sdl" },
+    { "name": "win-x64", "configurePreset": "win-x64" },
+    { "name": "win-x86", "configurePreset": "win-x86" },
+    { "name": "win-arm64", "configurePreset": "win-arm64" }
   ],
   "testPresets": [
     { "name": "sdl", "configurePreset": "sdl", "output": { "outputOnFailure": true } }

@@ -545,7 +545,13 @@ static const char default_ini[] =
     "[keymap.uefi]\n"
     "ime_toggle       = F12\n"
     "convert          = Space\n"
-    "to_katakana      = F7\n";
+    "to_katakana      = F7\n"
+    "\n"
+    "; Windows (PrimeTsf.dll): F11 / F12 belong to applications (full screen,\n"
+    "; developer tools). A tap on Shift also toggles the IME there.\n"
+    "[keymap.windows]\n"
+    "ime_toggle       = Zenkaku, Ctrl+Space\n"
+    "method_next      = Ctrl+Shift+Space\n";
 
 const char *prime_keymap_default_ini(void)
 {

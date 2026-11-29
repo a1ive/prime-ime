@@ -1,0 +1,7 @@
+; SPDX-License-Identifier: MPL-2.0
+LIBRARY PrimeTsf
+EXPORTS
+    DllGetClassObject   PRIVATE
+    DllCanUnloadNow     PRIVATE
+    DllRegisterServer   PRIVATE
+    DllUnregisterServer PRIVATE

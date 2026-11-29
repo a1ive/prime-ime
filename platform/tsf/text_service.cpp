@@ -1,0 +1,617 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* The text service: activation, TSF sinks, keys and IME state. */
+#include "tsf.h"
+
+extern "C" {
+#include "win32_key_translate.h"
+}
+
+namespace prime_tsf {
+
+TextService::TextService()
+{
+    DllAddRef();
+}
+
+TextService::~TextService()
+{
+    DllRelease();
+}
+
+STDMETHODIMP TextService::QueryInterface(REFIID riid, void **ppv)
+{
+    if (!ppv)
+        return E_INVALIDARG;
+    *ppv = nullptr;
+    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfTextInputProcessor) ||
+        IsEqualIID(riid, IID_ITfTextInputProcessorEx))
+        *ppv = static_cast<ITfTextInputProcessorEx *>(this);
+    else if (IsEqualIID(riid, IID_ITfThreadMgrEventSink))
+        *ppv = static_cast<ITfThreadMgrEventSink *>(this);
+    else if (IsEqualIID(riid, IID_ITfKeyEventSink))
+        *ppv = static_cast<ITfKeyEventSink *>(this);
+    else if (IsEqualIID(riid, IID_ITfCompositionSink))
+        *ppv = static_cast<ITfCompositionSink *>(this);
+    else if (IsEqualIID(riid, IID_ITfDisplayAttributeProvider))
+        *ppv = static_cast<ITfDisplayAttributeProvider *>(this);
+    else if (IsEqualIID(riid, IID_ITfInputProcessorProfileActivationSink))
+        *ppv = static_cast<ITfInputProcessorProfileActivationSink *>(this);
+    else if (IsEqualIID(riid, IID_ITfCompartmentEventSink))
+        *ppv = static_cast<ITfCompartmentEventSink *>(this);
+    else if (IsEqualIID(riid, IID_ITfThreadFocusSink))
+        *ppv = static_cast<ITfThreadFocusSink *>(this);
+    if (!*ppv)
+        return E_NOINTERFACE;
+    AddRef();
+    return S_OK;
+}
+
+STDMETHODIMP_(ULONG) TextService::AddRef()
+{
+    return (ULONG)InterlockedIncrement(&refs_);
+}
+
+STDMETHODIMP_(ULONG) TextService::Release()
+{
+    LONG n = InterlockedDecrement(&refs_);
+    if (n == 0)
+        delete this;
+    return (ULONG)n;
+}
+
+/* ----------------------------------------------------------- compartments */
+
+static bool GetCompartment(IUnknown *owner, REFGUID guid, Ref<ITfCompartment> &out)
+{
+    Ref<ITfCompartmentMgr> mgr;
+    if (!owner || FAILED(owner->QueryInterface(IID_ITfCompartmentMgr, mgr.put_void())))
+        return false;
+    return SUCCEEDED(mgr->GetCompartment(guid, out.put())) && out;
+}
+
+static bool ReadCompartment(IUnknown *owner, REFGUID guid)
+{
+    Ref<ITfCompartment> c;
+    if (!GetCompartment(owner, guid, c))
+        return false;
+    VARIANT v;
+    VariantInit(&v);
+    bool on = SUCCEEDED(c->GetValue(&v)) && v.vt == VT_I4 && v.lVal != 0;
+    VariantClear(&v);
+    return on;
+}
+
+static void AdviseSink(IUnknown *source, REFIID riid, IUnknown *sink, DWORD *cookie)
+{
+    Ref<ITfSource> src;
+    if (source && SUCCEEDED(source->QueryInterface(IID_ITfSource, src.put_void())))
+        if (FAILED(src->AdviseSink(riid, sink, cookie)))
+            *cookie = TF_INVALID_COOKIE;
+}
+
+static void UnadviseSink(IUnknown *source, DWORD *cookie)
+{
+    Ref<ITfSource> src;
+    if (*cookie != TF_INVALID_COOKIE && source &&
+        SUCCEEDED(source->QueryInterface(IID_ITfSource, src.put_void())))
+        src->UnadviseSink(*cookie);
+    *cookie = TF_INVALID_COOKIE;
+}
+
+bool TextService::KeyboardDisabled(ITfContext *pic)
+{
+    return ReadCompartment(pic, GUID_COMPARTMENT_KEYBOARD_DISABLED) ||
+           ReadCompartment(pic, GUID_COMPARTMENT_EMPTYCONTEXT);
+}
+
+void TextService::WriteOpenClose()
+{
+    Ref<ITfCompartment> c;
+    if (!ctx_ || !GetCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, c))
+        return;
+    prime_state_t st;
+    {
+        CoreGuard g;
+        prime_context_get_state(ctx_, &st);
+    }
+    VARIANT v;
+    VariantInit(&v);
+    v.vt = VT_I4;
+    v.lVal = st.enabled ? 1 : 0;
+    writing_openclose_ = true;
+    c->SetValue(client_id_, &v);
+    writing_openclose_ = false;
+}
+
+/* ------------------------------------------------------------- activation */
+
+STDMETHODIMP TextService::Activate(ITfThreadMgr *tm, TfClientId tid)
+{
+    return ActivateEx(tm, tid, 0);
+}
+
+STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *tm, TfClientId tid, DWORD)
+{
+    thread_mgr_ = tm;
+    thread_mgr_->AddRef();
+    client_id_ = tid;
+
+    AdviseSink(tm, IID_ITfThreadMgrEventSink, static_cast<ITfThreadMgrEventSink *>(this),
+               &thread_mgr_cookie_);
+    AdviseSink(tm, IID_ITfInputProcessorProfileActivationSink,
+               static_cast<ITfInputProcessorProfileActivationSink *>(this), &activation_cookie_);
+    AdviseSink(tm, IID_ITfThreadFocusSink, static_cast<ITfThreadFocusSink *>(this),
+               &thread_focus_cookie_);
+    Ref<ITfCompartment> oc;
+    if (GetCompartment(tm, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, oc))
+        AdviseSink(oc.get(), IID_ITfCompartmentEventSink,
+                   static_cast<ITfCompartmentEventSink *>(this), &openclose_cookie_);
+
+    Ref<ITfKeystrokeMgr> km;
+    if (SUCCEEDED(tm->QueryInterface(IID_ITfKeystrokeMgr, km.put_void())))
+        key_sink_ = SUCCEEDED(
+            km->AdviseKeyEventSink(tid, static_cast<ITfKeyEventSink *>(this), TRUE));
+
+    Ref<ITfCategoryMgr> cat;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_ITfCategoryMgr, cat.put_void())))
+        for (int i = 0; i < DA_COUNT; i++)
+            cat->RegisterGUID(kAttrGuid[i], &attr_atom_[i]);
+
+    cand_ = new (std::nothrow) CandidateWindow(this);
+    langbar_ = new (std::nothrow) LangBarButton(this);
+    Ref<ITfLangBarItemMgr> lbm;
+    if (langbar_ && SUCCEEDED(tm->QueryInterface(IID_ITfLangBarItemMgr, lbm.put_void())))
+        lbm->AddItem(langbar_);
+
+    /* The profile we were activated for. */
+    Ref<ITfInputProcessorProfileMgr> pm;
+    TF_INPUTPROCESSORPROFILE prof;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
+                                   CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfileMgr,
+                                   pm.put_void())) &&
+        SUCCEEDED(pm->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &prof)) &&
+        IsEqualCLSID(prof.clsid, kClsid))
+        SwitchProfile(ProfileIndex(prof.guidProfile));
+    else
+        SwitchProfile(0);
+    return S_OK;
+}
+
+STDMETHODIMP TextService::Deactivate()
+{
+    FinishComposition(true);
+    DestroyContext();
+    delete cand_;
+    cand_ = nullptr;
+    if (langbar_) {
+        Ref<ITfLangBarItemMgr> lbm;
+        if (SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfLangBarItemMgr, lbm.put_void())))
+            lbm->RemoveItem(langbar_);
+        langbar_->Detach();
+        langbar_->Release();
+        langbar_ = nullptr;
+    }
+    if (key_sink_) {
+        Ref<ITfKeystrokeMgr> km;
+        if (SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfKeystrokeMgr, km.put_void())))
+            km->UnadviseKeyEventSink(client_id_);
+        key_sink_ = false;
+    }
+    Ref<ITfCompartment> oc;
+    if (GetCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, oc))
+        UnadviseSink(oc.get(), &openclose_cookie_);
+    UnadviseSink(thread_mgr_, &thread_focus_cookie_);
+    UnadviseSink(thread_mgr_, &activation_cookie_);
+    UnadviseSink(thread_mgr_, &thread_mgr_cookie_);
+    thread_mgr_->Release();
+    thread_mgr_ = nullptr;
+    client_id_ = TF_CLIENTID_NULL;
+    profile_ = -1;
+    return S_OK;
+}
+
+void TextService::DestroyContext()
+{
+    CoreGuard g;
+    if (ctx_)
+        prime_context_destroy(ctx_);
+    ctx_ = nullptr;
+    engine_ = nullptr;
+}
+
+void TextService::SwitchProfile(int profile)
+{
+    if (profile < 0)
+        profile = 0;
+    if (profile == profile_ && ctx_)
+        return;
+    FinishComposition(true);
+    {
+        CoreGuard g;
+        if (ctx_)
+            prime_context_destroy(ctx_);
+        ctx_ = nullptr;
+        profile_ = profile;
+        engine_ = GetEngineLocked(profile);
+        if (engine_) {
+            ULONGLONG t0 = GetTickCount64();
+            if (prime_context_create(engine_->engine, &ctx_) != PRIME_OK)
+                ctx_ = nullptr;
+            else
+                Log("%s: context ready in %u ms", kProfiles[profile].key,
+                    (unsigned)(GetTickCount64() - t0));
+        }
+    }
+    StateChanged();
+}
+
+STDMETHODIMP TextService::OnActivated(DWORD type, LANGID, REFCLSID clsid, REFGUID, REFGUID profile,
+                                      HKL, DWORD flags)
+{
+    if (type == TF_PROFILETYPE_INPUTPROCESSOR && IsEqualCLSID(clsid, kClsid) &&
+        (flags & TF_IPSINK_FLAG_ACTIVE))
+        SwitchProfile(ProfileIndex(profile));
+    return S_OK;
+}
+
+/* ----------------------------------------------------------------- state */
+
+void TextService::StateChanged()
+{
+    WriteOpenClose();
+    if (langbar_)
+        langbar_->Update();
+}
+
+STDMETHODIMP TextService::OnChange(REFGUID guid)
+{
+    if (writing_openclose_ || !ctx_ || !IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE))
+        return S_OK;
+    SetEnabled(ReadCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE));
+    return S_OK;
+}
+
+void TextService::SetEnabled(bool enabled)
+{
+    if (!ctx_)
+        return;
+    uint32_t r = 0;
+    {
+        CoreGuard g;
+        prime_state_t st;
+        prime_context_get_state(ctx_, &st);
+        if (st.enabled == enabled)
+            return;
+        if (prime_context_set_enabled(ctx_, enabled, &r) != PRIME_OK)
+            return;
+    }
+    Ref<ITfContext> pic;
+    if (composition_) {
+        comp_context_->AddRef();
+        *pic.put() = comp_context_;
+    } else {
+        FocusContext(pic);
+    }
+    Apply(pic.get(), r | PRIME_RESULT_STATE);
+}
+
+void TextService::ToggleEnabled()
+{
+    UiState ui;
+    GetUiState(&ui);
+    if (ui.ready)
+        SetEnabled(!ui.enabled);
+}
+
+void TextService::GetUiState(UiState *ui)
+{
+    memset(ui, 0, sizeof(*ui));
+    bool japanese = profile_ >= 0 &&
+                    PRIMARYLANGID(kProfiles[profile_].lang) == LANG_JAPANESE;
+    prime_method_info_t info = {};
+    {
+        CoreGuard g;
+        if (ctx_) {
+            prime_state_t st;
+            prime_context_get_state(ctx_, &st);
+            ui->ready = true;
+            ui->enabled = st.enabled;
+            if (st.method != PRIME_METHOD_NONE)
+                prime_engine_method_info(engine_->engine, st.method, &info);
+        }
+    }
+    WBuf w;
+    if (info.name && w.assign_utf8(info.name, strlen(info.name)))
+        lstrcpynW(ui->method, w.data, 32);
+    if (!ui->ready)
+        lstrcpynW(ui->indicator, L"!", 8);
+    else if (!ui->enabled)
+        lstrcpynW(ui->indicator, japanese ? L"A" : L"英", 8);
+    else if (info.indicator && w.assign_utf8(info.indicator, strlen(info.indicator)))
+        lstrcpynW(ui->indicator, w.data, 8);
+    else
+        lstrcpynW(ui->indicator, japanese ? L"あ" : L"中", 8);
+}
+
+void TextService::ShowMethodMenu(POINT pt)
+{
+    if (!ctx_ || !cand_)
+        return;
+    HWND owner = cand_->EnsureWindow();
+    HMENU menu = CreatePopupMenu();
+    if (!menu || !owner)
+        return;
+    uint32_t count, current;
+    {
+        CoreGuard g;
+        prime_state_t st;
+        prime_context_get_state(ctx_, &st);
+        current = st.enabled ? st.method : PRIME_METHOD_NONE;
+        count = prime_engine_method_count(engine_->engine);
+        for (uint32_t i = 0; i < count && i < 64; i++) {
+            prime_method_info_t info;
+            WBuf w;
+            if (prime_engine_method_info(engine_->engine, i, &info) == PRIME_OK && info.name &&
+                w.assign_utf8(info.name, strlen(info.name)))
+                AppendMenuW(menu, MF_STRING | (i == current ? MF_CHECKED : 0), 100 + i, w.data);
+        }
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (current == PRIME_METHOD_NONE ? MF_CHECKED : 0), 1,
+                profile_ >= 0 && PRIMARYLANGID(kProfiles[profile_].lang) == LANG_JAPANESE
+                    ? L"直接入力"
+                    : L"英文");
+    int cmd = (int)TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x,
+                                    pt.y, owner, nullptr);
+    DestroyMenu(menu);
+    if (cmd == 1) {
+        SetEnabled(false);
+    } else if (cmd >= 100 && (uint32_t)(cmd - 100) < count) {
+        {
+            CoreGuard g;
+            if (prime_context_set_method(ctx_, (uint32_t)(cmd - 100)) != PRIME_OK)
+                Log("cannot open method %d", cmd - 100);
+        }
+        SetEnabled(true);
+        Ref<ITfContext> pic;
+        if (FocusContext(pic))
+            Apply(pic.get(), PRIME_RESULT_UPDATE | PRIME_RESULT_STATE);
+        else
+            StateChanged();
+    }
+}
+
+/* ------------------------------------------------------------------ focus */
+
+bool TextService::FocusContext(Ref<ITfContext> &out)
+{
+    Ref<ITfDocumentMgr> dm;
+    return thread_mgr_ && SUCCEEDED(thread_mgr_->GetFocus(dm.put())) && dm &&
+           SUCCEEDED(dm->GetTop(out.put())) && out;
+}
+
+STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr *, ITfDocumentMgr *)
+{
+    /* Commit what is shown into the document that loses the focus, as the
+     * LVGL front end does when its target changes. */
+    FinishComposition(true);
+    if (cand_)
+        cand_->Hide();
+    return S_OK;
+}
+
+STDMETHODIMP TextService::OnSetThreadFocus()
+{
+    if (composition_)
+        RequestSync(comp_context_);
+    return S_OK;
+}
+
+STDMETHODIMP TextService::OnKillThreadFocus()
+{
+    if (cand_)
+        cand_->Hide();
+    return S_OK;
+}
+
+STDMETHODIMP TextService::OnSetFocus(BOOL)
+{
+    return S_OK;
+}
+
+/* ------------------------------------------------------------------- keys */
+
+static bool IsShift(WPARAM vk)
+{
+    return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT;
+}
+
+/* The character the key types with Shift, Caps Lock and AltGr only. */
+static uint32_t KeyText(UINT vk, UINT scan, const BYTE *ks)
+{
+    BYTE s[256] = {};
+    s[VK_SHIFT] = ks[VK_SHIFT];
+    s[VK_LSHIFT] = ks[VK_LSHIFT];
+    s[VK_RSHIFT] = ks[VK_RSHIFT];
+    s[VK_CAPITAL] = ks[VK_CAPITAL] & 1;
+    s[VK_NUMLOCK] = ks[VK_NUMLOCK] & 1;
+    if ((ks[VK_RMENU] & 0x80) && (ks[VK_LCONTROL] & 0x80))
+        s[VK_CONTROL] = s[VK_LCONTROL] = s[VK_MENU] = s[VK_RMENU] = 0x80;
+    WCHAR buf[8];
+    /* 4: do not change the keyboard state (dead keys), Windows 10 1607+. */
+    int n = ToUnicodeEx(vk, scan, s, buf, 8, 4, GetKeyboardLayout(0));
+    if (n == 1)
+        return buf[0];
+    if (n == 2 && buf[0] >= 0xd800 && buf[0] <= 0xdbff && buf[1] >= 0xdc00 && buf[1] <= 0xdfff)
+        return 0x10000 + ((buf[0] - 0xd800) << 10) + (buf[1] - 0xdc00);
+    return 0;
+}
+
+bool TextService::ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp)
+{
+    UINT vk = (UINT)wp & 0xff;
+    bool repeat = (lp >> 30) & 1;
+    if (IsShift(vk)) {
+        /* Not Ctrl+Shift / Alt+Shift (keyboard layout hotkeys). */
+        if (!repeat)
+            shift_armed_ = !(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000) &&
+                           !(GetKeyState(VK_LWIN) & 0x8000) && !(GetKeyState(VK_RWIN) & 0x8000);
+    } else {
+        shift_armed_ = false;
+    }
+    if (!ctx_ || !pic || prime_win32_is_modifier(vk) || KeyboardDisabled(pic))
+        return false;
+
+    BYTE ks[256];
+    if (!GetKeyboardState(ks))
+        return false;
+    UINT scan = (UINT)(lp >> 16) & 0xff;
+    prime_win32_key_t key = { vk, scan, ((lp >> 24) & 1) != 0, repeat, ks, KeyText(vk, scan, ks) };
+    prime_key_event_t ev;
+    if (!prime_win32_translate_key(&key, &ev))
+        return false;
+    prime_keymap_apply(&engine_->keymap, &ev);
+
+    uint32_t r = 0;
+    {
+        CoreGuard g;
+        prime_state_t st;
+        prime_context_get_state(ctx_, &st);
+        /* Off: only the IME keys reach the core (direct input). */
+        if (!st.enabled && ev.action != PRIME_ACTION_IME_TOGGLE &&
+            ev.action != PRIME_ACTION_METHOD_NEXT)
+            return false;
+        /* On error the context is unchanged and the key must not reach the
+         * application (prime_ime.h). */
+        if (prime_context_process_key(ctx_, &ev, &r) != PRIME_OK)
+            return true;
+    }
+    if (ev.action == PRIME_ACTION_IME_TOGGLE || ev.action == PRIME_ACTION_METHOD_NEXT)
+        r |= PRIME_RESULT_STATE;
+    Apply(pic, r);
+    return (r & PRIME_RESULT_CONSUMED) != 0;
+}
+
+bool TextService::ProcessKeyUp(ITfContext *pic, WPARAM wp, LPARAM)
+{
+    UINT vk = (UINT)wp & 0xff;
+    if (IsShift(vk)) {
+        bool tap = shift_armed_;
+        shift_armed_ = false;
+        if (tap && engine_ && engine_->shift_toggle && (!pic || !KeyboardDisabled(pic)))
+            ToggleEnabled();
+        return false; /* applications see the Shift release */
+    }
+    shift_armed_ = false;
+    bool eaten = (eaten_[vk >> 3] >> (vk & 7)) & 1;
+    eaten_[vk >> 3] &= (uint8_t)~(1u << (vk & 7));
+    return eaten;
+}
+
+/*
+ * TSF asks with OnTestKeyDown whether a key will be eaten before it calls
+ * OnKeyDown, but the core knows only after handling it. As Weasel does,
+ * the key is handled in OnTestKeyDown and the answer kept for the
+ * OnKeyDown that follows. Some applications send OnTestKeyDown twice
+ * (Word) or OnKeyDown alone; both work.
+ */
+STDMETHODIMP TextService::OnTestKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp, BOOL *eaten)
+{
+    pending_up_ = false;
+    if (pending_down_ && pending_down_vk_ == wp) {
+        *eaten = TRUE;
+        return S_OK;
+    }
+    pending_down_ = false;
+    bool e = ProcessKeyDown(pic, wp, lp);
+    *eaten = e;
+    if (e) {
+        pending_down_ = true;
+        pending_down_vk_ = wp;
+        eaten_[(wp & 0xff) >> 3] |= (uint8_t)(1u << (wp & 7));
+    }
+    return S_OK;
+}
+
+STDMETHODIMP TextService::OnKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp, BOOL *eaten)
+{
+    pending_up_ = false;
+    if (pending_down_ && pending_down_vk_ == wp) {
+        pending_down_ = false;
+        *eaten = TRUE;
+        return S_OK;
+    }
+    pending_down_ = false;
+    bool e = ProcessKeyDown(pic, wp, lp);
+    *eaten = e;
+    if (e)
+        eaten_[(wp & 0xff) >> 3] |= (uint8_t)(1u << (wp & 7));
+    return S_OK;
+}
+
+STDMETHODIMP TextService::OnTestKeyUp(ITfContext *pic, WPARAM wp, LPARAM lp, BOOL *eaten)
+{
+    pending_down_ = false;
+    if (pending_up_ && pending_up_vk_ == wp) {
+        *eaten = TRUE;
+        return S_OK;
+    }
+    pending_up_ = false;
+    bool e = ProcessKeyUp(pic, wp, lp);
+    *eaten = e;
+    if (e) {
+        pending_up_ = true;
+        pending_up_vk_ = wp;
+    }
+    return S_OK;
+}
+
+STDMETHODIMP TextService::OnKeyUp(ITfContext *pic, WPARAM wp, LPARAM lp, BOOL *eaten)
+{
+    pending_down_ = false;
+    if (pending_up_ && pending_up_vk_ == wp) {
+        pending_up_ = false;
+        *eaten = TRUE;
+        return S_OK;
+    }
+    pending_up_ = false;
+    *eaten = ProcessKeyUp(pic, wp, lp);
+    return S_OK;
+}
+
+STDMETHODIMP TextService::OnPreservedKey(ITfContext *, REFGUID, BOOL *eaten)
+{
+    *eaten = FALSE;
+    return S_OK;
+}
+
+/* ------------------------------------------------------------- candidates */
+
+void TextService::SelectCandidate(uint32_t index)
+{
+    if (!ctx_)
+        return;
+    uint32_t r = 0;
+    {
+        CoreGuard g;
+        if (prime_context_select_candidate(ctx_, index, &r) != PRIME_OK)
+            return;
+    }
+    if (composition_)
+        Apply(comp_context_, r);
+}
+
+/* ------------------------------------------------------- display attributes */
+
+STDMETHODIMP TextService::EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo **out)
+{
+    return CreateDisplayAttributeEnum(out);
+}
+
+STDMETHODIMP TextService::GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo **out)
+{
+    return CreateDisplayAttributeInfo(guid, out);
+}
+
+} // namespace prime_tsf

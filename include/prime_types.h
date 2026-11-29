@@ -130,6 +130,7 @@ typedef enum prime_key_source {
     PRIME_KEY_SOURCE_UEFI_TEXT_INPUT_EX,
     PRIME_KEY_SOURCE_UEFI_TEXT_INPUT,
     PRIME_KEY_SOURCE_SDL,
+    PRIME_KEY_SOURCE_WIN32, /* raw_scan: scan code | 0x100 extended, raw_char: VK */
 } prime_key_source_t;
 
 /* ------------------------------------------------------- logical actions */
