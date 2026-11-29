@@ -826,7 +826,7 @@ static uint32_t finish(prime_context_t *c, const char *tail, size_t len)
 {
     ph_state_t *s = S(c);
     if (!prime_buf_reserve(c->engine, &c->commit,
-                           s->selected.len + len + PRIME_PUNCT_OUT_MAX + 1))
+                           c->commit.len + s->selected.len + len + PRIME_PUNCT_OUT_MAX + 1))
         return PRIME_RESULT_CONSUMED | PRIME_RESULT_NOMEM;
     prime_ctx_commit_append(c, s->selected.data, s->selected.len);
     prime_ctx_commit_append(c, tail, len);
@@ -887,7 +887,8 @@ static uint32_t commit_current(prime_context_t *c)
     if (k->node < s->len) {
         size_t max_tail = (s->len - k->node) * PRIME_DICT_MAX_TEXT_LEN;
         if (!prime_buf_reserve(c->engine, &c->commit,
-                               s->selected.len + k->text_len + max_tail + PRIME_PUNCT_OUT_MAX + 1))
+                               c->commit.len + s->selected.len + k->text_len + max_tail +
+                                   PRIME_PUNCT_OUT_MAX + 1))
             return PRIME_RESULT_CONSUMED | PRIME_RESULT_NOMEM;
     }
     uint32_t r = ph_select(c, c->highlight);
@@ -967,7 +968,7 @@ static uint32_t ph_process_key(prime_context_t *c, const prime_key_event_t *ev, 
         if (is_code_char(c, ch)) {
             ph_state_t *s = state(c);
             if (!s)
-                return 0;
+                return PRIME_RESULT_NOMEM;
             append(s, (char)ch, false);
             update(c);
             return done;
@@ -1048,6 +1049,86 @@ static uint32_t ph_process_key(prime_context_t *c, const prime_key_event_t *ev, 
     return PRIME_RESULT_CONSUMED; /* other keys do nothing while composing */
 }
 
+/* ------------------------------------------------- failed calls (§6) */
+
+/*
+ * A call that runs out of memory leaves the context as it was (plan.md §6).
+ * The preedit and candidates follow from the input and the converted
+ * prefix, and every buffer only grows, so restoring them and recomputing
+ * always fits. The selected text is only appended to or cut, so restoring
+ * its length restores it. The context drops the commit text the call added.
+ */
+typedef struct ph_saved {
+    char input[PH_MAX_INPUT + 1];
+    char typed[PH_MAX_INPUT + 1];
+    uint32_t len, consumed, nundo;
+    size_t selected_len;
+    uint32_t highlight;
+    uint32_t punct_alt[sizeof(((prime_context_t *)0)->punct_alt) / sizeof(uint32_t)];
+} ph_saved_t;
+
+static void ph_save(prime_context_t *c, ph_saved_t *v)
+{
+    const ph_state_t *s = S(c);
+    memset(v, 0, sizeof(*v));
+    if (s) {
+        memcpy(v->input, s->input, sizeof(v->input));
+        memcpy(v->typed, s->typed, sizeof(v->typed));
+        v->len = s->len;
+        v->consumed = s->consumed;
+        v->nundo = s->nundo;
+        v->selected_len = s->selected.len;
+    }
+    v->highlight = c->highlight;
+    memcpy(v->punct_alt, c->punct_alt, sizeof(v->punct_alt));
+}
+
+/* The undo entries below nundo never change within a call. */
+static uint32_t ph_checked(prime_context_t *c, const ph_saved_t *v, uint32_t r)
+{
+    ph_state_t *s = S(c);
+    if (!c->oom && !(r & PRIME_RESULT_NOMEM))
+        return r;
+    memcpy(c->punct_alt, v->punct_alt, sizeof(v->punct_alt));
+    if (s) {
+        memcpy(s->input, v->input, sizeof(v->input));
+        memcpy(s->typed, v->typed, sizeof(v->typed));
+        s->len = v->len;
+        s->consumed = v->consumed;
+        s->nundo = v->nundo;
+        s->selected.len = v->selected_len;
+        if (s->len)
+            update(c);
+        else
+            prime_ctx_clear(c);
+    }
+    c->highlight = v->highlight;
+    c->oom = false;
+    return PRIME_RESULT_NOMEM;
+}
+
+static uint32_t ph_process_key_checked(prime_context_t *c, const prime_key_event_t *ev,
+                                       uint32_t ch)
+{
+    ph_saved_t v;
+    ph_save(c, &v);
+    return ph_checked(c, &v, ph_process_key(c, ev, ch));
+}
+
+static uint32_t ph_select_checked(prime_context_t *c, uint32_t index)
+{
+    ph_saved_t v;
+    ph_save(c, &v);
+    return ph_checked(c, &v, ph_select(c, index));
+}
+
+static uint32_t ph_commit_checked(prime_context_t *c)
+{
+    ph_saved_t v;
+    ph_save(c, &v);
+    return ph_checked(c, &v, ph_commit(c));
+}
+
 const prime_engine_class_t prime_phonetic_engine_class = {
     .name = "phonetic",
     .needs_dict = true,
@@ -1056,8 +1137,8 @@ const prime_engine_class_t prime_phonetic_engine_class = {
     .method_fini = ph_method_fini,
     .context_fini = ph_context_fini,
     .reset = ph_reset,
-    .process_key = ph_process_key,
-    .select = ph_select,
-    .commit = ph_commit,
+    .process_key = ph_process_key_checked,
+    .select = ph_select_checked,
+    .commit = ph_commit_checked,
     .resize_segment = NULL,
 };

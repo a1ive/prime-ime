@@ -11,18 +11,23 @@ static jp_frame_t *current(prime_context_t *c)
     return j ? &j->frames[j->active] : NULL;
 }
 
-uint32_t prime_context_get_reading_ranges(const prime_context_t *c, prime_reading_range_t *out,
-                                          uint32_t max)
+prime_status_t prime_context_get_reading_ranges(const prime_context_t *c,
+                                                prime_reading_range_t *out, uint32_t *count)
 {
+    uint32_t cap = *count;
+    *count = 0;
     if (!c->method || c->method->cls != &prime_japanese_engine_class || !c->estate)
-        return 0;
+        return PRIME_OK;
+    *count = c->seg_count;
+    if (cap < c->seg_count)
+        return PRIME_E_BUFFER_TOO_SMALL;
     const jp_context_t *j = c->estate;
     const jp_frame_t *f = &j->frames[j->active];
-    for (uint32_t i = 0; i < c->seg_count && i < max; ++i) {
+    for (uint32_t i = 0; i < c->seg_count; ++i) {
         out[i].begin = f->count ? f->segments[i].begin : 0;
         out[i].end = f->count ? f->segments[i].end : f->length;
     }
-    return c->seg_count;
+    return PRIME_OK;
 }
 
 static bool copy_word(prime_context_t *c, jp_frame_t *f, const jp_frame_t *old, jp_word_t *w)
@@ -282,7 +287,7 @@ static uint32_t process(prime_context_t *c, const prime_key_event_t *ev, uint32_
         return NO_MEMORY;
     uint32_t result = publish(c, f);
     if (result & PRIME_RESULT_NOMEM)
-        c->commit.len = 0;
+        c->commit.len = c->commit_mark; /* drop only what this call added */
     return result;
 }
 

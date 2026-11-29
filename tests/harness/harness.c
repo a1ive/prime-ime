@@ -260,11 +260,11 @@ static bool run_keys(harness_t *h, prime_context_t *ctx, const char *seq, size_t
 
     while (next_key(seq, len, &pos, &ev, &err)) {
         prime_keymap_apply(&h->keymap, &ev);
-        uint32_t r = prime_context_process_key(ctx, &ev);
-        if (r & PRIME_RESULT_NOMEM)
+        uint32_t r;
+        if (prime_context_process_key(ctx, &ev, &r) != PRIME_OK)
             return false;
         size_t clen;
-        const char *commit = prime_context_commit_text(ctx, &clen);
+        const char *commit = prime_context_peek_commit(ctx, &clen);
         if (clen)
             ed_append(ed, commit, clen);
         if (!(r & PRIME_RESULT_CONSUMED))
@@ -282,6 +282,7 @@ static bool run_keys(harness_t *h, prime_context_t *ctx, const char *seq, size_t
             if (clen)
                 printf("             commit \"%.*s\"\n", (int)clen, commit);
         }
+        prime_context_consume_commit(ctx, clen);
     }
     if (err) {
         fprintf(stderr, "bad key at offset %zu in \"%.*s\"\n", pos, (int)len, seq);
@@ -296,7 +297,7 @@ static prime_context_t *new_context(harness_t *h)
     if (prime_context_create(h->engine, &ctx) != PRIME_OK)
         return NULL;
     prime_context_set_method(ctx, h->method);
-    prime_context_set_enabled(ctx, true);
+    prime_context_set_enabled(ctx, true, NULL);
     return ctx;
 }
 
@@ -329,8 +330,10 @@ static void reading_ranges(prime_context_t *ctx, char *buf, size_t size)
 {
     prime_segment_t seg[PRIME_MAX_SEGMENTS];
     prime_reading_range_t ranges[PRIME_MAX_SEGMENTS];
-    uint32_t n = prime_context_get_reading_ranges(ctx, ranges, PRIME_MAX_SEGMENTS);
-    prime_context_get_segments(ctx, seg, PRIME_MAX_SEGMENTS);
+    uint32_t n = PRIME_MAX_SEGMENTS, nseg = PRIME_MAX_SEGMENTS;
+    if (prime_context_get_reading_ranges(ctx, ranges, &n) != PRIME_OK ||
+        prime_context_get_segments(ctx, seg, &nseg) != PRIME_OK || nseg != n)
+        n = 0;
     size_t pos = 0;
     buf[0] = 0;
     for (uint32_t i = 0; i < n; ++i) {

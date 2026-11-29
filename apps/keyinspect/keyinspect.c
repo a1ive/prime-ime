@@ -440,16 +440,19 @@ static bool key_hook(void *user, const prime_key_event_t *ev)
     if (!app.ime)
         return false;
 
-    uint32_t r = prime_context_process_key(app.ime, ev);
-    if (r & PRIME_RESULT_COMMIT) {
-        char text[256];
-        size_t n;
-        const char *c = prime_context_commit_text(app.ime, &n);
-        if (n >= sizeof(text))
-            n = sizeof(text) - 1;
+    uint32_t r;
+    if (prime_context_process_key(app.ime, ev, &r) != PRIME_OK)
+        return true; /* not handled and the context is unchanged: drop the key */
+    /* Committed text stays pending until it has been inserted. */
+    size_t n;
+    const char *c = prime_context_peek_commit(app.ime, &n);
+    char *text = n ? malloc(n + 1) : NULL;
+    if (text) {
         memcpy(text, c, n);
         text[n] = '\0';
         lv_textarea_add_text(app.textarea, text);
+        free(text);
+        prime_context_consume_commit(app.ime, n);
     }
     if (r & (PRIME_RESULT_UPDATE | PRIME_RESULT_COMMIT))
         update_ime();

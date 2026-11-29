@@ -14,7 +14,6 @@ struct prime_ime_ui {
     prime_engine_t *engine;
     prime_context_t *ctx;
     lv_obj_t *target;
-    bool commit_pending;
     const lv_font_t *font;
     uint32_t load_ms;
     void (*state_cb)(void *user);
@@ -197,7 +196,9 @@ static void refresh(prime_ime_ui_t *ui)
         prime_segment_t segs[PRIME_MAX_SEGMENTS];
         prime_state_t st;
         const char *pre = prime_context_preedit(ui->ctx, &plen);
-        uint32_t nseg = prime_context_get_segments(ui->ctx, segs, PRIME_MAX_SEGMENTS);
+        uint32_t nseg = PRIME_MAX_SEGMENTS;
+        if (prime_context_get_segments(ui->ctx, segs, &nseg) != PRIME_OK)
+            nseg = 0;
         prime_context_get_state(ui->ctx, &st);
         prime_textedit_set_preedit(ui->target, pre, plen, segs, nseg,
                                    st.cursor);
@@ -205,29 +206,32 @@ static void refresh(prime_ime_ui_t *ui)
     update_window(ui);
 }
 
-/* The core retains the commit until the next mutating call. If the editor
- * runs out of space, deliver the same bytes before accepting another key. */
+/* The core keeps committed text until it is consumed. Remove it only once
+ * the editor has inserted it; if the editor runs out of space, the same
+ * bytes are delivered before another key is accepted. */
 static bool deliver_commit(prime_ime_ui_t *ui)
 {
-    if (!ui->commit_pending)
-        return true;
     size_t n;
-    const char *text = prime_context_commit_text(ui->ctx, &n);
-    if (!prime_textedit_insert(ui->target, text, n))
+    const char *text = prime_context_peek_commit(ui->ctx, &n);
+    if (!n)
+        return true;
+    if (ui->target && !prime_textedit_insert(ui->target, text, n))
         return false;
-    ui->commit_pending = false;
+    prime_context_consume_commit(ui->ctx, n); /* no target: nowhere to type it */
     return true;
+}
+
+static bool commit_pending(const prime_ime_ui_t *ui)
+{
+    prime_state_t st;
+    prime_context_get_state(ui->ctx, &st);
+    return st.commit_pending != 0;
 }
 
 static bool apply(prime_ime_ui_t *ui, uint32_t r)
 {
-    if (r & PRIME_RESULT_NOMEM)
+    if ((r & PRIME_RESULT_COMMIT) && !deliver_commit(ui))
         return false;
-    if ((r & PRIME_RESULT_COMMIT) && ui->target) {
-        ui->commit_pending = true;
-        if (!deliver_commit(ui))
-            return false;
-    }
     if (r & (PRIME_RESULT_COMMIT | PRIME_RESULT_UPDATE | PRIME_RESULT_STATE))
         refresh(ui);
     if ((r & PRIME_RESULT_STATE) && ui->state_cb)
@@ -319,13 +323,15 @@ bool prime_ime_ui_set_target(prime_ime_ui_t *ui, lv_obj_t *textedit)
 
 bool prime_ime_ui_key(prime_ime_ui_t *ui, const prime_key_event_t *ev)
 {
-    if (ui->commit_pending) {
+    if (commit_pending(ui)) {
         if (!deliver_commit(ui))
             return true;
         refresh(ui);
     }
     uint32_t t0 = prime_platform_ticks_ms();
-    uint32_t r = prime_context_process_key(ui->ctx, ev);
+    uint32_t r;
+    if (prime_context_process_key(ui->ctx, ev, &r) != PRIME_OK)
+        return true; /* not handled and the context is unchanged: drop the key */
     if (ev->action == PRIME_ACTION_METHOD_NEXT) {
         /* A method's dictionary is read the first time it is selected. */
         prime_method_info_t info = { 0 };
@@ -339,14 +345,17 @@ bool prime_ime_ui_key(prime_ime_ui_t *ui, const prime_key_event_t *ev)
 
 bool prime_ime_ui_commit(prime_ime_ui_t *ui)
 {
-    if (ui->commit_pending) {
+    if (commit_pending(ui)) {
         if (!deliver_commit(ui))
             return false;
         refresh(ui);
     }
     if (!prime_ime_ui_composing(ui))
         return true;
-    return apply(ui, prime_context_commit(ui->ctx) | PRIME_RESULT_UPDATE);
+    uint32_t r;
+    if (prime_context_commit(ui->ctx, &r) != PRIME_OK)
+        return false;
+    return apply(ui, r | PRIME_RESULT_UPDATE);
 }
 
 void prime_ime_ui_set_state_cb(prime_ime_ui_t *ui, void (*cb)(void *user), void *user)
@@ -366,7 +375,7 @@ bool prime_ime_ui_composing(const prime_ime_ui_t *ui)
 {
     prime_state_t st;
     prime_context_get_state(ui->ctx, &st);
-    return ui->commit_pending || st.composing;
+    return st.commit_pending || st.composing;
 }
 
 uint32_t prime_ime_ui_method_count(const prime_ime_ui_t *ui)

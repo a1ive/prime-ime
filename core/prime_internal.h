@@ -17,6 +17,11 @@
 #define PRIME_PAGE_SIZE_MAX 9
 #define PRIME_PUNCT_OUT_MAX 16
 
+/* Engine-internal result flag: the call could not finish for lack of
+ * memory and left the context as it was. The context API turns it into
+ * PRIME_E_NOMEM (plan.md §6). */
+#define PRIME_RESULT_NOMEM 0x8000u
+
 typedef struct prime_method prime_method_t;
 
 /* Growable byte buffer allocated through the host. */
@@ -137,7 +142,9 @@ struct prime_context {
     bool enabled;
 
     prime_buf_t preedit;
-    prime_buf_t commit;
+    prime_buf_t commit;      /* committed text not yet taken (accumulates) */
+    size_t commit_mark;      /* commit.len when the current call began */
+    bool oom;                /* a prime_ctx_* helper failed to allocate in this call */
     prime_buf_t comments;
     prime_cand_t *cands;
     uint32_t cand_count, cand_cap;

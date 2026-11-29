@@ -242,6 +242,24 @@ SDL 的 11 组 CTest 全部通过：44313 项主机检查，倉頡 13、速成 9
 
 留待后续：倉頡词组（rime-cangjie 的 encoder 规则）、注音的台湾词汇（McBopomofo）与声调筛选、粵拼声调输入、CJK 扩展 B 的显示（Unifont Plane 2 只有 6586 个字形，需阶段二字体）、地区字形选择。
 
+## M5 准备：接口约定
+
+plan.md §6 新增三条接口约定，静态库 `include/prime_ime.h` 已按约定修改，Protocol 将沿用同样的语义。
+
+- **按键是否被消费**：修改状态的调用（`process_key`、`select_candidate`、`highlight_candidate`、`resize_segment`、`commit`、`reset`、`set_enabled`）返回 `prime_status_t`，成功时通过 `uint32_t *result` 写回结果标志。`PRIME_RESULT_NOMEM` 不再是公开标志，改为 `PRIME_E_NOMEM`；越界的候选序号返回 `PRIME_E_NOT_FOUND`。出错时 Context 不变，按键不得转给应用：IME 控件和 Keyboard Inspector 会丢弃该键。
+- **提交文本恰好取走一次**：提交文本在 Context 中累积，不再在下一次调用开头清空（此前一次修饰键就会清掉上一个键提交的文本）。新增 `prime_context_peek_commit` / `consume_commit` / `take_commit`，`prime_state_t.commit_pending` 报告待取字节数。IME 控件改为插入成功后才移除文本，Keyboard Inspector 不再把超过 255 字节的提交截断。
+- **缓冲区不足时重试**：`get_segments`、`get_reading_ranges` 改为全有或全无，容量不足时返回 `PRIME_E_BUFFER_TOO_SMALL` 并写回所需条数；getter 均无副作用。
+
+为验证"出错时 Context 不变"，新增故障注入测试 `check_atomic`：对 Table、Phonetic、日语引擎的 15 组按键序列，在每个按键的每一次分配处依次注入失败。返回 NOMEM 时，状态、预编辑、文节、全部候选与提示、待取提交文本都必须与调用前一致，不带故障重试后的结果必须与正常调用相同；未报告 NOMEM 时，结果也必须与正常调用相同。首次运行发现：
+
+- Phonetic 引擎首个按键分配状态失败时返回"未消费"，应用会收到原始字母；
+- Table、Phonetic 忽略预编辑、候选和提示的分配失败，调用报告成功，但候选不全或为空；
+- Table 输入成对引号时提交文本追加失败，引号丢失。
+
+修复方式：上下文辅助函数在分配失败时记录 `c->oom`；Table 与 Phonetic 在入口保存输入状态，失败时恢复并重新计算预编辑和候选。缓冲区只增不减，重新计算之前的状态一定放得下。Phonetic 预留提交缓冲区时计入已累积的文本，日语引擎回滚时只截掉本次调用新增的提交文本。临时关闭 Table 的回滚后，该测试报告 20 处失败。
+
+SDL 的 11 组 CTest 全部通过，共 46695 项主机检查；拼音整句评测仍为 97/98。UEFI x64 和 AArch64 构建均无警告。QEMU x64 的 Notepad 中依次用拼音和日语输入「我是中国人日本語」，提交文本只插入一次。
+
 ## 下一步：M5 EFI Protocol
 
 PrimeDxe.efi、Protocol Client、静态与共享引擎验证及用户词典写入策略。

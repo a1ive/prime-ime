@@ -457,45 +457,125 @@ static void t_free_file(void *u, void *p)
     free(p);
 }
 
+/* A context call's status and result flags in one value for CHECKs. */
+#define T_NOMEM 0x10000u
+#define T_ERROR 0x20000u
+
+static uint32_t t_res(prime_status_t st, uint32_t r)
+{
+    return st == PRIME_OK ? r : st == PRIME_E_NOMEM ? T_NOMEM : T_ERROR;
+}
+
+static uint32_t t_key(prime_context_t *c, const prime_key_event_t *ev)
+{
+    uint32_t r;
+    prime_status_t st = prime_context_process_key(c, ev, &r);
+    return t_res(st, r);
+}
+
+static uint32_t t_select(prime_context_t *c, uint32_t index)
+{
+    uint32_t r;
+    prime_status_t st = prime_context_select_candidate(c, index, &r);
+    return t_res(st, r);
+}
+
+static uint32_t t_highlight(prime_context_t *c, uint32_t index)
+{
+    uint32_t r;
+    prime_status_t st = prime_context_highlight_candidate(c, index, &r);
+    return t_res(st, r);
+}
+
+static uint32_t t_resize(prime_context_t *c, int delta)
+{
+    uint32_t r;
+    prime_status_t st = prime_context_resize_segment(c, delta, &r);
+    return t_res(st, r);
+}
+
+static uint32_t t_commit(prime_context_t *c)
+{
+    uint32_t r;
+    prime_status_t st = prime_context_commit(c, &r);
+    return t_res(st, r);
+}
+
+static uint32_t t_reset(prime_context_t *c)
+{
+    uint32_t r;
+    prime_status_t st = prime_context_reset(c, &r);
+    return t_res(st, r);
+}
+
+static uint32_t t_enable(prime_context_t *c, bool on)
+{
+    uint32_t r;
+    prime_status_t st = prime_context_set_enabled(c, on, &r);
+    return t_res(st, r);
+}
+
+/* Take all pending commit text. */
+static const char *t_taken(prime_context_t *c)
+{
+    static char buf[256];
+    size_t n = sizeof(buf) - 1;
+    if (prime_context_take_commit(c, buf, &n) != PRIME_OK)
+        n = 0;
+    buf[n] = '\0';
+    return buf;
+}
+
+/* The next key of a sequence (harness syntax subset), mapped by km. */
+static bool next_event(const prime_keymap_t *km, const char *keys, size_t *pos,
+                       prime_key_event_t *ev)
+{
+    size_t len = strlen(keys);
+    if (*pos >= len)
+        return false;
+    memset(ev, 0, sizeof(*ev));
+    if (keys[*pos] == '{') {
+        const char *close = strchr(keys + *pos, '}');
+        prime_key_binding_t b;
+        CHECK(close && prime_key_binding_parse(keys + *pos + 1,
+                                               (size_t)(close - keys - *pos - 1),
+                                               &b) == PRIME_OK);
+        if (!close)
+            return false;
+        *pos = (size_t)(close - keys) + 1;
+        ev->key = b.key;
+        ev->mods = b.mods;
+        ev->code = b.code;
+        ev->text = b.key == PRIME_KEY_CHAR ? b.code : b.key == PRIME_KEY_SPACE ? ' ' : 0;
+    } else {
+        uint32_t cp;
+        *pos += prime_utf8_decode(keys + *pos, len - *pos, &cp);
+        ev->key = cp == ' ' ? PRIME_KEY_SPACE : PRIME_KEY_CHAR;
+        ev->text = cp;
+        ev->code = cp >= 'A' && cp <= 'Z' ? cp + 32 : cp;
+        ev->mods = cp >= 'A' && cp <= 'Z' ? PRIME_MOD_SHIFT : 0;
+    }
+    prime_keymap_apply(km, ev);
+    return true;
+}
+
 /* Type a key sequence (harness syntax subset) into an "editor" string. */
 static void type(prime_context_t *ctx, const prime_keymap_t *km, const char *keys, char *out,
                  size_t size)
 {
-    size_t pos = 0, len = strlen(keys), olen = strlen(out);
+    size_t pos = 0, olen = strlen(out);
+    prime_key_event_t ev;
 
-    while (pos < len) {
-        prime_key_event_t ev;
-        memset(&ev, 0, sizeof(ev));
-        if (keys[pos] == '{') {
-            const char *close = strchr(keys + pos, '}');
-            prime_key_binding_t b;
-            CHECK(close && prime_key_binding_parse(keys + pos + 1,
-                                                   (size_t)(close - keys - pos - 1),
-                                                   &b) == PRIME_OK);
-            if (!close)
-                return;
-            pos = (size_t)(close - keys) + 1;
-            ev.key = b.key;
-            ev.mods = b.mods;
-            ev.code = b.code;
-            ev.text = b.key == PRIME_KEY_CHAR ? b.code : b.key == PRIME_KEY_SPACE ? ' ' : 0;
-        } else {
-            uint32_t cp;
-            pos += prime_utf8_decode(keys + pos, len - pos, &cp);
-            ev.key = cp == ' ' ? PRIME_KEY_SPACE : PRIME_KEY_CHAR;
-            ev.text = cp;
-            ev.code = cp >= 'A' && cp <= 'Z' ? cp + 32 : cp;
-            ev.mods = cp >= 'A' && cp <= 'Z' ? PRIME_MOD_SHIFT : 0;
-        }
-        prime_keymap_apply(km, &ev);
-        uint32_t r = prime_context_process_key(ctx, &ev);
+    while (next_event(km, keys, &pos, &ev)) {
+        uint32_t r = t_key(ctx, &ev);
         size_t clen;
-        const char *c = prime_context_commit_text(ctx, &clen);
+        const char *c = prime_context_peek_commit(ctx, &clen);
         CHECK(!clen == !(r & PRIME_RESULT_COMMIT));
         if (olen + clen < size) {
             memcpy(out + olen, c, clen);
             olen += clen;
         }
+        prime_context_consume_commit(ctx, clen);
         if (!(r & PRIME_RESULT_CONSUMED)) {
             if (ev.text >= 0x20 && olen + 4 < size)
                 olen += prime_utf8_encode(ev.text, out + olen);
@@ -511,7 +591,8 @@ static const char *run(prime_context_t *ctx, const prime_keymap_t *km, const cha
 {
     static char out[256];
     out[0] = '\0';
-    prime_context_reset(ctx);
+    prime_context_reset(ctx, NULL);
+    t_taken(ctx); /* drop text an earlier direct call left pending */
     type(ctx, km, keys, out, sizeof(out));
     return out;
 }
@@ -542,6 +623,86 @@ static const char *page(prime_context_t *ctx)
                               (int)c[i].comment_len, c[i].comment);
     }
     return buf;
+}
+
+/* Everything an application can observe about a context, as text. */
+static void snapshot(prime_context_t *ctx, char *buf, size_t size)
+{
+    prime_state_t st;
+    size_t n, len;
+    prime_context_get_state(ctx, &st);
+    n = (size_t)snprintf(buf, size, "on=%d m=%u n=%u hl=%u seg=%u f=%u cur=%u pend=%zu|",
+                         st.enabled, st.method, st.candidate_count, st.highlight,
+                         st.segment_count, st.focus_segment, st.cursor, st.commit_pending);
+    const char *p = prime_context_preedit(ctx, &len);
+    n += (size_t)snprintf(buf + n, size - n, "%.*s|", (int)len, p);
+    prime_segment_t seg[PRIME_MAX_SEGMENTS];
+    uint32_t ns = PRIME_MAX_SEGMENTS;
+    CHECK(prime_context_get_segments(ctx, seg, &ns) == PRIME_OK);
+    for (uint32_t i = 0; i < ns && n < size; i++)
+        n += (size_t)snprintf(buf + n, size - n, "%u+%u/%u ", seg[i].start, seg[i].length,
+                              seg[i].status);
+    p = prime_context_peek_commit(ctx, &len);
+    if (n < size)
+        n += (size_t)snprintf(buf + n, size - n, "|%.*s|", (int)len, p);
+    prime_candidate_t c[16];
+    for (uint32_t first = 0; first < st.candidate_count && n < size; first += 16) {
+        uint32_t k = prime_context_get_candidates(ctx, first, c, 16);
+        for (uint32_t i = 0; i < k && n < size; i++)
+            n += (size_t)snprintf(buf + n, size - n, "%.*s~%.*s ", (int)c[i].text_len,
+                                  c[i].text, (int)c[i].comment_len, c[i].comment);
+    }
+}
+
+/*
+ * plan.md §6: a call that fails leaves the context unchanged, and retrying
+ * it gives what an undisturbed call gives. For every key of keys, fail each
+ * allocation the key makes in turn.
+ */
+static void check_atomic(prime_engine_t *e, const prime_keymap_t *km, const char *keys)
+{
+    static char before[16384], after[16384], clean[16384];
+    char out[256];
+    size_t start = 0, end = 0;
+    prime_key_event_t ev;
+
+    while (next_event(km, keys, &end, &ev)) {
+        char prefix[256];
+        CHECK(start < sizeof(prefix));
+        memcpy(prefix, keys, start);
+        prefix[start] = '\0';
+        for (int k = -1;; k++) {
+            prime_context_t *ctx;
+            if (prime_context_create(e, &ctx) != PRIME_OK)
+                break;
+            prime_context_set_enabled(ctx, true, NULL);
+            out[0] = '\0';
+            type(ctx, km, prefix, out, sizeof(out));
+            snapshot(ctx, before, sizeof(before));
+            fail_after = k;
+            uint32_t r = t_key(ctx, &ev);
+            bool reached = k >= 0 && fail_after == -1;
+            fail_after = -1;
+            if (k < 0) {
+                snapshot(ctx, clean, sizeof(clean)); /* undisturbed */
+            } else if (r == T_NOMEM) {
+                snapshot(ctx, after, sizeof(after));
+                CHECK_STR(after, before);
+                CHECK(t_key(ctx, &ev) != T_NOMEM);
+                snapshot(ctx, after, sizeof(after));
+                CHECK_STR(after, clean);
+            } else {
+                /* A failure the call recovered from must not show. */
+                CHECK(r != T_ERROR);
+                snapshot(ctx, after, sizeof(after));
+                CHECK_STR(after, clean);
+            }
+            prime_context_destroy(ctx);
+            if (k >= 0 && !reached)
+                break; /* the key made fewer than k + 1 allocations */
+        }
+        start = end;
+    }
 }
 
 void test_ime(void)
@@ -585,7 +746,7 @@ void test_ime(void)
 
     /* Off: everything passes through. */
     CHECK_STR(run(ctx, &km, "ab,"), "ab,");
-    CHECK(prime_context_set_enabled(ctx, true) == PRIME_RESULT_STATE);
+    CHECK(t_enable(ctx, true) == PRIME_RESULT_STATE);
 
     /* Exact candidates first, then completions by cost with the rest of the
      * code as a hint; duplicates of exact matches are dropped. */
@@ -595,7 +756,10 @@ void test_ime(void)
     prime_context_get_state(ctx, &st);
     CHECK(st.composing && st.candidate_count == 8 && st.page_size == 3 && st.page_start == 0);
     prime_segment_t seg;
-    CHECK(prime_context_get_segments(ctx, &seg, 1) == 1);
+    uint32_t nseg = 0;
+    CHECK(prime_context_get_segments(ctx, &seg, &nseg) == PRIME_E_BUFFER_TOO_SMALL && nseg == 1);
+    nseg = 1;
+    CHECK(prime_context_get_segments(ctx, &seg, &nseg) == PRIME_OK && nseg == 1);
     CHECK(seg.start == 0 && seg.length == 1 && seg.status == PRIME_SEGMENT_INPUT);
 
     CHECK_STR(run(ctx, &km, "a "), "工");
@@ -655,22 +819,44 @@ void test_ime(void)
 
     /* Direct API. */
     run(ctx, &km, "a");
-    CHECK(prime_context_highlight_candidate(ctx, 4) == PRIME_RESULT_UPDATE);
+    CHECK(t_highlight(ctx, 4) == PRIME_RESULT_UPDATE);
+    CHECK(t_highlight(ctx, 99) == T_ERROR);
     prime_context_get_state(ctx, &st);
     CHECK(st.highlight == 4 && st.page_start == 3);
-    uint32_t r = prime_context_select_candidate(ctx, 1);
-    CHECK(r & PRIME_RESULT_COMMIT);
-    size_t clen;
-    const char *ct = prime_context_commit_text(ctx, &clen);
-    CHECK(clen == strlen("戈") && memcmp(ct, "戈", clen) == 0);
-    CHECK(prime_context_select_candidate(ctx, 0) == 0); /* nothing composed */
+    CHECK(t_select(ctx, 1) & PRIME_RESULT_COMMIT);
+    CHECK(t_select(ctx, 0) == T_ERROR); /* nothing composed */
+    /* Commit text accumulates across calls (a modifier key, a method switch,
+     * more typing) until it is taken, exactly once. */
+    prime_key_event_t shift = { .key = PRIME_KEY_MODIFIER, .mods = PRIME_MOD_SHIFT };
+    prime_key_event_t ka = { .key = PRIME_KEY_CHAR, .code = 'a', .text = 'a' };
+    prime_key_event_t kb = { .key = PRIME_KEY_CHAR, .code = 'b', .text = 'b' };
+    prime_keymap_apply(&km, &ka);
+    prime_keymap_apply(&km, &kb);
+    prime_context_get_state(ctx, &st);
+    CHECK(st.commit_pending == strlen("戈"));
+    CHECK(t_key(ctx, &shift) == 0);
+    CHECK(prime_context_set_method(ctx, 0) == PRIME_OK);
+    CHECK(t_key(ctx, &ka) & PRIME_RESULT_CONSUMED);
+    CHECK(t_key(ctx, &kb) & PRIME_RESULT_CONSUMED);
+    CHECK(t_commit(ctx) == (PRIME_RESULT_CONSUMED | PRIME_RESULT_COMMIT | PRIME_RESULT_UPDATE));
+    char small[4];
+    size_t clen = sizeof(small);
+    CHECK(prime_context_take_commit(ctx, small, &clen) == PRIME_E_BUFFER_TOO_SMALL);
+    CHECK(clen == strlen("戈ab"));
+    CHECK_STR(t_taken(ctx), "戈ab");
+    CHECK_STR(t_taken(ctx), "");
+    clen = 0;
+    CHECK(prime_context_take_commit(ctx, NULL, &clen) == PRIME_OK && clen == 0);
+    /* Peek and consume part of it. */
     run(ctx, &km, "ab");
-    CHECK(prime_context_commit(ctx) & PRIME_RESULT_COMMIT);
-    ct = prime_context_commit_text(ctx, &clen);
+    CHECK(t_commit(ctx) & PRIME_RESULT_COMMIT);
+    const char *ct = prime_context_peek_commit(ctx, &clen);
     CHECK(clen == 2 && memcmp(ct, "ab", 2) == 0);
+    prime_context_consume_commit(ctx, 1);
+    CHECK_STR(t_taken(ctx), "b");
     run(ctx, &km, "ab");
-    CHECK(prime_context_resize_segment(ctx, 1) == 0);
-    CHECK(prime_context_reset(ctx) == PRIME_RESULT_UPDATE);
+    CHECK(t_resize(ctx, 1) == 0);
+    CHECK(t_reset(ctx) == PRIME_RESULT_UPDATE);
     CHECK_STR(preedit(ctx), "");
     CHECK(prime_context_set_method(ctx, 5) == PRIME_E_NOT_FOUND);
 
@@ -682,7 +868,14 @@ void test_ime(void)
     ev.text = 'c';
     ev.mods = PRIME_MOD_CTRL;
     prime_keymap_apply(&km, &ev);
-    CHECK(prime_context_process_key(ctx, &ev) == 0);
+    CHECK(t_key(ctx, &ev) == 0);
+
+    /* A failed call changes nothing; its retry matches an undisturbed call. */
+    check_atomic(e, &km, "abcdb ");
+    check_atomic(e, &km, "a=3");
+    check_atomic(e, &km, "\"a,\"");
+    check_atomic(e, &km, "ab{Enter}");
+    check_atomic(e, &km, "ab{F12}");
 
     CHECK(prime_engine_destroy(e) == PRIME_E_BUSY);
     prime_context_destroy(ctx);
@@ -723,7 +916,7 @@ void test_ime(void)
     CHECK(prime_engine_open_method(e, 0) == PRIME_E_NOT_FOUND);
     CHECK(g_dict_reads == 2); /* not retried */
     prime_key_event_t next = { .action = PRIME_ACTION_METHOD_NEXT };
-    CHECK(prime_context_process_key(ctx, &next) & PRIME_RESULT_CONSUMED);
+    CHECK(t_key(ctx, &next) & PRIME_RESULT_CONSUMED);
     prime_context_get_state(ctx, &st);
     CHECK(st.method == 1);
     CHECK_STR(run(ctx, &km, "b "), "了");
@@ -739,7 +932,7 @@ void test_ime(void)
                                        "[preedit]\na = 日\nb = 月\nc = 金\nU+3B = ；\n"),
                                   dict, dsize) == PRIME_OK);
     CHECK(prime_context_create(e, &ctx) == PRIME_OK);
-    prime_context_set_enabled(ctx, true);
+    prime_context_set_enabled(ctx, true, NULL);
     CHECK_STR(run(ctx, &km, "ab"), "");
     CHECK_STR(preedit(ctx), "日月");
     CHECK(strstr(page(ctx), "基~金") != NULL);
@@ -759,7 +952,7 @@ void test_ime(void)
                                            "[table]\nextended_charset = false\n"),
                                       edict, esize) == PRIME_OK);
         CHECK(prime_context_create(e, &ctx) == PRIME_OK);
-        prime_context_set_enabled(ctx, true);
+        prime_context_set_enabled(ctx, true, NULL);
         run(ctx, &km, "a");
         CHECK_STR(page(ctx), "工 节~b");
         prime_context_destroy(ctx);
@@ -1028,24 +1221,26 @@ void test_japanese(void)
     for (int at = 0; at < 32; ++at) {
         prime_context_t *ctx;
         CHECK(prime_context_create(engine, &ctx) == PRIME_OK);
-        prime_context_set_enabled(ctx, true);
+        prime_context_set_enabled(ctx, true, NULL);
         run(ctx, &km, "ai");
         fail_after = at;
-        uint32_t r = prime_context_process_key(ctx, &convert);
+        uint32_t r = t_key(ctx, &convert);
         fail_after = -1;
-        if (r & PRIME_RESULT_NOMEM) {
+        if (r == T_NOMEM) {
             ++failures;
             CHECK_STR(preedit(ctx), "あい");
-            r = prime_context_process_key(ctx, &convert);
+            r = t_key(ctx, &convert);
         }
         CHECK((r & PRIME_RESULT_UPDATE) != 0);
         CHECK_STR(preedit(ctx), "XY");
         prime_reading_range_t ranges[2];
-        CHECK(prime_context_get_reading_ranges(ctx, ranges, 2) == 2);
+        uint32_t nr = 2;
+        CHECK(prime_context_get_reading_ranges(ctx, ranges, &nr) == PRIME_OK && nr == 2);
         CHECK(ranges[0].begin == 0 && ranges[0].end == 1 && ranges[1].end == 2);
-        CHECK(prime_context_resize_segment(ctx, INT32_MAX) == PRIME_RESULT_CONSUMED);
-        CHECK(prime_context_resize_segment(ctx, 1) & PRIME_RESULT_UPDATE);
-        CHECK(prime_context_get_reading_ranges(ctx, ranges, 2) == 1);
+        CHECK(t_resize(ctx, INT32_MAX) == PRIME_RESULT_CONSUMED);
+        CHECK(t_resize(ctx, 1) & PRIME_RESULT_UPDATE);
+        nr = 2;
+        CHECK(prime_context_get_reading_ranges(ctx, ranges, &nr) == PRIME_OK && nr == 1);
         /* Every POS pair is a boundary, so XY cannot form one segment. */
         CHECK_STR(preedit(ctx), "Z");
         prime_candidate_t cands[8];
@@ -1053,11 +1248,16 @@ void test_japanese(void)
         for (uint32_t i = 0; i < ncands; ++i)
             CHECK(!(cands[i].text_len == 2 && !memcmp(cands[i].text, "XY", 2)));
         CHECK(ncands == 2); /* Z, あい */
-        CHECK(prime_context_resize_segment(ctx, -1) & PRIME_RESULT_UPDATE);
+        CHECK(t_resize(ctx, -1) & PRIME_RESULT_UPDATE);
         CHECK_STR(preedit(ctx), "XY");
         prime_context_destroy(ctx);
     }
     CHECK(failures > 0);
+
+    /* A failed call changes nothing; its retry matches an undisturbed call. */
+    check_atomic(engine, &km, "ai{Space}{Shift+Right}{Shift+Left}{Space}{Enter}");
+    check_atomic(engine, &km, "ai{Space}{Right}2a{F7}{Enter}");
+    check_atomic(engine, &km, "ai{F8}{Esc}{Backspace}i{Enter}");
 
     /* Editor keys must not reach the application while composing. */
     static const prime_key_t editor_keys[] = {PRIME_KEY_DELETE, PRIME_KEY_HOME, PRIME_KEY_TAB,
@@ -1065,17 +1265,17 @@ void test_japanese(void)
     for (int converted = 0; converted < 2; ++converted) {
         prime_context_t *ctx;
         CHECK(prime_context_create(engine, &ctx) == PRIME_OK);
-        prime_context_set_enabled(ctx, true);
+        prime_context_set_enabled(ctx, true, NULL);
         run(ctx, &km, "ai");
         if (converted)
-            prime_context_process_key(ctx, &convert);
+            prime_context_process_key(ctx, &convert, NULL);
         const char *before = converted ? "XY" : "あい";
         for (size_t i = 0; i < sizeof(editor_keys) / sizeof(*editor_keys); ++i) {
             prime_key_event_t ev = {.key = editor_keys[i]};
             prime_keymap_apply(&km, &ev);
             if (converted && ev.action == PRIME_ACTION_SEGMENT_PREV)
                 continue; /* handled: moves the focus */
-            CHECK(prime_context_process_key(ctx, &ev) & PRIME_RESULT_CONSUMED);
+            CHECK(t_key(ctx, &ev) & PRIME_RESULT_CONSUMED);
             CHECK_STR(preedit(ctx), before);
         }
         prime_context_destroy(ctx);
@@ -1132,39 +1332,38 @@ void test_phonetic(void)
                                        "abbreviation_initials = abcd\n"),
                                   pdict, psize) == PRIME_OK); /* bad option: ignored */
     CHECK(prime_context_create(e, &ctx) == PRIME_OK);
-    prime_context_set_enabled(ctx, true);
+    prime_context_set_enabled(ctx, true, NULL);
 
     /* Fail a partial selection, then fail the final commit. Both must be
      * retryable with the original candidate and no duplicate output. */
     run(ctx, &km, "zhongguoren");
     fail_after = 0;
-    CHECK(prime_context_select_candidate(ctx, 1) & PRIME_RESULT_NOMEM);
+    CHECK(t_select(ctx, 1) == T_NOMEM);
     CHECK_STR(preedit(ctx), "zhong guo ren");
     CHECK_STR(page(ctx), "中国人 中国 中");
-    CHECK(prime_context_select_candidate(ctx, 1) & PRIME_RESULT_UPDATE);
+    CHECK(t_select(ctx, 1) & PRIME_RESULT_UPDATE);
     fail_after = 0;
-    CHECK(prime_context_select_candidate(ctx, 0) & PRIME_RESULT_NOMEM);
+    CHECK(t_select(ctx, 0) == T_NOMEM);
     CHECK_STR(preedit(ctx), "中国ren");
-    size_t pending;
-    prime_context_commit_text(ctx, &pending);
-    CHECK(pending == 0);
+    prime_context_get_state(ctx, &st);
+    CHECK(st.commit_pending == 0);
     fail_after = 0;
-    CHECK(prime_context_set_enabled(ctx, false) & PRIME_RESULT_NOMEM);
+    CHECK(t_enable(ctx, false) == T_NOMEM);
     prime_context_get_state(ctx, &st);
     CHECK(st.enabled && st.composing);
-    CHECK(prime_context_select_candidate(ctx, 0) & PRIME_RESULT_COMMIT);
-    CHECK_STR(prime_context_commit_text(ctx, &pending), "中国人");
+    CHECK(t_select(ctx, 0) & PRIME_RESULT_COMMIT);
+    CHECK_STR(t_taken(ctx), "中国人");
 
     run(ctx, &km, "zhongguoren{Down}");
     prime_key_event_t comma = { .key = PRIME_KEY_CHAR, .code = ',', .text = ',' };
     prime_keymap_apply(&km, &comma);
     fail_after = 0;
-    CHECK(prime_context_process_key(ctx, &comma) & PRIME_RESULT_NOMEM);
+    CHECK(t_key(ctx, &comma) == T_NOMEM);
     CHECK_STR(preedit(ctx), "zhong guo ren");
     prime_context_get_state(ctx, &st);
     CHECK(st.highlight == 1);
-    CHECK(prime_context_process_key(ctx, &comma) & PRIME_RESULT_COMMIT);
-    CHECK_STR(prime_context_commit_text(ctx, &pending), "中国人，");
+    CHECK(t_key(ctx, &comma) & PRIME_RESULT_COMMIT);
+    CHECK_STR(t_taken(ctx), "中国人，");
 
     /* Sentence first, then words by input length and cost; syllable
      * boundaries of the best path in the preedit. */
@@ -1187,7 +1386,8 @@ void test_phonetic(void)
     CHECK_STR(run(ctx, &km, "zhongguoren2"), "");
     CHECK_STR(preedit(ctx), "中国ren");
     prime_segment_t seg[4];
-    CHECK(prime_context_get_segments(ctx, seg, 4) == 2);
+    uint32_t nseg = 4;
+    CHECK(prime_context_get_segments(ctx, seg, &nseg) == PRIME_OK && nseg == 2);
     CHECK(seg[0].start == 0 && seg[0].length == 6 && seg[0].status == PRIME_SEGMENT_CONVERTED);
     CHECK(seg[1].start == 6 && seg[1].length == 3 && seg[1].status == PRIME_SEGMENT_INPUT);
     CHECK_STR(page(ctx), "人");
@@ -1232,7 +1432,7 @@ void test_phonetic(void)
     CHECK_STR(run(ctx, &km, "zhongguoren2,"), "中国人，");
     CHECK_STR(run(ctx, &km, "'"), "'"); /* not composing, no [punct] entry */
     CHECK_STR(run(ctx, &km, "ni{F12}"), "ni");
-    prime_context_set_enabled(ctx, true);
+    prime_context_set_enabled(ctx, true, NULL);
     CHECK_STR(run(ctx, &km, "a{Backspace}"), "");
     CHECK_STR(preedit(ctx), "");
 
@@ -1253,14 +1453,21 @@ void test_phonetic(void)
 
     /* Direct API. */
     run(ctx, &km, "zhongguoren");
-    CHECK(prime_context_select_candidate(ctx, 1) == (PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE));
-    CHECK(prime_context_select_candidate(ctx, 0) & PRIME_RESULT_COMMIT);
-    size_t clen;
-    const char *ct = prime_context_commit_text(ctx, &clen);
-    CHECK(clen == strlen("中国人") && memcmp(ct, "中国人", clen) == 0);
+    CHECK(t_select(ctx, 1) == (PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE));
+    CHECK(t_select(ctx, 0) & PRIME_RESULT_COMMIT);
+    CHECK_STR(t_taken(ctx), "中国人");
     run(ctx, &km, "nihao");
-    CHECK(prime_context_commit(ctx) & PRIME_RESULT_COMMIT);
-    CHECK(prime_context_resize_segment(ctx, 1) == 0);
+    CHECK(t_commit(ctx) & PRIME_RESULT_COMMIT);
+    CHECK(t_resize(ctx, 1) == 0);
+
+    /* A failed call changes nothing; its retry matches an undisturbed call. */
+    check_atomic(e, &km, "zhongguoren2,");
+    check_atomic(e, &km, "zhongguoren{Down} ");
+    check_atomic(e, &km, "xi'an{Enter}");
+    check_atomic(e, &km, "zhongguoren2{Backspace}{Backspace}");
+    check_atomic(e, &km, "nihaoA");
+    check_atomic(e, &km, "ni{F12}");
+    check_atomic(e, &km, "zg{F11}a ");
 
     prime_context_destroy(ctx);
     CHECK(prime_engine_destroy(e) == PRIME_OK);

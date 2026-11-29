@@ -505,9 +505,33 @@ void prime_context_destroy(prime_context_t *c)
     e->context_count--;
 }
 
+/* Calls that change the context: remember where this call's commit text
+ * starts, so a failed call can drop exactly what it added. */
 static void begin_call(prime_context_t *c)
 {
-    c->commit.len = 0;
+    c->commit_mark = c->commit.len;
+    c->oom = false;
+}
+
+/*
+ * Turn an engine result into the public contract (plan.md §6): an engine
+ * that ran out of memory left its state as it was; drop the commit text the
+ * call added and report PRIME_E_NOMEM with no result flags.
+ */
+static prime_status_t end_call(prime_context_t *c, uint32_t r, uint32_t *result)
+{
+    if (r & PRIME_RESULT_NOMEM) {
+        c->commit.len = c->commit_mark;
+        if (result)
+            *result = 0;
+        return PRIME_E_NOMEM;
+    }
+    r &= ~PRIME_RESULT_COMMIT;
+    if (c->commit.len > c->commit_mark)
+        r |= PRIME_RESULT_COMMIT;
+    if (result)
+        *result = r;
+    return PRIME_OK;
 }
 
 static bool composing(const prime_context_t *c)
@@ -525,17 +549,28 @@ static void engine_reset(prime_context_t *c)
 /* Update last_char from what this call produced. */
 static void track_last_char(prime_context_t *c, uint32_t result, uint32_t ch)
 {
-    if (result & PRIME_RESULT_COMMIT) {
+    if (result & PRIME_RESULT_NOMEM)
+        return;
+    if (c->commit.len > c->commit_mark) {
         size_t n = c->commit.len;
-        if (n) {
-            size_t l = prime_utf8_prev_len(c->commit.data, n);
-            prime_utf8_decode(c->commit.data + n - l, l, &c->last_char);
-        }
+        size_t l = prime_utf8_prev_len(c->commit.data, n);
+        prime_utf8_decode(c->commit.data + n - l, l, &c->last_char);
     } else {
         /* Passed through: the application typed ch. Consumed: the key
          * started or edited a composition. */
         c->last_char = (result & PRIME_RESULT_CONSUMED) ? 0 : ch;
     }
+}
+
+/* Switch to a method that is already open (discarding any composition). */
+static void switch_method(prime_context_t *c, uint32_t index)
+{
+    engine_reset(c);
+    if (c->method && c->method->cls->context_fini)
+        c->method->cls->context_fini(c);
+    c->method_index = index;
+    c->method = c->engine->methods[index];
+    memset(c->punct_alt, 0, sizeof(c->punct_alt));
 }
 
 prime_status_t prime_context_set_method(prime_context_t *c, uint32_t index)
@@ -544,19 +579,13 @@ prime_status_t prime_context_set_method(prime_context_t *c, uint32_t index)
     if (st != PRIME_OK)
         return st; /* keep the current method */
     begin_call(c);
-    engine_reset(c);
-    if (c->method && c->method->cls->context_fini)
-        c->method->cls->context_fini(c);
-    c->method_index = index;
-    c->method = c->engine->methods[index];
-    memset(c->punct_alt, 0, sizeof(c->punct_alt));
+    switch_method(c, index);
     return PRIME_OK;
 }
 
-uint32_t prime_context_set_enabled(prime_context_t *c, bool enabled)
+static uint32_t set_enabled(prime_context_t *c, bool enabled)
 {
     uint32_t r = 0;
-    begin_call(c);
     if (c->enabled == enabled)
         return 0;
     if (!enabled && composing(c)) {
@@ -565,57 +594,72 @@ uint32_t prime_context_set_enabled(prime_context_t *c, bool enabled)
             return r;
         engine_reset(c);
         r |= PRIME_RESULT_UPDATE;
-        if (c->commit.len)
-            r |= PRIME_RESULT_COMMIT;
     }
     c->enabled = enabled;
     return r | PRIME_RESULT_STATE;
 }
 
-uint32_t prime_context_process_key(prime_context_t *c, const prime_key_event_t *ev)
+prime_status_t prime_context_set_enabled(prime_context_t *c, bool enabled, uint32_t *result)
+{
+    begin_call(c);
+    uint32_t r = set_enabled(c, enabled);
+    track_last_char(c, r, 0);
+    return end_call(c, r, result);
+}
+
+/* method_next: the next method that opens; methods that cannot are skipped. */
+static uint32_t next_method(prime_context_t *c)
+{
+    uint32_t r = PRIME_RESULT_CONSUMED | PRIME_RESULT_STATE;
+    if (!c->enabled) {
+        c->enabled = true;
+        return r;
+    }
+    uint32_t n = c->engine->method_count;
+    uint32_t from = c->method_index == PRIME_METHOD_NONE ? n - 1 : c->method_index;
+    for (uint32_t k = 1; k <= n; k++) {
+        uint32_t next = (from + k) % n;
+        if (next == c->method_index)
+            break;
+        prime_status_t st = prime_engine_open_method(c->engine, next);
+        if (st == PRIME_E_NOMEM)
+            return PRIME_RESULT_NOMEM; /* the method may open on a retry */
+        if (st == PRIME_OK) {
+            r |= composing(c) ? PRIME_RESULT_UPDATE : 0;
+            switch_method(c, next);
+            break;
+        }
+    }
+    return r;
+}
+
+prime_status_t prime_context_process_key(prime_context_t *c, const prime_key_event_t *ev,
+                                         uint32_t *result)
 {
     uint32_t ch = prime_key_event_char(ev);
     uint32_t r = 0;
 
     begin_call(c);
     if (ev->key == PRIME_KEY_MODIFIER || (ev->flags & PRIME_KEYF_PARTIAL))
-        return 0;
+        return end_call(c, 0, result);
 
     if (ev->action == PRIME_ACTION_IME_TOGGLE) {
-        r = prime_context_set_enabled(c, !c->enabled) | PRIME_RESULT_CONSUMED;
+        r = set_enabled(c, !c->enabled);
+        if (!(r & PRIME_RESULT_NOMEM))
+            r |= PRIME_RESULT_CONSUMED;
         track_last_char(c, r, 0);
-        return r;
+        return end_call(c, r, result);
     }
-    if (ev->action == PRIME_ACTION_METHOD_NEXT && c->engine->method_count) {
-        if (!c->enabled) {
-            c->enabled = true;
-        } else if (c->engine->method_count > 1) {
-            /* Skip methods whose dictionary cannot be opened. */
-            uint32_t n = c->engine->method_count;
-            uint32_t from = c->method_index == PRIME_METHOD_NONE ? n - 1 : c->method_index;
-            bool was_composing = composing(c);
-            for (uint32_t k = 1; k <= n; k++) {
-                uint32_t next = (from + k) % n;
-                if (next == c->method_index)
-                    break;
-                if (prime_context_set_method(c, next) == PRIME_OK) {
-                    r |= was_composing ? PRIME_RESULT_UPDATE : 0;
-                    break;
-                }
-            }
-        }
-        return r | PRIME_RESULT_CONSUMED | PRIME_RESULT_STATE;
-    }
+    if (ev->action == PRIME_ACTION_METHOD_NEXT && c->engine->method_count)
+        return end_call(c, next_method(c), result);
 
     if (!c->enabled || !c->method) {
         c->last_char = ch;
-        return 0;
+        return end_call(c, 0, result);
     }
     r = c->method->cls->process_key(c, ev, ch);
-    if (c->commit.len)
-        r |= PRIME_RESULT_COMMIT;
     track_last_char(c, r, ch);
-    return r;
+    return end_call(c, r, result);
 }
 
 void prime_context_get_state(const prime_context_t *c, prime_state_t *s)
@@ -634,12 +678,37 @@ void prime_context_get_state(const prime_context_t *c, prime_state_t *s)
         if (c->seg[i].status == PRIME_SEGMENT_FOCUSED)
             s->focus_segment = i;
     s->cursor = c->cursor;
+    s->commit_pending = c->commit.len;
 }
 
-const char *prime_context_commit_text(const prime_context_t *c, size_t *len)
+const char *prime_context_peek_commit(const prime_context_t *c, size_t *len)
 {
     *len = c->commit.len;
     return c->commit.len ? c->commit.data : "";
+}
+
+void prime_context_consume_commit(prime_context_t *c, size_t len)
+{
+    if (len >= c->commit.len) {
+        c->commit.len = 0;
+        return;
+    }
+    memmove(c->commit.data, c->commit.data + len, c->commit.len - len);
+    c->commit.len -= len;
+}
+
+prime_status_t prime_context_take_commit(prime_context_t *c, char *buf, size_t *size)
+{
+    size_t n = c->commit.len;
+    if (!buf || *size < n) {
+        *size = n;
+        return n ? PRIME_E_BUFFER_TOO_SMALL : PRIME_OK;
+    }
+    if (n)
+        memcpy(buf, c->commit.data, n);
+    *size = n;
+    c->commit.len = 0;
+    return PRIME_OK;
 }
 
 const char *prime_context_preedit(const prime_context_t *c, size_t *len)
@@ -648,12 +717,16 @@ const char *prime_context_preedit(const prime_context_t *c, size_t *len)
     return c->preedit.len ? c->preedit.data : "";
 }
 
-uint32_t prime_context_get_segments(const prime_context_t *c, prime_segment_t *out,
-                                    uint32_t max)
+prime_status_t prime_context_get_segments(const prime_context_t *c, prime_segment_t *out,
+                                          uint32_t *count)
 {
-    for (uint32_t i = 0; i < c->seg_count && i < max; i++)
+    uint32_t cap = *count;
+    *count = c->seg_count;
+    if (cap < c->seg_count)
+        return PRIME_E_BUFFER_TOO_SMALL;
+    for (uint32_t i = 0; i < c->seg_count; i++)
         out[i] = c->seg[i];
-    return c->seg_count;
+    return PRIME_OK;
 }
 
 uint32_t prime_context_get_candidates(const prime_context_t *c, uint32_t first,
@@ -670,52 +743,61 @@ uint32_t prime_context_get_candidates(const prime_context_t *c, uint32_t first,
     return n;
 }
 
-uint32_t prime_context_select_candidate(prime_context_t *c, uint32_t index)
+prime_status_t prime_context_select_candidate(prime_context_t *c, uint32_t index,
+                                              uint32_t *result)
 {
     begin_call(c);
-    if (!c->enabled || !c->method || index >= c->cand_count)
-        return 0;
+    if (!c->enabled || !c->method || index >= c->cand_count) {
+        if (result)
+            *result = 0;
+        return PRIME_E_NOT_FOUND;
+    }
     uint32_t r = c->method->cls->select(c, index);
-    if (c->commit.len)
-        r |= PRIME_RESULT_COMMIT;
     track_last_char(c, r, 0);
-    return r;
+    return end_call(c, r, result);
 }
 
-uint32_t prime_context_highlight_candidate(prime_context_t *c, uint32_t index)
+prime_status_t prime_context_highlight_candidate(prime_context_t *c, uint32_t index,
+                                                 uint32_t *result)
 {
     begin_call(c);
-    if (index >= c->cand_count || index == c->highlight)
-        return 0;
+    if (index >= c->cand_count) {
+        if (result)
+            *result = 0;
+        return PRIME_E_NOT_FOUND;
+    }
+    uint32_t r = index == c->highlight ? 0 : PRIME_RESULT_UPDATE;
     c->highlight = index;
-    return PRIME_RESULT_UPDATE;
+    return end_call(c, r, result);
 }
 
-uint32_t prime_context_resize_segment(prime_context_t *c, int delta)
+prime_status_t prime_context_resize_segment(prime_context_t *c, int delta, uint32_t *result)
 {
     begin_call(c);
-    if (!c->method || !c->method->cls->resize_segment || !composing(c))
-        return 0;
-    return c->method->cls->resize_segment(c, delta);
+    uint32_t r = 0;
+    if (c->method && c->method->cls->resize_segment && composing(c))
+        r = c->method->cls->resize_segment(c, delta);
+    return end_call(c, r, result);
 }
 
-uint32_t prime_context_commit(prime_context_t *c)
+prime_status_t prime_context_commit(prime_context_t *c, uint32_t *result)
 {
     begin_call(c);
-    if (!c->method || !composing(c))
-        return 0;
-    uint32_t r = c->method->cls->commit(c);
-    if (c->commit.len)
-        r |= PRIME_RESULT_COMMIT;
-    track_last_char(c, r, 0);
-    return r;
+    uint32_t r = 0;
+    if (c->method && composing(c)) {
+        r = c->method->cls->commit(c);
+        track_last_char(c, r, 0);
+    }
+    return end_call(c, r, result);
 }
 
-uint32_t prime_context_reset(prime_context_t *c)
+prime_status_t prime_context_reset(prime_context_t *c, uint32_t *result)
 {
     begin_call(c);
-    if (!composing(c) && !c->cand_count)
-        return 0;
-    engine_reset(c);
-    return PRIME_RESULT_UPDATE;
+    uint32_t r = 0;
+    if (composing(c) || c->cand_count) {
+        engine_reset(c);
+        r = PRIME_RESULT_UPDATE;
+    }
+    return end_call(c, r, result);
 }

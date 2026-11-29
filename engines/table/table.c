@@ -303,14 +303,14 @@ static uint32_t commit_candidate(prime_context_t *c, uint32_t index)
     return clear(c);
 }
 
-static uint32_t table_select(prime_context_t *c, uint32_t index)
+static uint32_t select_candidate(prime_context_t *c, uint32_t index)
 {
     if (index >= c->cand_count)
         return 0;
     return commit_candidate(c, index);
 }
 
-static uint32_t table_commit(prime_context_t *c)
+static uint32_t commit_code(prime_context_t *c)
 {
     if (!T(c)->input_len)
         return 0;
@@ -326,7 +326,7 @@ static void commit_current(prime_context_t *c)
     if (c->cand_count)
         commit_candidate(c, c->highlight);
     else
-        table_commit(c);
+        commit_code(c);
 }
 
 static bool append(prime_context_t *c, uint32_t ch)
@@ -386,7 +386,7 @@ static uint32_t type_other_char(prime_context_t *c, uint32_t ch)
     return PRIME_RESULT_CONSUMED | (was_composing ? PRIME_RESULT_UPDATE : 0);
 }
 
-static uint32_t table_process_key(prime_context_t *c, const prime_key_event_t *ev, uint32_t ch)
+static uint32_t process_key(prime_context_t *c, const prime_key_event_t *ev, uint32_t ch)
 {
     const table_opts_t *o = opts(c);
     uint32_t act = ev->action;
@@ -405,7 +405,7 @@ static uint32_t table_process_key(prime_context_t *c, const prime_key_event_t *e
             return commit_candidate(c, c->highlight);
         return clear(c); /* empty code */
     case PRIME_ACTION_COMMIT:
-        return table_commit(c);
+        return commit_code(c);
     case PRIME_ACTION_CANCEL:
         return clear(c);
     case PRIME_ACTION_BACKSPACE: {
@@ -465,6 +465,60 @@ static uint32_t table_process_key(prime_context_t *c, const prime_key_event_t *e
     if (ch)
         return type_other_char(c, ch);
     return PRIME_RESULT_CONSUMED; /* other keys do nothing while composing */
+}
+
+/* ------------------------------------------------- failed calls (§6) */
+
+/*
+ * A call that runs out of memory leaves the context as it was (plan.md §6).
+ * The preedit and candidates follow from the code, and the context's
+ * buffers only grow, so restoring the code and recomputing always fits.
+ * The context drops the commit text the call added.
+ */
+typedef struct saved {
+    unsigned char code[sizeof(((prime_context_t *)0)->u.table)];
+    uint32_t highlight;
+    uint32_t punct_alt[sizeof(((prime_context_t *)0)->punct_alt) / sizeof(uint32_t)];
+} saved_t;
+
+static void save(const prime_context_t *c, saved_t *s)
+{
+    memcpy(s->code, &c->u.table, sizeof(s->code));
+    s->highlight = c->highlight;
+    memcpy(s->punct_alt, c->punct_alt, sizeof(s->punct_alt));
+}
+
+static uint32_t checked(prime_context_t *c, const saved_t *s, uint32_t r)
+{
+    if (!c->oom && !(r & PRIME_RESULT_NOMEM))
+        return r;
+    memcpy(&c->u.table, s->code, sizeof(s->code));
+    memcpy(c->punct_alt, s->punct_alt, sizeof(s->punct_alt));
+    update(c);
+    c->highlight = s->highlight;
+    c->oom = false;
+    return PRIME_RESULT_NOMEM;
+}
+
+static uint32_t table_process_key(prime_context_t *c, const prime_key_event_t *ev, uint32_t ch)
+{
+    saved_t s;
+    save(c, &s);
+    return checked(c, &s, process_key(c, ev, ch));
+}
+
+static uint32_t table_select(prime_context_t *c, uint32_t index)
+{
+    saved_t s;
+    save(c, &s);
+    return checked(c, &s, select_candidate(c, index));
+}
+
+static uint32_t table_commit(prime_context_t *c)
+{
+    saved_t s;
+    save(c, &s);
+    return checked(c, &s, commit_code(c));
 }
 
 const prime_engine_class_t prime_table_engine_class = {

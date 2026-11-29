@@ -58,15 +58,24 @@ void prime_buf_free(prime_engine_t *e, prime_buf_t *b)
     b->len = b->cap = 0;
 }
 
+/* The helpers below record allocation failures in c->oom, so an engine can
+ * tell that a recomputation was incomplete and roll the call back. */
 bool prime_ctx_commit_append(prime_context_t *c, const char *s, size_t n)
 {
-    return prime_buf_append(c->engine, &c->commit, s, n);
+    if (prime_buf_append(c->engine, &c->commit, s, n))
+        return true;
+    c->oom = true;
+    return false;
 }
 
 bool prime_ctx_set_preedit(prime_context_t *c, const char *s, size_t n)
 {
-    if (!prime_buf_set(c->engine, &c->preedit, s, n))
+    if (!n) {
+        c->preedit.len = 0; /* clearing never allocates */
+    } else if (!prime_buf_set(c->engine, &c->preedit, s, n)) {
+        c->oom = true;
         return false;
+    }
     c->cursor = (uint32_t)n;
     if (n) {
         c->seg[0].start = 0;
@@ -96,8 +105,10 @@ bool prime_ctx_add_candidate(prime_context_t *c, const char *text, uint32_t text
         if (cap > PRIME_MAX_CANDIDATES)
             cap = PRIME_MAX_CANDIDATES;
         prime_cand_t *p = prime_alloc(c->engine, cap * sizeof(*p));
-        if (!p)
+        if (!p) {
+            c->oom = true;
             return false;
+        }
         if (c->cand_count)
             memcpy(p, c->cands, c->cand_count * sizeof(*p));
         prime_free(c->engine, c->cands);
@@ -119,8 +130,10 @@ bool prime_ctx_set_comment(prime_context_t *c, uint32_t index, const char *s, si
     if (index >= c->cand_count)
         return false;
     uint32_t off = (uint32_t)c->comments.len;
-    if (!prime_buf_append(c->engine, &c->comments, s, n))
+    if (!prime_buf_append(c->engine, &c->comments, s, n)) {
+        c->oom = true;
         return false;
+    }
     c->cands[index].comment = off;
     c->cands[index].comment_len = (uint32_t)n;
     return true;

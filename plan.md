@@ -299,10 +299,23 @@ dictgen 分为两部分：
 ABI 设计：
 
 - 采用 Opaque Context Handle、EFIAPI、EFI_STATUS 和 Revision，由调用者提供 Buffer。
-- Buffer 不足时返回 `EFI_BUFFER_TOO_SMALL` 并写回所需大小。
 - 所有结构体带 `Size` / `Revision` 字段，以便向后兼容。
 - 字符串统一使用 **UTF-8 加显式长度**，不使用 CHAR16。UCS-2 无法表示补充平面。
 - 候选按页批量获取，避免逐个调用。
+
+接口约定（静态库 `include/prime_ime.h` 与 Protocol 相同）：
+
+1. **按键是否被消费**。修改状态的调用（ProcessKey、SelectCandidate、ResizeSegment、Commit、Reset、开关 IME）返回状态码，成功时另外写回结果标志（`CONSUMED`、`COMMIT`、`UPDATE`、`STATE`）。
+   - 只有返回成功时结果标志才有意义。未带 `CONSUMED` 的按键由调用方按常规处理；同一次调用若提交了文本，调用方先插入文本，再处理按键。
+   - 返回错误（内存不足为 `EFI_OUT_OF_RESOURCES` / `PRIME_E_NOMEM`）时 Context 不变：预编辑、候选、文节、待取的提交文本都与调用前相同。该按键视为未处理，调用方可以重试或丢弃，但不能转给应用。
+2. **提交文本恰好取走一次**。提交文本在 Context 中累积，后续调用（包括修饰键、切换输入法）不会清除它，只能显式取走。
+   - `TakeCommit(Ctx, Buffer, Size)` 复制并清除全部待取文本。Buffer 不足时返回 `EFI_BUFFER_TOO_SMALL`，写回所需字节数，文本保留。
+   - 进程内调用方可以先读取（`prime_context_peek_commit`），插入成功后再按字节数移除（`prime_context_consume_commit`），插入失败时文本仍在。
+   - `GetState` 报告待取的字节数。`COMMIT` 标志表示本次调用新增了提交文本。
+3. **缓冲区不足时重试**。查询调用（GetState、GetPreedit、GetSegments、GetCandidates 等）没有副作用；Context 只由第 1 条列出的调用修改。UEFI 没有抢占，Context 也不跨应用共享，因此两次查询之间没有修改调用时，状态不变，重试必定得到同一结果，不需要版本号。
+   - 缓冲区不足时返回 `EFI_BUFFER_TOO_SMALL` 并写回所需大小，不写入部分结果。
+   - 大小以字节计，覆盖整个输出。变长结果（候选、文节）采用"描述符数组 + UTF-8 字符串池"放在同一个 Buffer 中；字符串使用显式长度，不含 NUL。
+   - 候选按 `(First, Count)` 分页，`Count` 是上限，写回实际条数。只有连已有条目都放不下时才返回 `EFI_BUFFER_TOO_SMALL`。
 
 生命周期：
 
@@ -650,6 +663,6 @@ Hangul、自定义 USB HID 驱动、其他输入方案，向 LLM Agent 提供组
 | LVGL 自研 textedit | Preedit、文节下划线及候选窗口定位 |
 | LVGL Spangroup | CJK 混排、换行及富文本性能 |
 | 字体 | Unifont 放大效果；阶段二按需加载与地区字形选择 |
-| EFI Protocol ABI | Buffer、Context、生命周期管理 |
+| EFI Protocol ABI | 按键消费、提交文本与 Buffer 重试已定（§6 接口约定）；结构体布局、Revision 演进与 Context 生命周期待 M5 细化 |
 | Firmware 键盘 | F 键上报、`EFI_SHIFT_STATE_VALID` 支持情况、Ctrl 控制码、JIS 及不同厂商兼容性 |
 | 用户词典写入 | FAT 写入可靠性、只读介质处理 |

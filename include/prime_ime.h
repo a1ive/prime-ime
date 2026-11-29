@@ -105,12 +105,22 @@ uint32_t prime_engine_find_method(const prime_engine_t *engine, const char *id);
 
 /* ---------------------------------------------------------- context */
 
-/* prime_context_process_key() & co. return a mask of: */
+/*
+ * Interface contract (plan.md §6, shared with the EFI Protocol):
+ *
+ * - Calls that change a context return a status and, on PRIME_OK, store a
+ *   mask of PRIME_RESULT_* in *result (result may be NULL). On any error
+ *   the context is unchanged (preedit, candidates, segments and pending
+ *   commit text) and *result is 0: the key was not handled; retry or drop
+ *   it, but do not pass it to the application.
+ * - Committed text accumulates until it is taken; no later call drops it.
+ * - Getters have no side effects. Those that fill caller arrays write all
+ *   or nothing: PRIME_E_BUFFER_TOO_SMALL reports the size needed.
+ */
 #define PRIME_RESULT_CONSUMED 0x0001u /* the application must not handle the key */
-#define PRIME_RESULT_COMMIT   0x0002u /* text to insert: prime_context_commit_text() */
+#define PRIME_RESULT_COMMIT   0x0002u /* this call added commit text (insert it first) */
 #define PRIME_RESULT_UPDATE   0x0004u /* preedit, segments or candidates changed */
 #define PRIME_RESULT_STATE    0x0008u /* IME on/off or input method changed */
-#define PRIME_RESULT_NOMEM    0x0010u /* operation could not finish; retry the key */
 
 typedef enum prime_segment_status {
     PRIME_SEGMENT_INPUT = 0, /* raw input (code, kana) */
@@ -147,6 +157,7 @@ typedef struct prime_state {
     uint32_t segment_count;
     uint32_t focus_segment;
     uint32_t cursor;          /* caret, byte offset in the preedit */
+    size_t commit_pending;    /* bytes of committed text not yet taken */
 } prime_state_t;
 
 prime_status_t prime_context_create(prime_engine_t *engine, prime_context_t **out);
@@ -155,49 +166,67 @@ void prime_context_destroy(prime_context_t *ctx);
 /* Switch method (discarding any composition). */
 prime_status_t prime_context_set_method(prime_context_t *ctx, uint32_t index);
 /* Turn the IME on or off. Turning it off commits the raw input. */
-uint32_t prime_context_set_enabled(prime_context_t *ctx, bool enabled);
+prime_status_t prime_context_set_enabled(prime_context_t *ctx, bool enabled, uint32_t *result);
 
 /*
- * Handle a key whose action was set by prime_keymap_apply(). Keys that are
- * not consumed must be handled by the application as usual (after
- * inserting any commit text).
+ * Handle a key whose action was set by prime_keymap_apply(). A key without
+ * PRIME_RESULT_CONSUMED must be handled by the application as usual, after
+ * inserting the commit text this call added.
  */
-uint32_t prime_context_process_key(prime_context_t *ctx, const prime_key_event_t *ev);
+prime_status_t prime_context_process_key(prime_context_t *ctx, const prime_key_event_t *ev,
+                                         uint32_t *result);
 
 void prime_context_get_state(const prime_context_t *ctx, prime_state_t *state);
 
-/* Text committed by the last call (empty if none). */
-const char *prime_context_commit_text(const prime_context_t *ctx, size_t *len);
+/*
+ * Committed text not yet taken (empty if none). It stays until consumed or
+ * taken, whatever other calls are made in between.
+ */
+const char *prime_context_peek_commit(const prime_context_t *ctx, size_t *len);
+/* Remove the first len bytes of the pending text (after inserting them). */
+void prime_context_consume_commit(prime_context_t *ctx, size_t len);
+/*
+ * Copy the pending text to buf and remove it. *size is the capacity on
+ * entry and the text length on return; if the text does not fit, returns
+ * PRIME_E_BUFFER_TOO_SMALL and keeps it.
+ */
+prime_status_t prime_context_take_commit(prime_context_t *ctx, char *buf, size_t *size);
 
 /* Text being composed (empty when not composing). */
 const char *prime_context_preedit(const prime_context_t *ctx, size_t *len);
 
-/* Copy up to max segments; returns the segment count. */
-uint32_t prime_context_get_segments(const prime_context_t *ctx, prime_segment_t *out,
-                                    uint32_t max);
+/*
+ * Copy all segments. *count is the capacity on entry and the segment count
+ * on return; PRIME_E_BUFFER_TOO_SMALL (nothing copied) if they do not fit.
+ */
+prime_status_t prime_context_get_segments(const prime_context_t *ctx, prime_segment_t *out,
+                                          uint32_t *count);
 
-/* Japanese segments' source reading ranges; zero when unavailable. */
-uint32_t prime_context_get_reading_ranges(const prime_context_t *ctx, prime_reading_range_t *out,
-                                          uint32_t max);
+/* Japanese segments' source reading ranges, as prime_context_get_segments.
+ * Other methods have none (*count = 0). */
+prime_status_t prime_context_get_reading_ranges(const prime_context_t *ctx,
+                                                prime_reading_range_t *out, uint32_t *count);
 
-/* Copy candidates [first, first + max); returns the number copied. */
+/* Copy candidates [first, first + max) that exist; returns the number copied. */
 uint32_t prime_context_get_candidates(const prime_context_t *ctx, uint32_t first,
                                       prime_candidate_t *out, uint32_t max);
 
 /* Select candidate index (absolute). Japanese keeps the selection in preedit until commit. */
-uint32_t prime_context_select_candidate(prime_context_t *ctx, uint32_t index);
+prime_status_t prime_context_select_candidate(prime_context_t *ctx, uint32_t index,
+                                              uint32_t *result);
 
 /* Move the highlight to candidate index (absolute). */
-uint32_t prime_context_highlight_candidate(prime_context_t *ctx, uint32_t index);
+prime_status_t prime_context_highlight_candidate(prime_context_t *ctx, uint32_t index,
+                                                 uint32_t *result);
 
 /* Grow (+) or shrink (-) the focused segment. */
-uint32_t prime_context_resize_segment(prime_context_t *ctx, int delta);
+prime_status_t prime_context_resize_segment(prime_context_t *ctx, int delta, uint32_t *result);
 
 /* Commit the composition as shown (what the commit action does). */
-uint32_t prime_context_commit(prime_context_t *ctx);
+prime_status_t prime_context_commit(prime_context_t *ctx, uint32_t *result);
 
 /* Discard the composition. */
-uint32_t prime_context_reset(prime_context_t *ctx);
+prime_status_t prime_context_reset(prime_context_t *ctx, uint32_t *result);
 
 #ifdef __cplusplus
 }
