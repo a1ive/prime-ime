@@ -6,13 +6,16 @@
 
 ## 当前状态
 
-M0（基础运行环境）已完成：clang/lld UEFI 工具链、libc shim、UEFI 与 SDL3 平台层、自研 LVGL 键盘 indev、逻辑动作与 F 键映射、Unifont 加载器、Keyboard Inspector。
+- M0（基础运行环境）：clang/lld UEFI 工具链、libc shim、UEFI 与 SDL3 平台层、自研 LVGL 键盘 indev、逻辑动作与 F 键映射、Unifont 加载器、Keyboard Inspector。
+- M1（IME Core + 五笔）：双数组 Trie 词典格式、dictgen / dicttool、Engine / Context API（`include/prime_ime.h`）、Table Engine、五笔86、命令行测试 harness。
 
 ## 目录
 
 ```
-include/          公共头文件（prime.h、键事件 / 逻辑动作 / keymap / INI / UTF-8）
-core/             IME Core（libprime.a）：keymap、INI 解析、UTF-8
+include/          公共头文件（prime.h、IME API、词典格式、键事件 / 逻辑动作 / keymap / INI / UTF-8）
+core/             IME Core（libprime.a）：Engine / Context、词典与双数组 Trie、候选、标点、keymap、INI、UTF-8
+engines/table/    Table Engine（五笔、仓颉、速成等形码）
+methods/          输入法配置（methods/<id>.ini），如 wubi/wubi86.ini
 libc/             UEFI 精简 libc shim（mem*/str*/qsort/strto*/snprintf/setjmp/malloc）
 platform/         平台抽象：common（LVGL indev、日志、主循环）、uefi、sdl
 widgets/font/     Unifont 加载器（lv_font_t）及 unifont*.bin 格式定义
@@ -20,8 +23,10 @@ apps/keyinspect/  Keyboard Inspector
 config/           lv_conf.h（只写覆盖项）
 data/             prime.ini、layouts/*.ini
 tools/fontgen/    Unifont .hex → unifont*.bin
+tools/dictgen/    词典前端（Python）：上游词典 → 代价 → dicttool 输入
+tools/dicttool/   词典构建器（C 主机工具）：双数组 Trie → *.dict
 tools/qemu/       QEMU/OVMF 冒烟测试脚本
-tests/            主机单元测试
+tests/            主机单元测试；tests/harness/ 按键序列 → 转换结果
 cmake/            UEFI 工具链文件、LVGL 构建
 ```
 
@@ -43,6 +48,8 @@ scripts/build.ps1 uefi-aa64          # AArch64
 scripts/build.ps1 sdl -Test          # 桌面 SDL3 版本 + 单元测试
 ```
 
+UEFI 构建会用主机编译器（`PRIME_HOST_C_COMPILER`，默认 clang）单独构建 dicttool。词典的上游源码目录默认是 `ref/rime-wubi`（`PRIME_RIME_WUBI_DIR`）。
+
 工具已在 PATH 中时也可以直接使用 preset：`cmake --preset uefi-x64`、`cmake --build --preset uefi-x64`、`ctest --preset sdl`。
 
 每个构建都会生成与 ESP 上 `EFI\PRIME\` 结构相同的 `build/<preset>/stage/`：
@@ -51,6 +58,8 @@ scripts/build.ps1 sdl -Test          # 桌面 SDL3 版本 + 单元测试
 KeyInspector.efi      (SDL 版本为 keyinspect.exe)
 prime.ini
 layouts/ansi.ini, jis109.ini
+methods/wubi86.ini
+dict/wubi86.dict      (rime-wubi，LGPL-3.0)
 fonts/unifont.bin, unifont_jp.bin
 licenses/
 ```
@@ -71,18 +80,29 @@ python tools/qemu/qemu_smoke.py --arch x64 --steps "wait:25;key:f12;key:ctrl-k;t
 
 **桌面**：`build/sdl/stage/keyinspect.exe [--size 1280x800] [--zoom 2]`。桌面版不启用系统输入法（不调用 `SDL_StartTextInput`），PRIME 看到的是原始按键，与 UEFI 下一致。
 
+**测试 harness**（不需要图形界面，`ctest --preset sdl` 会运行 `tests/harness/*.txt` 中的用例）：
+
+```powershell
+build/sdl/prime_harness.exe --data build/sdl/stage --method wubi86 "wqvb{Space}" "khlg,"
+```
+
+每个按键打印逻辑动作、处理结果、preedit 和当前候选页。用例格式见 `tests/harness/harness.c`。
+
+**词典工具**：`build/sdl/tools/dicttool/dicttool.exe info|lookup|predict build/sdl/stage/dict/wubi86.dict ...`。
+
 ## Keyboard Inspector
 
 显示固件（或 SDL）上报的原始按键数据、PRIME 规范化后的键事件，以及 keymap 映射出的逻辑动作，用于排查固件键盘兼容性（plan.md §7.1）。
 
 | 按键 | 功能 |
 |---|---|
-| F12 | IME 开关（这里只切换状态指示） |
+| F12 | IME 开关 |
+| F11 | 下一个输入法（`prime.ini` 的 `[ime] methods`） |
 | F2 | 切换 `unifont.bin` / `unifont_jp.bin` |
 | Ctrl+Q | 退出 |
 
-其余按键原样交给底部的文本框。
+按键先交给 IME（`prime_context_t`），未被消费的按键再交给底部的文本框；上屏文字插入文本框，下面一行显示 preedit 和当前候选页（正式的候选窗口在 M2 的 Notepad 中实现）。
 
 ## 许可证
 
-代码拟采用 MPL-2.0（见 plan.md §5.3，待定）。词典、码表、字体等数据作为独立文件分发，各自保留上游许可证；`unifont*.bin` 以 SIL OFL-1.1 分发，许可证随部署目录 `licenses/` 提供。
+代码拟采用 MPL-2.0（见 plan.md §5.3，待定）。词典、码表、字体等数据作为独立文件分发，各自保留上游许可证；`unifont*.bin` 以 SIL OFL-1.1 分发；`wubi86.dict` 由 rime-wubi 编译，按 LGPL-3.0 分发，对应源码为 `tools/dictgen`、`tools/dicttool` 及词典 INFO 段记录的上游版本（`dicttool info`）。许可证随部署目录 `licenses/` 提供。

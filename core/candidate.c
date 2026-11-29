@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* Buffers, preedit / commit text and the candidate list of a context. */
+#include <string.h>
+
+#include "prime_internal.h"
+
+void *prime_alloc(prime_engine_t *e, size_t size)
+{
+    return e->host.alloc(e->host.user, size ? size : 1);
+}
+
+void prime_free(prime_engine_t *e, void *p)
+{
+    if (p)
+        e->host.free(e->host.user, p);
+}
+
+static bool buf_reserve(prime_engine_t *e, prime_buf_t *b, size_t need)
+{
+    if (need <= b->cap)
+        return true;
+    size_t cap = b->cap ? b->cap : 64;
+    while (cap < need)
+        cap *= 2;
+    char *p = prime_alloc(e, cap);
+    if (!p)
+        return false;
+    if (b->len)
+        memcpy(p, b->data, b->len);
+    prime_free(e, b->data);
+    b->data = p;
+    b->cap = cap;
+    return true;
+}
+
+bool prime_buf_set(prime_engine_t *e, prime_buf_t *b, const char *s, size_t n)
+{
+    b->len = 0;
+    return prime_buf_append(e, b, s, n);
+}
+
+bool prime_buf_append(prime_engine_t *e, prime_buf_t *b, const char *s, size_t n)
+{
+    /* Keep one byte for a terminating NUL (convenient for debugging). */
+    if (!buf_reserve(e, b, b->len + n + 1))
+        return false;
+    if (n)
+        memmove(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+    return true;
+}
+
+void prime_buf_free(prime_engine_t *e, prime_buf_t *b)
+{
+    prime_free(e, b->data);
+    b->data = NULL;
+    b->len = b->cap = 0;
+}
+
+bool prime_ctx_commit_append(prime_context_t *c, const char *s, size_t n)
+{
+    return prime_buf_append(c->engine, &c->commit, s, n);
+}
+
+bool prime_ctx_set_preedit(prime_context_t *c, const char *s, size_t n)
+{
+    if (!prime_buf_set(c->engine, &c->preedit, s, n))
+        return false;
+    c->cursor = (uint32_t)n;
+    if (n) {
+        c->seg[0].start = 0;
+        c->seg[0].length = (uint32_t)n;
+        c->seg[0].status = PRIME_SEGMENT_INPUT;
+        c->seg_count = 1;
+    } else {
+        c->seg_count = 0;
+    }
+    return true;
+}
+
+void prime_ctx_clear_candidates(prime_context_t *c)
+{
+    c->cand_count = 0;
+    c->highlight = 0;
+    c->comments.len = 0;
+}
+
+bool prime_ctx_add_candidate(prime_context_t *c, const char *text, uint32_t text_len,
+                             uint32_t cost, uint32_t node)
+{
+    if (c->cand_count == c->cand_cap) {
+        if (c->cand_cap >= PRIME_MAX_CANDIDATES)
+            return false;
+        uint32_t cap = c->cand_cap ? c->cand_cap * 2 : 64;
+        if (cap > PRIME_MAX_CANDIDATES)
+            cap = PRIME_MAX_CANDIDATES;
+        prime_cand_t *p = prime_alloc(c->engine, cap * sizeof(*p));
+        if (!p)
+            return false;
+        if (c->cand_count)
+            memcpy(p, c->cands, c->cand_count * sizeof(*p));
+        prime_free(c->engine, c->cands);
+        c->cands = p;
+        c->cand_cap = cap;
+    }
+    prime_cand_t *k = &c->cands[c->cand_count++];
+    k->text = text;
+    k->text_len = text_len;
+    k->comment = 0;
+    k->comment_len = 0;
+    k->cost = cost;
+    k->node = node;
+    return true;
+}
+
+bool prime_ctx_set_comment(prime_context_t *c, uint32_t index, const char *s, size_t n)
+{
+    if (index >= c->cand_count)
+        return false;
+    uint32_t off = (uint32_t)c->comments.len;
+    if (!prime_buf_append(c->engine, &c->comments, s, n))
+        return false;
+    c->cands[index].comment = off;
+    c->cands[index].comment_len = (uint32_t)n;
+    return true;
+}
+
+void prime_ctx_set_highlight(prime_context_t *c, int64_t index)
+{
+    if (c->cand_count == 0 || index < 0)
+        c->highlight = 0;
+    else if (index >= (int64_t)c->cand_count)
+        c->highlight = c->cand_count - 1;
+    else
+        c->highlight = (uint32_t)index;
+}
+
+void prime_ctx_page(prime_context_t *c, int dir)
+{
+    uint32_t ps = c->method ? c->method->page_size : 5;
+    int64_t start = (int64_t)(c->highlight - c->highlight % ps);
+    int64_t to = start + (int64_t)dir * ps;
+    if (to < 0 || to >= (int64_t)c->cand_count)
+        return; /* first / last page */
+    c->highlight = (uint32_t)to;
+}
+
+void prime_ctx_clear(prime_context_t *c)
+{
+    prime_ctx_set_preedit(c, "", 0);
+    prime_ctx_clear_candidates(c);
+}

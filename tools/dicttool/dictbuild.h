@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * Host-side *.dict builder (plan.md §5.2): double-array trie construction
+ * and serialization. Used by tools/dicttool and the unit tests. Not part of
+ * libprime: it uses the hosted C library.
+ *
+ * Source text (written by tools/dictgen):
+ *
+ *   # comment
+ *   #! key = value                 INFO line (name, source, license...)
+ *   key<TAB>text<TAB>cost          one entry; cost 0..65535, lower is better
+ *
+ * Keys and texts are UTF-8. A key may have many entries; the same
+ * key/text pair may appear only once (later duplicates are dropped).
+ */
+#ifndef PRIME_DICTBUILD_H
+#define PRIME_DICTBUILD_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "prime_dict_format.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct prime_dictbuild prime_dictbuild_t;
+
+prime_dictbuild_t *prime_dictbuild_new(uint32_t kind);
+void prime_dictbuild_free(prime_dictbuild_t *b);
+
+/* Add an INFO line. Returns 0 on success. */
+int prime_dictbuild_info(prime_dictbuild_t *b, const char *key, const char *value);
+
+/* Add an entry. Returns 0 on success, -1 (with a message) on bad input. */
+int prime_dictbuild_add(prime_dictbuild_t *b, const char *key, size_t key_len, const char *text,
+                        size_t text_len, unsigned cost);
+
+/* Parse source text (format above). Returns 0, or -1 with a message. */
+int prime_dictbuild_load(prime_dictbuild_t *b, const char *src, size_t len, const char *name);
+
+/*
+ * Build the dictionary into a malloc()ed buffer and check it with the
+ * runtime reader. Returns 0, or -1 with a message.
+ */
+int prime_dictbuild_finish(prime_dictbuild_t *b, void **out, size_t *out_size);
+
+/* Last error message ("" if none). */
+const char *prime_dictbuild_error(const prime_dictbuild_t *b);
+
+/* Statistics of the last finish(). */
+typedef struct prime_dictbuild_stats {
+    uint32_t keys, entries, dropped, alphabet, units, used_units, strings_size;
+} prime_dictbuild_stats_t;
+void prime_dictbuild_get_stats(const prime_dictbuild_t *b, prime_dictbuild_stats_t *st);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

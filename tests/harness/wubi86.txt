@@ -1,0 +1,55 @@
+# Wubi 86 regression cases for prime_harness (methods/wubi86.ini).
+# KEYS -> OUTPUT [| PREEDIT [| FIRST CANDIDATES OF THE CURRENT PAGE]]
+# Syntax: tests/harness/harness.c. Data: rime-wubi wubi86.dict.yaml.
+
+# Level-1 short codes and full codes.
+g -> | g | 一 下 来
+g{Space} -> 一
+k{Space} -> 中
+wq{Space} -> 你
+kh{Space} -> 中
+pw -> | pw | 空 空间 窗
+# A unique full code commits itself.
+ggll -> 一
+wqvb{Space} -> 你好
+wqvb -> | wqvb | 你好 您好
+# Overflow: the fifth code letter commits the first candidate.
+wqvbd -> 你好 | d
+wqvbdhfd -> 你好在
+yyyy -> | yyyy | 言 方言 文言
+
+# Phrases and selection by number.
+wq2 -> 您
+wqv2 -> 您好
+khlg{Space} -> 中国
+w{Down}{Down}{Space} -> 你
+# Paging with = / - and PageDown / PageUp.
+wq= -> | wq | 你们 你我 俱乐部
+wq=- -> | wq | 你 您 低
+wq{PageDown}{PageUp}1 -> 你
+
+# Editing the code.
+wqvb{Backspace} -> | wqv | 你好 您好
+wq{Backspace}{Backspace} -> |
+wq{Esc} -> |
+wq{Enter} -> wq
+
+# Punctuation in Chinese mode; digits and separators stay ASCII.
+wq,wq. -> 你，你。
+"wq" -> “你”
+'wq' -> ‘你’
+(wq) -> （你）
+wq\ -> 你、
+3.14 -> 3.14
+1,000 -> 1,000
+12:30 -> 12:30
+wq: -> 你：
+# Other characters commit the composition and are typed as-is.
+wqA -> 你A
+wq- -> | wq | 你 您 低
+5 -> 5
+
+# IME on/off (F12) and method_next (F11).
+wq{F12}wq -> wqwq
+{F12}wq{F12}wq{Space} -> wq你
+{F12}{F11}wq{Space} -> 你

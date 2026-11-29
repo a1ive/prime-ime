@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* Host unit tests for the M0 core: UTF-8, INI, keymap, UEFI key
- * translation, the UEFI libc shim and the unifont*.bin format. */
+/* Host unit tests: UTF-8, INI, keymap, UEFI key translation, the UEFI libc
+ * shim and the unifont*.bin format; dictionaries and the IME core are in
+ * test_ime.c. */
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,27 +10,9 @@
 #include "prime.h"
 #include "prime_unifont.h"
 #include "uefi_key_translate.h"
+#include "test.h"
 
-static int g_failures, g_checks;
-
-#define CHECK(cond)                                                                    \
-    do {                                                                               \
-        g_checks++;                                                                    \
-        if (!(cond)) {                                                                 \
-            g_failures++;                                                              \
-            fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);   \
-        }                                                                              \
-    } while (0)
-
-#define CHECK_STR(a, b)                                                                \
-    do {                                                                               \
-        const char *a_ = (a), *b_ = (b);                                               \
-        g_checks++;                                                                    \
-        if (strcmp(a_, b_) != 0) {                                                     \
-            g_failures++;                                                              \
-            fprintf(stderr, "%s:%d: \"%s\" != \"%s\"\n", __FILE__, __LINE__, a_, b_);  \
-        }                                                                              \
-    } while (0)
+int g_failures, g_checks;
 
 /* ------------------------------------------- libc shim (renamed symbols) --- */
 
@@ -551,6 +534,8 @@ int main(void)
     RUN(test_keymap);
     RUN(test_uefi_translate);
     RUN(test_unifont);
+    RUN(test_dict);
+    RUN(test_ime);
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

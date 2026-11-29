@@ -32,6 +32,7 @@ typedef enum prime_status {
     PRIME_E_BUFFER_TOO_SMALL = -5,
     PRIME_E_IO = -6,
     PRIME_E_UNSUPPORTED = -7,
+    PRIME_E_BUSY = -8,
 } prime_status_t;
 
 /* ------------------------------------------------------------------ keys */

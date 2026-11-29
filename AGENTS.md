@@ -5,7 +5,7 @@
 ## 构建与测试
 
 ```powershell
-scripts/build.ps1 sdl -Test            # 主机单元测试（每次改动后运行）
+scripts/build.ps1 sdl -Test            # 主机单元测试 + harness 回归用例（每次改动后运行）
 scripts/build.ps1 uefi-x64 -Deploy     # EFI 镜像 → qemu/uefi/EFI/PRIME
 scripts/build.ps1 uefi-aa64
 python tools/qemu/qemu_smoke.py --arch x64 --steps "wait:25;shot:a;key:ctrl-q;wait:3"
@@ -22,6 +22,9 @@ UEFI 构建应当没有任何警告。修改平台层或 UI 后，要用 `qemu_s
 - **LVGL 是 master（v10 开发版）**：API 以 `ref/lvgl/include/lvgl` 为准，许多 v9 API 已删除或改名。
 - `data/layouts/ansi.ini` 必须与 `core/keymap.c` 中的内置默认值逐字一致（有测试检查）。
 - `tools/fontgen/fontgen.py` 与 `widgets/font/prime_unifont_format.h` 同步修改，格式变化时提升 `PRIME_UFNT_VERSION`。
+- 词典格式只在 `include/prime_dict_format.h` 定义，`tools/dicttool` 与运行时共用读取代码（`core/dictionary.c`、`core/trie.c`）；格式变化时提升 `PRIME_DICT_VERSION`。运行时不得信任词典内容：所有偏移和 Trie 访问都要做边界检查（`tests/test_ime.c` 有随机损坏测试）。
+- 修改 IME 行为时，同步更新 `tests/harness/*.txt` 回归用例。
+- 新增形码输入法只需加 `methods/<name>/<id>.ini`、dictgen 步骤和 CMake 中的词典规则，不改 C 代码。
 - F6–F10 固定用于日语转换；F1–F5 留给应用（plan.md §7.2）。
 - 新文件加 `SPDX-License-Identifier: MPL-2.0` 头；代码注释用英文。
 - 构建产物只出现在 `build/`；`ref/`、`qemu/`、`build/` 不入库。

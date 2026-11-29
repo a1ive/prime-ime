@@ -45,6 +45,47 @@
 - 尚无 LICENSE 文件（许可证待定，源码已标注 SPDX MPL-2.0）。
 - 尚无 CI（M8）。
 
-## 下一步：M1 IME Core + 五笔
+## M1：IME Core + 五笔 — 完成（2026-11-29）
 
-dictgen / dicttool、Dictionary、Table Engine、Context，以及命令行测试 harness。
+| plan.md 条目 | 实现 |
+|---|---|
+| 词典格式 | `include/prime_dict_format.h`：Magic / Version / Byte Order、节表、相对偏移、8 字节对齐；INFO（上游、版本、许可证）、ALPH（键字母表 → 标签）、TRIE（双数组）、KIDX、ENTR、STRS（去重 UTF-8）；整文件 CRC-32 |
+| Dictionary / Trie | `core/dictionary.c`（打开与完整校验、CRC-32 用 16 项常量表）、`core/trie.c`（精确查找、前缀遍历、由 check 反推键串），所有 Trie 访问做边界检查 |
+| dictgen | `tools/dictgen/dictgen.py rime-table`：解析 Rime 表格词典，权重 → 代价（500 × −ln p，与 Mozc 同尺度），INFO 中记录上游项目、版本、commit、许可证 |
+| dicttool | `tools/dicttool/`：`dictbuild.c` 构建双数组（空闲链表找 base），与运行时共用头文件和读取代码，写出后用运行时代码自检每个键；CLI `build / info / lookup / predict` |
+| Context | `include/prime_ime.h`、`core/context.c`、`core/candidate.c`：Engine（共享方法与词典，宿主回调分配内存和读文件）与 Context（独立输入状态）；覆盖 plan.md §6 的 EnumMethods … Reset 各操作 |
+| Table Engine | `engines/table/table.c`：编码查找、前缀补全（按代价取前 N 个、去重、提示剩余编码）、候选排序 / 分页 / 选择、四码唯一自动上屏、顶字上屏、`-` `=` 翻页 |
+| 标点 | `core/punct.c`：方法文件 `[punct]` 段（成对引号交替），数字后的 `. , :` 保持半角 |
+| 五笔86 | `methods/wubi/wubi86.ini`；rime-wubi `wubi86.dict.yaml` → `dict/wubi86.dict`（99080 个键、136916 条、3.8 MB） |
+| 测试 harness | `tests/harness/harness.c`：按键序列 → 输出 / preedit / 候选，`tests/harness/wubi86.txt` 38 条回归用例，由 ctest 运行 |
+
+### 验证
+
+- 主机单元测试 17978 项全部通过（新增 `tests/test_ime.c`：词典构建与查询、截断 / 校验和 / 3000 轮随机位翻转、Engine / Context API、Table Engine 行为、宿主文件加载、内存泄漏计数）。
+- harness：五笔86 回归用例 38 条全部通过。
+- UEFI x64 / AArch64 构建无警告。Keyboard Inspector 接入了 IME，在 QEMU 中实测：
+  - 词典从 ESP（vvfat）读取并做 CRC 校验：x64 69 ms，AArch64 103 ms（桌面 16 ms）。
+  - `wq␣` → 你，`wqvb` + 顶字 → 你好，`khlg` → 中国，`ggll` 四码唯一自动上屏，`,` `.` → `，` `。`，PageDown 翻页，补全候选显示剩余编码。
+
+### 与 plan.md 的差异 / 实现决定
+
+- 新增部署目录 `methods/<id>.ini`：输入法配置（名称、引擎、词典、页大小、引擎选项、标点）与词典分开，改配置不需要重建词典。`prime.ini` 新增 `[ime]` 段（`methods`、`enabled`、`verify_checksum`）。
+- 新增 `include/prime_ime.h`（进程内 API，M5 的 Protocol 对其做 ABI 封装）、`include/prime_dict.h`、`core/prime_internal.h`（引擎类接口）、`core/punct.c`。
+- 键的字母表映射为稠密标签（标签 0 表示键结束），这样同一格式可用于 M3 的音节 ID 和 M4 的假名。词条固定部分 8 字节（文本偏移、代价、长度），日语可在其后追加 lid / rid（ENTR 的元素大小由节头给出）。
+- 代价为 uint16，没有权重的词条取全表最差代价 + 500。
+- 补全候选排在精确匹配之后，默认最多 30 个，与精确匹配同字的不重复出现。
+- 空码时：空格清空输入，回车或标点提交原始编码。
+- 「IME 关」即 ASCII / Direct 模式，没有单独的 direct 输入法；关闭时提交原始编码。
+- `.gitignore` 改为只忽略根目录下的 `ref/`、`qemu/`、`build/`（原写法把 `tools/qemu/qemu_smoke.py` 也忽略了，本次一并入库）。
+
+### 未完成 / 已知限制
+
+- 用户词典、词频学习和造词（rime-wubi 的 `stem` 列、encoder 规则）未实现。
+- Table Engine 不支持通配键（rime-wubi 的 `z` 用作反查拼音前缀，表中也有 `zz*` 符号编码）。
+- 补全遍历的是双数组的全部子标签，字母表很大时（M3 的约 410 个音节）需要优化子节点枚举。
+- Keyboard Inspector 里的 IME 显示只是调试用的一行文字；正式的 preedit / 候选窗口留到 M2。
+- Unifont 缺少部分 CJK 扩展字（候选中显示为方框），见 plan.md §9.2。
+
+## 下一步：M2 Notepad 基础功能
+
+自研 textedit、文件读写、基本快捷键、Preedit 与候选窗口、输入法切换。

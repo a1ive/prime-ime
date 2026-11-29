@@ -1,0 +1,656 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* Engine (methods, dictionaries) and context (input session) management. */
+#include <string.h>
+
+#include "prime_internal.h"
+#include "prime_utf8.h"
+
+static const prime_engine_class_t *const engine_classes[] = {
+    &prime_table_engine_class,
+};
+
+/* ----------------------------------------------------------- helpers */
+
+void prime_log(prime_engine_t *e, const char *a, const char *b, const char *c)
+{
+    char msg[256];
+    size_t n = 0;
+    const char *parts[3] = { a, b, c };
+
+    if (!e->host.log)
+        return;
+    for (int i = 0; i < 3; i++) {
+        for (const char *p = parts[i]; p && *p && n + 1 < sizeof(msg); p++)
+            msg[n++] = *p;
+    }
+    msg[n] = '\0';
+    e->host.log(e->host.user, msg);
+}
+
+void prime_span_copy(prime_span_t s, char *dst, size_t size)
+{
+    size_t n = s.len < size - 1 ? s.len : size - 1;
+    /* Do not cut a UTF-8 sequence in half. */
+    while (n < s.len && n > 0 && ((unsigned char)s.ptr[n] & 0xc0) == 0x80)
+        n--;
+    memcpy(dst, s.ptr, n);
+    dst[n] = '\0';
+}
+
+bool prime_span_bool(prime_span_t s, bool *out)
+{
+    if (prime_span_eq(s, "true") || prime_span_eq(s, "yes") || prime_span_eq(s, "on") ||
+        prime_span_eq(s, "1")) {
+        *out = true;
+        return true;
+    }
+    if (prime_span_eq(s, "false") || prime_span_eq(s, "no") || prime_span_eq(s, "off") ||
+        prime_span_eq(s, "0")) {
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+bool prime_span_uint(prime_span_t s, uint32_t *out)
+{
+    uint64_t v = 0;
+    if (s.len == 0 || s.len > 9)
+        return false;
+    for (size_t i = 0; i < s.len; i++) {
+        if (s.ptr[i] < '0' || s.ptr[i] > '9')
+            return false;
+        v = v * 10 + (uint64_t)(s.ptr[i] - '0');
+    }
+    *out = (uint32_t)v;
+    return true;
+}
+
+static bool valid_id(const char *s, size_t n)
+{
+    if (n == 0 || n >= PRIME_ID_MAX)
+        return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '_' || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------ engine */
+
+prime_status_t prime_engine_create(const prime_host_t *host, prime_engine_t **out)
+{
+    *out = NULL;
+    if (!host || !host->alloc || !host->free)
+        return PRIME_E_INVALID;
+    prime_engine_t *e = host->alloc(host->user, sizeof(*e));
+    if (!e)
+        return PRIME_E_NOMEM;
+    memset(e, 0, sizeof(*e));
+    e->host = *host;
+    e->verify_checksum = true;
+    *out = e;
+    return PRIME_OK;
+}
+
+static void method_free(prime_engine_t *e, prime_method_t *m)
+{
+    if (!m)
+        return;
+    if (m->cls && m->cls->method_fini)
+        m->cls->method_fini(m);
+    if (m->dict_file && e->host.free_file)
+        e->host.free_file(e->host.user, m->dict_file);
+    prime_free(e, m);
+}
+
+prime_status_t prime_engine_destroy(prime_engine_t *e)
+{
+    if (!e)
+        return PRIME_OK;
+    if (e->context_count)
+        return PRIME_E_BUSY;
+    for (uint32_t i = 0; i < e->method_count; i++)
+        method_free(e, e->methods[i]);
+    prime_free(e, e->methods);
+    e->host.free(e->host.user, e);
+    return PRIME_OK;
+}
+
+uint32_t prime_engine_method_count(const prime_engine_t *e)
+{
+    return e->method_count;
+}
+
+prime_status_t prime_engine_method_info(const prime_engine_t *e, uint32_t index,
+                                        prime_method_info_t *info)
+{
+    if (index >= e->method_count)
+        return PRIME_E_NOT_FOUND;
+    const prime_method_t *m = e->methods[index];
+    info->id = m->id;
+    info->name = m->name;
+    info->language = m->language;
+    info->engine = m->cls->name;
+    info->indicator = m->indicator;
+    return PRIME_OK;
+}
+
+uint32_t prime_engine_find_method(const prime_engine_t *e, const char *id)
+{
+    for (uint32_t i = 0; i < e->method_count; i++) {
+        if (strcmp(e->methods[i]->id, id) == 0)
+            return i;
+    }
+    return PRIME_METHOD_NONE;
+}
+
+/* Method file parsing: pass 1 reads [method], pass 2 the rest. */
+typedef struct {
+    prime_method_t *m;
+    int pass;
+    unsigned bad_line;
+    const char *engine_name;
+    size_t engine_name_len;
+} method_parse_t;
+
+static bool method_ini_cb(void *user, prime_span_t section, prime_span_t key, prime_span_t value,
+                          unsigned line)
+{
+    method_parse_t *p = user;
+    prime_method_t *m = p->m;
+    bool ok = true;
+
+    if (p->pass == 1) {
+        if (!prime_span_eq(section, "method"))
+            return true;
+        if (prime_span_eq(key, "id")) {
+            ok = valid_id(value.ptr, value.len);
+            if (ok)
+                prime_span_copy(value, m->id, sizeof(m->id));
+        } else if (prime_span_eq(key, "name")) {
+            prime_span_copy(value, m->name, sizeof(m->name));
+        } else if (prime_span_eq(key, "language")) {
+            prime_span_copy(value, m->language, sizeof(m->language));
+        } else if (prime_span_eq(key, "indicator")) {
+            prime_span_copy(value, m->indicator, sizeof(m->indicator));
+        } else if (prime_span_eq(key, "engine")) {
+            p->engine_name = value.ptr;
+            p->engine_name_len = value.len;
+        } else if (prime_span_eq(key, "dictionary")) {
+            ok = value.len < sizeof(m->dict_path);
+            if (ok)
+                prime_span_copy(value, m->dict_path, sizeof(m->dict_path));
+        } else if (prime_span_eq(key, "page_size")) {
+            uint32_t n;
+            ok = prime_span_uint(value, &n) && n >= 1 && n <= PRIME_PAGE_SIZE_MAX;
+            if (ok)
+                m->page_size = n;
+        } else if (prime_span_eq(key, "digit_separators")) {
+            ok = value.len < sizeof(m->punct.digit_separators);
+            if (ok)
+                prime_span_copy(value, m->punct.digit_separators,
+                                sizeof(m->punct.digit_separators));
+        } else {
+            ok = false;
+        }
+    } else {
+        if (prime_span_eq(section, "method"))
+            return true;
+        if (prime_span_eq(section, "punct"))
+            ok = prime_punct_parse(&m->punct, key, value);
+        else if (prime_span_eq(section, m->cls->name))
+            ok = m->cls->method_option && m->cls->method_option(m, key, value);
+        /* Other sections are ignored (for other tools / future use). */
+    }
+    if (!ok && !p->bad_line)
+        p->bad_line = line;
+    return true;
+}
+
+static prime_status_t add_method(prime_engine_t *e, const char *ini, size_t len,
+                                 const void *dict, size_t dict_size, const char *expect_id)
+{
+    prime_status_t st;
+    method_parse_t p;
+    prime_method_t *m = prime_alloc(e, sizeof(*m));
+
+    if (!m)
+        return PRIME_E_NOMEM;
+    memset(m, 0, sizeof(*m));
+    memset(&p, 0, sizeof(p));
+    m->engine = e;
+    m->page_size = 5;
+    p.m = m;
+
+    p.pass = 1;
+    unsigned err_line;
+    st = prime_ini_parse(ini, len, method_ini_cb, &p, &err_line);
+    if (st != PRIME_OK || p.bad_line) {
+        char num[12];
+        unsigned l = p.bad_line ? p.bad_line : err_line;
+        size_t n = 0;
+        char tmp[12];
+        do {
+            tmp[n++] = (char)('0' + l % 10);
+            l /= 10;
+        } while (l && n < sizeof(tmp));
+        for (size_t i = 0; i < n; i++)
+            num[i] = tmp[n - 1 - i];
+        num[n] = '\0';
+        prime_log(e, expect_id ? expect_id : "method", ": bad [method] entry, line ", num);
+        method_free(e, m);
+        return PRIME_E_FORMAT;
+    }
+    if (!m->id[0]) {
+        if (!expect_id) {
+            prime_log(e, "method: missing [method] id", NULL, NULL);
+            method_free(e, m);
+            return PRIME_E_FORMAT;
+        }
+        size_t n = strlen(expect_id);
+        memcpy(m->id, expect_id, n + 1);
+    }
+    if (prime_engine_find_method(e, m->id) != PRIME_METHOD_NONE) {
+        prime_log(e, m->id, ": method already loaded", NULL);
+        method_free(e, m);
+        return PRIME_E_INVALID;
+    }
+    if (!m->name[0])
+        memcpy(m->name, m->id, sizeof(m->id));
+    for (size_t i = 0; i < sizeof(engine_classes) / sizeof(engine_classes[0]); i++) {
+        prime_span_t en = { p.engine_name, p.engine_name_len };
+        if (p.engine_name && prime_span_eq(en, engine_classes[i]->name))
+            m->cls = engine_classes[i];
+    }
+    if (!m->cls) {
+        prime_log(e, m->id, ": unknown or missing [method] engine", NULL);
+        method_free(e, m);
+        return PRIME_E_UNSUPPORTED;
+    }
+
+    /* Dictionary. */
+    if (dict) {
+        st = prime_dict_open(&m->dict, dict, dict_size,
+                             e->verify_checksum ? PRIME_DICT_OPEN_VERIFY_CHECKSUM : 0);
+        m->has_dict = st == PRIME_OK;
+    } else if (m->dict_path[0]) {
+        void *data = NULL;
+        size_t size = 0;
+        if (!e->host.read_file) {
+            st = PRIME_E_UNSUPPORTED;
+        } else {
+            st = e->host.read_file(e->host.user, m->dict_path, &data, &size);
+        }
+        if (st != PRIME_OK) {
+            prime_log(e, m->id, ": cannot read ", m->dict_path);
+            method_free(e, m);
+            return st;
+        }
+        m->dict_file = data;
+        st = prime_dict_open(&m->dict, data, size,
+                             e->verify_checksum ? PRIME_DICT_OPEN_VERIFY_CHECKSUM : 0);
+        m->has_dict = st == PRIME_OK;
+    } else {
+        st = m->cls->needs_dict ? PRIME_E_NOT_FOUND : PRIME_OK;
+    }
+    if (st != PRIME_OK) {
+        prime_log(e, m->id, ": invalid or missing dictionary ", m->dict_path);
+        method_free(e, m);
+        return st;
+    }
+
+    st = m->cls->method_init ? m->cls->method_init(m) : PRIME_OK;
+    if (st != PRIME_OK) {
+        prime_log(e, m->id, ": engine initialization failed", NULL);
+        m->cls = NULL; /* method_fini must not see a half-initialized method */
+        method_free(e, m);
+        return st;
+    }
+
+    p.pass = 2;
+    p.bad_line = 0;
+    prime_ini_parse(ini, len, method_ini_cb, &p, NULL);
+    if (p.bad_line)
+        prime_log(e, m->id, ": ignored an invalid option", NULL);
+
+    if (e->method_count == e->method_cap) {
+        uint32_t cap = e->method_cap ? e->method_cap * 2 : 8;
+        prime_method_t **v = prime_alloc(e, cap * sizeof(*v));
+        if (!v) {
+            method_free(e, m);
+            return PRIME_E_NOMEM;
+        }
+        if (e->method_count)
+            memcpy(v, e->methods, e->method_count * sizeof(*v));
+        prime_free(e, e->methods);
+        e->methods = v;
+        e->method_cap = cap;
+    }
+    e->methods[e->method_count++] = m;
+    return PRIME_OK;
+}
+
+prime_status_t prime_engine_add_method(prime_engine_t *e, const char *ini, size_t len,
+                                       const void *dict, size_t dict_size)
+{
+    return add_method(e, ini, len, dict, dict_size, NULL);
+}
+
+prime_status_t prime_engine_load_method(prime_engine_t *e, const char *id)
+{
+    char path[PRIME_ID_MAX + 16];
+    size_t n = strlen(id);
+    void *data = NULL;
+    size_t size = 0;
+
+    if (!valid_id(id, n))
+        return PRIME_E_INVALID;
+    if (!e->host.read_file)
+        return PRIME_E_UNSUPPORTED;
+    memcpy(path, "methods/", 8);
+    memcpy(path + 8, id, n);
+    memcpy(path + 8 + n, ".ini", 5);
+    prime_status_t st = e->host.read_file(e->host.user, path, &data, &size);
+    if (st != PRIME_OK) {
+        prime_log(e, "cannot read ", path, NULL);
+        return st;
+    }
+    st = add_method(e, data, size, NULL, 0, id);
+    if (e->host.free_file)
+        e->host.free_file(e->host.user, data);
+    return st;
+}
+
+typedef struct {
+    prime_engine_t *e;
+    int pass; /* 1: options, 2: methods */
+    prime_status_t first_error;
+} config_parse_t;
+
+static bool config_ini_cb(void *user, prime_span_t section, prime_span_t key, prime_span_t value,
+                          unsigned line)
+{
+    config_parse_t *p = user;
+    prime_engine_t *e = p->e;
+
+    if (!prime_span_eq(section, "ime"))
+        return true;
+    if (p->pass == 1) {
+        if (prime_span_eq(key, "enabled"))
+            prime_span_bool(value, &e->default_enabled);
+        else if (prime_span_eq(key, "verify_checksum"))
+            prime_span_bool(value, &e->verify_checksum);
+        return true;
+    }
+    if (prime_span_eq(key, "methods")) {
+        size_t pos = 0;
+        while (pos < value.len) {
+            while (pos < value.len && (value.ptr[pos] == ' ' || value.ptr[pos] == ','))
+                pos++;
+            size_t start = pos;
+            while (pos < value.len && value.ptr[pos] != ',' && value.ptr[pos] != ' ')
+                pos++;
+            if (pos == start)
+                break;
+            char id[PRIME_ID_MAX];
+            prime_status_t st;
+            if (!valid_id(value.ptr + start, pos - start)) {
+                st = PRIME_E_INVALID;
+            } else {
+                memcpy(id, value.ptr + start, pos - start);
+                id[pos - start] = '\0';
+                st = prime_engine_load_method(e, id);
+            }
+            if (st != PRIME_OK && p->first_error == PRIME_OK)
+                p->first_error = st;
+        }
+    }
+    return true;
+}
+
+prime_status_t prime_engine_load_config(prime_engine_t *e, const char *ini, size_t len)
+{
+    /* Options first, so they apply whatever the order of the keys. */
+    config_parse_t p = { e, 1, PRIME_OK };
+    prime_ini_parse(ini, len, config_ini_cb, &p, NULL);
+    p.pass = 2;
+    prime_ini_parse(ini, len, config_ini_cb, &p, NULL);
+    return p.first_error;
+}
+
+/* ----------------------------------------------------------- context */
+
+prime_status_t prime_context_create(prime_engine_t *e, prime_context_t **out)
+{
+    *out = NULL;
+    prime_context_t *c = prime_alloc(e, sizeof(*c));
+    if (!c)
+        return PRIME_E_NOMEM;
+    memset(c, 0, sizeof(*c));
+    c->engine = e;
+    c->enabled = e->default_enabled;
+    c->method_index = PRIME_METHOD_NONE;
+    if (e->method_count) {
+        c->method_index = 0;
+        c->method = e->methods[0];
+    }
+    e->context_count++;
+    *out = c;
+    return PRIME_OK;
+}
+
+void prime_context_destroy(prime_context_t *c)
+{
+    if (!c)
+        return;
+    prime_engine_t *e = c->engine;
+    prime_buf_free(e, &c->preedit);
+    prime_buf_free(e, &c->commit);
+    prime_buf_free(e, &c->comments);
+    prime_free(e, c->cands);
+    prime_free(e, c);
+    e->context_count--;
+}
+
+static void begin_call(prime_context_t *c)
+{
+    c->commit.len = 0;
+}
+
+static bool composing(const prime_context_t *c)
+{
+    return c->preedit.len > 0;
+}
+
+static void engine_reset(prime_context_t *c)
+{
+    if (c->method)
+        c->method->cls->reset(c);
+    prime_ctx_clear(c);
+}
+
+/* Update last_char from what this call produced. */
+static void track_last_char(prime_context_t *c, uint32_t result, uint32_t ch)
+{
+    if (result & PRIME_RESULT_COMMIT) {
+        size_t n = c->commit.len;
+        if (n) {
+            size_t l = prime_utf8_prev_len(c->commit.data, n);
+            prime_utf8_decode(c->commit.data + n - l, l, &c->last_char);
+        }
+    } else {
+        /* Passed through: the application typed ch. Consumed: the key
+         * started or edited a composition. */
+        c->last_char = (result & PRIME_RESULT_CONSUMED) ? 0 : ch;
+    }
+}
+
+prime_status_t prime_context_set_method(prime_context_t *c, uint32_t index)
+{
+    if (index >= c->engine->method_count)
+        return PRIME_E_NOT_FOUND;
+    begin_call(c);
+    engine_reset(c);
+    c->method_index = index;
+    c->method = c->engine->methods[index];
+    memset(c->punct_alt, 0, sizeof(c->punct_alt));
+    return PRIME_OK;
+}
+
+uint32_t prime_context_set_enabled(prime_context_t *c, bool enabled)
+{
+    uint32_t r = 0;
+    begin_call(c);
+    if (c->enabled == enabled)
+        return 0;
+    if (!enabled && composing(c)) {
+        r = c->method->cls->commit(c);
+        engine_reset(c);
+        r |= PRIME_RESULT_UPDATE;
+        if (c->commit.len)
+            r |= PRIME_RESULT_COMMIT;
+    }
+    c->enabled = enabled;
+    return r | PRIME_RESULT_STATE;
+}
+
+uint32_t prime_context_process_key(prime_context_t *c, const prime_key_event_t *ev)
+{
+    uint32_t ch = prime_key_event_char(ev);
+    uint32_t r = 0;
+
+    begin_call(c);
+    if (ev->key == PRIME_KEY_MODIFIER || (ev->flags & PRIME_KEYF_PARTIAL))
+        return 0;
+
+    if (ev->action == PRIME_ACTION_IME_TOGGLE) {
+        r = prime_context_set_enabled(c, !c->enabled) | PRIME_RESULT_CONSUMED;
+        track_last_char(c, r, 0);
+        return r;
+    }
+    if (ev->action == PRIME_ACTION_METHOD_NEXT && c->engine->method_count) {
+        if (!c->enabled) {
+            c->enabled = true;
+        } else if (c->engine->method_count > 1) {
+            uint32_t next = c->method_index + 1;
+            if (next >= c->engine->method_count)
+                next = 0;
+            r |= composing(c) ? PRIME_RESULT_UPDATE : 0;
+            prime_context_set_method(c, next);
+        }
+        return r | PRIME_RESULT_CONSUMED | PRIME_RESULT_STATE;
+    }
+
+    if (!c->enabled || !c->method) {
+        c->last_char = ch;
+        return 0;
+    }
+    r = c->method->cls->process_key(c, ev, ch);
+    if (c->commit.len)
+        r |= PRIME_RESULT_COMMIT;
+    track_last_char(c, r, ch);
+    return r;
+}
+
+void prime_context_get_state(const prime_context_t *c, prime_state_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->enabled = c->enabled;
+    s->composing = composing(c);
+    s->method = c->method_index;
+    s->candidate_count = c->cand_count;
+    s->page_size = c->method ? c->method->page_size : 5;
+    s->highlight = c->highlight;
+    s->page_start = c->highlight - c->highlight % s->page_size;
+    s->segment_count = c->seg_count;
+    s->focus_segment = 0;
+    s->cursor = c->cursor;
+}
+
+const char *prime_context_commit_text(const prime_context_t *c, size_t *len)
+{
+    *len = c->commit.len;
+    return c->commit.len ? c->commit.data : "";
+}
+
+const char *prime_context_preedit(const prime_context_t *c, size_t *len)
+{
+    *len = c->preedit.len;
+    return c->preedit.len ? c->preedit.data : "";
+}
+
+uint32_t prime_context_get_segments(const prime_context_t *c, prime_segment_t *out,
+                                    uint32_t max)
+{
+    for (uint32_t i = 0; i < c->seg_count && i < max; i++)
+        out[i] = c->seg[i];
+    return c->seg_count;
+}
+
+uint32_t prime_context_get_candidates(const prime_context_t *c, uint32_t first,
+                                      prime_candidate_t *out, uint32_t max)
+{
+    uint32_t n = 0;
+    for (uint32_t i = first; i < c->cand_count && n < max; i++, n++) {
+        const prime_cand_t *k = &c->cands[i];
+        out[n].text = k->text;
+        out[n].text_len = k->text_len;
+        out[n].comment = k->comment_len ? c->comments.data + k->comment : "";
+        out[n].comment_len = k->comment_len;
+    }
+    return n;
+}
+
+uint32_t prime_context_select_candidate(prime_context_t *c, uint32_t index)
+{
+    begin_call(c);
+    if (!c->enabled || !c->method || index >= c->cand_count)
+        return 0;
+    uint32_t r = c->method->cls->select(c, index);
+    if (c->commit.len)
+        r |= PRIME_RESULT_COMMIT;
+    track_last_char(c, r, 0);
+    return r;
+}
+
+uint32_t prime_context_highlight_candidate(prime_context_t *c, uint32_t index)
+{
+    begin_call(c);
+    if (index >= c->cand_count || index == c->highlight)
+        return 0;
+    c->highlight = index;
+    return PRIME_RESULT_UPDATE;
+}
+
+uint32_t prime_context_resize_segment(prime_context_t *c, int delta)
+{
+    begin_call(c);
+    if (!c->method || !c->method->cls->resize_segment || !composing(c))
+        return 0;
+    return c->method->cls->resize_segment(c, delta);
+}
+
+uint32_t prime_context_commit(prime_context_t *c)
+{
+    begin_call(c);
+    if (!c->method || !composing(c))
+        return 0;
+    uint32_t r = c->method->cls->commit(c);
+    if (c->commit.len)
+        r |= PRIME_RESULT_COMMIT;
+    track_last_char(c, r, 0);
+    return r;
+}
+
+uint32_t prime_context_reset(prime_context_t *c)
+{
+    begin_call(c);
+    if (!composing(c) && !c->cand_count)
+        return 0;
+    engine_reset(c);
+    return PRIME_RESULT_UPDATE;
+}

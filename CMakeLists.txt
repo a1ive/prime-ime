@@ -35,6 +35,7 @@ set(PRIME_EDK2_DIR "${PRIME_REF_DIR}/edk2-stable202611" CACHE PATH "EDK2 tree (o
 set(PRIME_SDL_DIR "${PRIME_REF_DIR}/SDL" CACHE PATH "SDL3 source tree")
 set(PRIME_UNIFONT_DIR "${PRIME_REF_DIR}/unifont-18.0.01" CACHE PATH "GNU Unifont source release")
 set(PRIME_UNIFONT_VERSION "18.0.01" CACHE STRING "GNU Unifont version")
+set(PRIME_RIME_WUBI_DIR "${PRIME_REF_DIR}/rime-wubi" CACHE PATH "rime-wubi checkout (wubi86 table)")
 set(PRIME_DEPLOY_DIR "${CMAKE_SOURCE_DIR}/qemu/uefi" CACHE PATH "ESP root used by the 'deploy' target (UEFI builds)")
 
 set(PRIME_STAGE_DIR "${CMAKE_BINARY_DIR}/stage")
@@ -81,11 +82,45 @@ endif()
 
 # libprime.a: no dependency on UEFI, LVGL or the platform layer.
 add_library(prime STATIC
+  core/candidate.c
+  core/context.c
+  core/dictionary.c
   core/ini.c
   core/keymap.c
-  core/utf8.c)
-target_include_directories(prime PUBLIC include)
+  core/punct.c
+  core/trie.c
+  core/utf8.c
+  engines/table/table.c)
+target_include_directories(prime PUBLIC include PRIVATE core)
 prime_warnings(prime)
+
+# ---------------------------------------------------- host tools
+
+# dicttool builds *.dict files on the build machine (plan.md §5.2).
+if(PRIME_UEFI)
+  # Cross build: compile it as a separate host project.
+  include(ExternalProject)
+  set(PRIME_HOST_C_COMPILER "clang" CACHE STRING "Host C compiler for build tools")
+  set(_host_dir "${CMAKE_BINARY_DIR}/host-tools")
+  if(CMAKE_HOST_WIN32)
+    set(PRIME_DICTTOOL "${_host_dir}/dicttool.exe")
+  else()
+    set(PRIME_DICTTOOL "${_host_dir}/dicttool")
+  endif()
+  ExternalProject_Add(dicttool_host
+    SOURCE_DIR "${CMAKE_SOURCE_DIR}/tools/dicttool"
+    BINARY_DIR "${_host_dir}"
+    CMAKE_ARGS -DCMAKE_C_COMPILER=${PRIME_HOST_C_COMPILER} -DCMAKE_BUILD_TYPE=Release
+    INSTALL_COMMAND ""
+    BUILD_ALWAYS ON
+    BUILD_BYPRODUCTS "${PRIME_DICTTOOL}"
+    USES_TERMINAL_BUILD ON)
+  set(PRIME_DICTTOOL_DEP dicttool_host)
+else()
+  add_subdirectory(tools/dicttool)
+  set(PRIME_DICTTOOL "$<TARGET_FILE:dicttool>")
+  set(PRIME_DICTTOOL_DEP dicttool)
+endif()
 
 # ----------------------------------------------------------------- LVGL
 
@@ -159,7 +194,37 @@ add_custom_command(
   COMMENT "fontgen: unifont_jp.bin"
   VERBATIM)
 
+# Dictionaries: upstream data -> dictgen (Python) -> .tsv -> dicttool -> .dict
+set(_dictgen "${CMAKE_SOURCE_DIR}/tools/dictgen/dictgen.py")
+set(_dict_outputs)
+set(_dict_stage_files)
+if(EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
+  set(_tsv "${CMAKE_BINARY_DIR}/dictgen/wubi86.tsv")
+  add_custom_command(
+    OUTPUT "${_tsv}"
+    COMMAND Python3::Interpreter -I "${_dictgen}" rime-table
+            "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml" -o "${_tsv}"
+            --source rime-wubi --license LGPL-3.0-only
+    DEPENDS "${_dictgen}" "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml"
+    COMMENT "dictgen: wubi86.tsv"
+    VERBATIM)
+  add_custom_command(
+    OUTPUT "${PRIME_STAGE_DIR}/dict/wubi86.dict"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_STAGE_DIR}/dict"
+    COMMAND "${PRIME_DICTTOOL}" build -k table -o "${PRIME_STAGE_DIR}/dict/wubi86.dict" "${_tsv}"
+    DEPENDS "${_tsv}" ${PRIME_DICTTOOL_DEP}
+    COMMENT "dicttool: wubi86.dict"
+    VERBATIM)
+  list(APPEND _dict_outputs "${PRIME_STAGE_DIR}/dict/wubi86.dict")
+  list(APPEND _dict_stage_files
+    "methods/wubi86.ini|${CMAKE_SOURCE_DIR}/methods/wubi/wubi86.ini"
+    "licenses/rime-wubi-LGPL-3.0.txt|${PRIME_RIME_WUBI_DIR}/LICENSE")
+else()
+  message(WARNING "rime-wubi not found in ${PRIME_RIME_WUBI_DIR}: wubi86 is not built")
+endif()
+
 set(_stage_files
+  ${_dict_stage_files}
   "prime.ini|${CMAKE_SOURCE_DIR}/data/prime.ini"
   "layouts/ansi.ini|${CMAKE_SOURCE_DIR}/data/layouts/ansi.ini"
   "layouts/jis109.ini|${CMAKE_SOURCE_DIR}/data/layouts/jis109.ini"
@@ -169,7 +234,8 @@ if(NOT PRIME_UEFI)
   list(APPEND _stage_files "licenses/SDL-zlib.txt|${PRIME_SDL_DIR}/LICENSE.txt")
 endif()
 
-set(_stage_outputs "${PRIME_STAGE_DIR}/fonts/unifont.bin" "${PRIME_STAGE_DIR}/fonts/unifont_jp.bin")
+set(_stage_outputs "${PRIME_STAGE_DIR}/fonts/unifont.bin" "${PRIME_STAGE_DIR}/fonts/unifont_jp.bin"
+  ${_dict_outputs})
 foreach(_entry IN LISTS _stage_files)
   string(REPLACE "|" ";" _pair "${_entry}")
   list(GET _pair 0 _dst)
@@ -228,14 +294,15 @@ if(NOT PRIME_UEFI)
 
   add_executable(test_core
     tests/test_core.c
+    tests/test_ime.c
     platform/uefi/uefi_key_translate.c
     $<TARGET_OBJECTS:prime_libc_host>)
-  target_include_directories(test_core PRIVATE platform/uefi widgets/font)
+  target_include_directories(test_core PRIVATE platform/uefi widgets/font core)
   target_compile_definitions(test_core PRIVATE
     PRIME_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     PRIME_STAGE_DIR="${PRIME_STAGE_DIR}")
   target_sources(test_core PRIVATE widgets/font/prime_unifont.c)
-  target_link_libraries(test_core PRIVATE prime)
+  target_link_libraries(test_core PRIVATE prime prime_dictbuild)
   # setjmp/longjmp use the MS x64 ABI, which a Windows x64 host shares.
   if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
     target_sources(test_core PRIVATE libc/src/setjmp.c)
@@ -246,4 +313,16 @@ if(NOT PRIME_UEFI)
   prime_warnings(test_core)
   add_dependencies(test_core prime_data)
   add_test(NAME core COMMAND test_core)
+
+  # Key sequence -> conversion result (plan.md §11, M1).
+  add_executable(prime_harness tests/harness/harness.c)
+  target_link_libraries(prime_harness PRIVATE prime)
+  prime_warnings(prime_harness)
+  set_target_properties(prime_harness PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_dependencies(prime_harness prime_data)
+  if(EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
+    add_test(NAME harness_wubi86
+      COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method wubi86
+              --cases "${CMAKE_SOURCE_DIR}/tests/harness/wubi86.txt")
+  endif()
 endif()

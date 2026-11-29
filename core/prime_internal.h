@@ -1,0 +1,181 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * Internal interfaces of the IME core: engine classes (table, later
+ * phonetic / composition), method and context layout, and the helpers
+ * engines use to publish preedit, candidates and commits.
+ */
+#ifndef PRIME_INTERNAL_H
+#define PRIME_INTERNAL_H
+
+#include "prime_dict.h"
+#include "prime_ime.h"
+#include "prime_ini.h"
+
+#define PRIME_ID_MAX 32
+#define PRIME_NAME_MAX 64
+#define PRIME_MAX_CANDIDATES 1024
+#define PRIME_PAGE_SIZE_MAX 9
+#define PRIME_PUNCT_OUT_MAX 16
+
+typedef struct prime_method prime_method_t;
+
+/* Growable byte buffer allocated through the host. */
+typedef struct prime_buf {
+    char *data;
+    size_t len, cap;
+} prime_buf_t;
+
+/* ----------------------------------------------------- punctuation */
+
+/*
+ * [punct] section of a method file: an ASCII character -> its output, or
+ * two outputs used alternately (paired quotes). Keys that cannot be written
+ * as INI keys use "U+XX" notation.
+ *
+ *   [punct]
+ *   , = ，
+ *   " = “ ”
+ *   U+3B = ；
+ */
+typedef struct prime_punct_item {
+    uint8_t key;
+    uint8_t count;                    /* 1 or 2 outputs */
+    uint8_t len[2];
+    char out[2][PRIME_PUNCT_OUT_MAX];
+} prime_punct_item_t;
+
+typedef struct prime_punct {
+    prime_punct_item_t items[32];
+    uint32_t count;
+    char digit_separators[8];         /* passed through after a digit */
+} prime_punct_t;
+
+/* ----------------------------------------------------- engine class */
+
+typedef struct prime_engine_class {
+    const char *name; /* [method] engine = <name>; also its option section */
+    bool needs_dict;
+    /* Allocate m->data with defaults. */
+    prime_status_t (*method_init)(prime_method_t *m);
+    /* One key of the [<name>] section. Return false if unknown/invalid. */
+    bool (*method_option)(prime_method_t *m, prime_span_t key, prime_span_t value);
+    void (*method_fini)(prime_method_t *m);
+    /* Discard the composition and engine state of a context. */
+    void (*reset)(prime_context_t *c);
+    /* ch: the character the key types (0 if none). Returns PRIME_RESULT_*. */
+    uint32_t (*process_key)(prime_context_t *c, const prime_key_event_t *ev, uint32_t ch);
+    uint32_t (*select)(prime_context_t *c, uint32_t index);
+    uint32_t (*commit)(prime_context_t *c);
+    uint32_t (*resize_segment)(prime_context_t *c, int delta); /* may be NULL */
+} prime_engine_class_t;
+
+extern const prime_engine_class_t prime_table_engine_class;
+
+struct prime_method {
+    prime_engine_t *engine;
+    const prime_engine_class_t *cls;
+    char id[PRIME_ID_MAX];
+    char name[PRIME_NAME_MAX];
+    char language[16];
+    char indicator[16];
+    char dict_path[PRIME_NAME_MAX];
+    uint32_t page_size;
+    prime_dict_t dict;
+    bool has_dict;
+    void *dict_file; /* from host.read_file, freed with the method */
+    prime_punct_t punct;
+    void *data;      /* engine-specific options */
+};
+
+struct prime_engine {
+    prime_host_t host;
+    prime_method_t **methods;
+    uint32_t method_count, method_cap;
+    uint32_t context_count;
+    bool default_enabled;
+    bool verify_checksum;
+};
+
+typedef struct prime_cand {
+    const char *text;
+    uint32_t text_len;
+    uint32_t comment;     /* offset into prime_context.comments */
+    uint32_t comment_len;
+    uint32_t cost;
+    uint32_t node;        /* dictionary node (completions), PRIME_DICT_NODE_NONE */
+} prime_cand_t;
+
+struct prime_context {
+    prime_engine_t *engine;
+    prime_method_t *method;
+    uint32_t method_index;
+    bool enabled;
+
+    prime_buf_t preedit;
+    prime_buf_t commit;
+    prime_buf_t comments;
+    prime_cand_t *cands;
+    uint32_t cand_count, cand_cap;
+    uint32_t highlight;
+    prime_segment_t seg[1];
+    uint32_t seg_count;
+    uint32_t cursor;
+
+    uint32_t last_char;      /* last character typed or committed */
+    uint32_t punct_alt[4];   /* alternation state of paired punctuation */
+
+    /* Engine state, sized for the largest engine. */
+    union {
+        struct {
+            char input[PRIME_DICT_MAX_KEY_LEN * 4 + 1];
+            uint32_t input_len;  /* bytes */
+            uint32_t input_syms; /* code points */
+        } table;
+    } u;
+};
+
+/* ---------------------------------------------------------- helpers */
+
+void *prime_alloc(prime_engine_t *e, size_t size);
+void prime_free(prime_engine_t *e, void *p);
+void prime_log(prime_engine_t *e, const char *a, const char *b, const char *c);
+
+bool prime_buf_set(prime_engine_t *e, prime_buf_t *b, const char *s, size_t n);
+bool prime_buf_append(prime_engine_t *e, prime_buf_t *b, const char *s, size_t n);
+void prime_buf_free(prime_engine_t *e, prime_buf_t *b);
+
+/* Copy a span into a fixed buffer (truncated, NUL-terminated). */
+void prime_span_copy(prime_span_t s, char *dst, size_t size);
+/* "true"/"yes"/"on"/"1" and "false"/"no"/"off"/"0". */
+bool prime_span_bool(prime_span_t s, bool *out);
+/* Decimal unsigned integer. */
+bool prime_span_uint(prime_span_t s, uint32_t *out);
+
+/* Engine-side context helpers. */
+bool prime_ctx_commit_append(prime_context_t *c, const char *s, size_t n);
+bool prime_ctx_set_preedit(prime_context_t *c, const char *s, size_t n);
+void prime_ctx_clear_candidates(prime_context_t *c);
+/* Append a candidate; comment may be NULL. Returns false when full. */
+bool prime_ctx_add_candidate(prime_context_t *c, const char *text, uint32_t text_len,
+                             uint32_t cost, uint32_t node);
+bool prime_ctx_set_comment(prime_context_t *c, uint32_t index, const char *s, size_t n);
+/* Move the highlight; clamps to the candidate list. */
+void prime_ctx_set_highlight(prime_context_t *c, int64_t index);
+/* Highlight the first candidate of the previous / next page. */
+void prime_ctx_page(prime_context_t *c, int dir);
+/* Clear preedit, segments and candidates. */
+void prime_ctx_clear(prime_context_t *c);
+
+/*
+ * Punctuation for character ch (advancing paired alternation), honoring
+ * digit separators. Returns false if ch is not mapped.
+ */
+bool prime_ctx_punct(prime_context_t *c, uint32_t ch, const char **out, size_t *len);
+
+/* Parse one [punct] entry. */
+bool prime_punct_parse(prime_punct_t *p, prime_span_t key, prime_span_t value);
+
+/* The character a key event types, 0 if none (Ctrl/Alt/Super chords). */
+uint32_t prime_key_event_char(const prime_key_event_t *ev);
+
+#endif
