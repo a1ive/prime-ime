@@ -56,6 +56,18 @@ void prime_platform_free_file(void *data);
 prime_status_t prime_platform_write_file(const char *path, const void *data, size_t size);
 
 /*
+ * Replace a file so that a failure leaves the old or the new content
+ * (prime_host_t.write_file): write path.tmp, then rename it over path. The
+ * directory is created if needed.
+ */
+prime_status_t prime_platform_replace_file(const char *path, const void *data, size_t size);
+
+/* UEFI: the application's image handle and system table (to connect to
+ * PrimeDxe, prime_client.h); NULL on other platforms. */
+void *prime_platform_efi_image(void);
+void *prime_platform_efi_system_table(void);
+
+/*
  * Command-line arguments after the program name and the platform's own
  * options (UEFI Shell: parsed from the image's LoadOptions), UTF-8.
  */

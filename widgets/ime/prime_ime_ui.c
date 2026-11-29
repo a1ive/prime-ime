@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "prime_client.h"
 #include "prime_ime_ui.h"
 #include "prime_platform.h"
 #include "prime_textedit.h"
@@ -11,8 +12,7 @@
 #define MAX_ROWS 9
 
 struct prime_ime_ui {
-    prime_engine_t *engine;
-    prime_context_t *ctx;
+    prime_client_t *client; /* PrimeDxe or an in-process engine */
     lv_obj_t *target;
     const lv_font_t *font;
     uint32_t load_ms;
@@ -57,6 +57,12 @@ static void host_log(void *user, const char *msg)
 {
     (void)user;
     prime_platform_log("ime: %s", msg);
+}
+
+static prime_status_t host_write(void *user, const char *path, const void *data, size_t size)
+{
+    (void)user;
+    return prime_platform_replace_file(path, data, size);
 }
 
 /* ---------------------------------------------------- candidate window */
@@ -125,13 +131,13 @@ static void update_window(prime_ime_ui_t *ui)
     prime_state_t st;
     prime_candidate_t cand[MAX_ROWS];
 
-    prime_context_get_state(ui->ctx, &st);
+    prime_client_get_state(ui->client, &st);
     if (!ui->target || !st.candidate_count) {
         lv_obj_set_hidden(ui->win, true);
         return;
     }
     uint32_t ps = st.page_size < MAX_ROWS ? st.page_size : MAX_ROWS;
-    uint32_t n = prime_context_get_candidates(ui->ctx, st.page_start, cand, ps);
+    uint32_t n = prime_client_get_candidates(ui->client, st.page_start, cand, ps);
     for (uint32_t i = 0; i < MAX_ROWS; i++) {
         bool show = i < n;
         lv_obj_set_hidden(ui->row[i], !show);
@@ -195,11 +201,11 @@ static void refresh(prime_ime_ui_t *ui)
         size_t plen;
         prime_segment_t segs[PRIME_MAX_SEGMENTS];
         prime_state_t st;
-        const char *pre = prime_context_preedit(ui->ctx, &plen);
+        const char *pre = prime_client_preedit(ui->client, &plen);
         uint32_t nseg = PRIME_MAX_SEGMENTS;
-        if (prime_context_get_segments(ui->ctx, segs, &nseg) != PRIME_OK)
+        if (prime_client_get_segments(ui->client, segs, &nseg) != PRIME_OK)
             nseg = 0;
-        prime_context_get_state(ui->ctx, &st);
+        prime_client_get_state(ui->client, &st);
         prime_textedit_set_preedit(ui->target, pre, plen, segs, nseg,
                                    st.cursor);
     }
@@ -212,19 +218,19 @@ static void refresh(prime_ime_ui_t *ui)
 static bool deliver_commit(prime_ime_ui_t *ui)
 {
     size_t n;
-    const char *text = prime_context_peek_commit(ui->ctx, &n);
+    const char *text = prime_client_peek_commit(ui->client, &n);
     if (!n)
         return true;
     if (ui->target && !prime_textedit_insert(ui->target, text, n))
         return false;
-    prime_context_consume_commit(ui->ctx, n); /* no target: nowhere to type it */
+    prime_client_consume_commit(ui->client, n); /* no target: nowhere to type it */
     return true;
 }
 
 static bool commit_pending(const prime_ime_ui_t *ui)
 {
     prime_state_t st;
-    prime_context_get_state(ui->ctx, &st);
+    prime_client_get_state(ui->client, &st);
     return st.commit_pending != 0;
 }
 
@@ -248,33 +254,38 @@ static void before_click(lv_obj_t *obj, void *user)
 
 prime_ime_ui_t *prime_ime_ui_create(const lv_font_t *font)
 {
-    static const prime_host_t host = { NULL, host_alloc, host_free, host_read, host_free_file,
-                                       host_log };
     prime_ime_ui_t *ui = calloc(1, sizeof(*ui));
     if (!ui)
         return NULL;
     ui->font = font;
 
     uint32_t t0 = prime_platform_ticks_ms();
-    if (prime_engine_create(&host, &ui->engine) != PRIME_OK) {
-        free(ui);
-        return NULL;
-    }
-    void *data;
-    size_t size;
-    if (prime_platform_read_file("prime.ini", &data, &size) == PRIME_OK) {
-        prime_engine_load_config(ui->engine, data, size);
+    void *data = NULL;
+    size_t size = 0;
+    if (prime_platform_read_file("prime.ini", &data, &size) != PRIME_OK)
+        data = NULL;
+    prime_client_config_t cfg = {
+        .host = { NULL, host_alloc, host_free, host_read, host_free_file, host_log, host_write },
+        .ini = data,
+        .ini_len = size,
+        .ticks_ms = prime_platform_ticks_ms,
+        .efi_image = prime_platform_efi_image(),
+        .efi_system_table = prime_platform_efi_system_table(),
+    };
+    /* The context opens the first method; the others open when selected
+     * (with a resident driver, they may be open already). */
+    prime_status_t st = prime_client_open(&cfg, &ui->client);
+    if (data)
         prime_platform_free_file(data);
-    }
-    /* The context opens the first method; the others open when selected. */
-    if (prime_context_create(ui->engine, &ui->ctx) != PRIME_OK) {
-        prime_engine_destroy(ui->engine);
+    if (st != PRIME_OK) {
         free(ui);
         return NULL;
     }
     ui->load_ms = prime_platform_ticks_ms() - t0;
-    prime_platform_log("ime: %u method(s), first opened in %u ms",
-                       (unsigned)prime_engine_method_count(ui->engine), (unsigned)ui->load_ms);
+    prime_platform_log("ime: %u method(s) through %s, first opened in %u ms",
+                       (unsigned)prime_client_method_count(ui->client),
+                       prime_client_mode_name(prime_client_mode(ui->client)),
+                       (unsigned)ui->load_ms);
     build_window(ui);
     return ui;
 }
@@ -286,8 +297,7 @@ void prime_ime_ui_destroy(prime_ime_ui_t *ui)
     if (ui->target)
         prime_textedit_set_before_click(ui->target, NULL, NULL);
     lv_obj_delete(ui->win);
-    prime_context_destroy(ui->ctx);
-    prime_engine_destroy(ui->engine);
+    prime_client_close(ui->client);
     free(ui);
 }
 
@@ -330,7 +340,7 @@ bool prime_ime_ui_key(prime_ime_ui_t *ui, const prime_key_event_t *ev)
     }
     uint32_t t0 = prime_platform_ticks_ms();
     uint32_t r;
-    if (prime_context_process_key(ui->ctx, ev, &r) != PRIME_OK)
+    if (prime_client_process_key(ui->client, ev, &r) != PRIME_OK)
         return true; /* not handled and the context is unchanged: drop the key */
     if (ev->action == PRIME_ACTION_METHOD_NEXT) {
         /* A method's dictionary is read the first time it is selected. */
@@ -353,7 +363,7 @@ bool prime_ime_ui_commit(prime_ime_ui_t *ui)
     if (!prime_ime_ui_composing(ui))
         return true;
     uint32_t r;
-    if (prime_context_commit(ui->ctx, &r) != PRIME_OK)
+    if (prime_client_commit(ui->client, &r) != PRIME_OK)
         return false;
     return apply(ui, r | PRIME_RESULT_UPDATE);
 }
@@ -367,32 +377,37 @@ void prime_ime_ui_set_state_cb(prime_ime_ui_t *ui, void (*cb)(void *user), void 
 bool prime_ime_ui_enabled(const prime_ime_ui_t *ui)
 {
     prime_state_t st;
-    prime_context_get_state(ui->ctx, &st);
+    prime_client_get_state(ui->client, &st);
     return st.enabled;
 }
 
 bool prime_ime_ui_composing(const prime_ime_ui_t *ui)
 {
     prime_state_t st;
-    prime_context_get_state(ui->ctx, &st);
+    prime_client_get_state(ui->client, &st);
     return st.commit_pending || st.composing;
 }
 
 uint32_t prime_ime_ui_method_count(const prime_ime_ui_t *ui)
 {
-    return prime_engine_method_count(ui->engine);
+    return prime_client_method_count(ui->client);
 }
 
 void prime_ime_ui_method_info(const prime_ime_ui_t *ui, prime_method_info_t *info)
 {
     prime_state_t st;
     memset(info, 0, sizeof(*info));
-    prime_context_get_state(ui->ctx, &st);
+    prime_client_get_state(ui->client, &st);
     if (st.method != PRIME_METHOD_NONE)
-        prime_engine_method_info(ui->engine, st.method, info);
+        prime_client_method_info(ui->client, st.method, info);
 }
 
 uint32_t prime_ime_ui_load_ms(const prime_ime_ui_t *ui)
 {
     return ui->load_ms;
+}
+
+const char *prime_ime_ui_backend(const prime_ime_ui_t *ui)
+{
+    return prime_client_mode_name(prime_client_mode(ui->client));
 }

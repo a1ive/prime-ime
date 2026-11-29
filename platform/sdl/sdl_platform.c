@@ -92,6 +92,35 @@ prime_status_t prime_platform_write_file(const char *path, const void *data, siz
     return SDL_SaveFile(full, data, size) ? PRIME_OK : PRIME_E_IO;
 }
 
+prime_status_t prime_platform_replace_file(const char *path, const void *data, size_t size)
+{
+    char full[2048], temp[2048 + 8], dir[2048];
+    full_path(path, full, sizeof(full));
+    snprintf(temp, sizeof(temp), "%s.tmp", full);
+    snprintf(dir, sizeof(dir), "%s", full);
+    char *slash = strrchr(dir, '/'), *back = strrchr(dir, '\\');
+    if (back > slash)
+        slash = back;
+    if (slash) {
+        *slash = 0;
+        SDL_CreateDirectory(dir);
+    }
+    if (!SDL_SaveFile(temp, data, size))
+        return PRIME_E_IO;
+    /* Replaces an existing file (MoveFileEx / rename). */
+    return SDL_RenamePath(temp, full) ? PRIME_OK : PRIME_E_IO;
+}
+
+void *prime_platform_efi_image(void)
+{
+    return NULL;
+}
+
+void *prime_platform_efi_system_table(void)
+{
+    return NULL;
+}
+
 #define MAX_ARGS 16
 static const char *g_args[MAX_ARGS];
 static uint32_t g_arg_count;

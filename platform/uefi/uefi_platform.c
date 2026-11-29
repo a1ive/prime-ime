@@ -10,6 +10,7 @@
 #include "prime_platform_lv.h"
 #include "prime_platform_internal.h"
 #include "prime_utf8.h"
+#include "uefi_base.h"
 #include "uefi_key_translate.h"
 
 static EFI_HANDLE g_image;
@@ -17,11 +18,8 @@ static EFI_SYSTEM_TABLE *g_st;
 static EFI_BOOT_SERVICES *g_bs;
 
 static EFI_GUID guid_loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
-static EFI_GUID guid_simple_fs = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
-static EFI_GUID guid_file_info = EFI_FILE_INFO_ID;
 static EFI_GUID guid_text_input_ex = EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID;
 static EFI_GUID guid_gop = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
-static EFI_GUID guid_timestamp = EFI_TIMESTAMP_PROTOCOL_GUID;
 
 /* Graphics started: stop echoing the log to ConOut (it would draw over GOP). */
 static bool g_graphics_active;
@@ -59,234 +57,41 @@ const char *prime_platform_name(void)
     return "uefi";
 }
 
-/* ---------------------------------------------------------------- time --- */
-
-static EFI_TIMESTAMP_PROTOCOL *g_timestamp;
-static uint64_t g_tick_freq; /* counts per second */
-static uint64_t g_tick_base;
-
-static uint64_t read_counter(void)
-{
-    if (g_timestamp)
-        return g_timestamp->GetTimestamp();
-#if defined(__x86_64__)
-    return __builtin_ia32_rdtsc();
-#elif defined(__aarch64__)
-    uint64_t v;
-    __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
-    return v;
-#else
-#error "unsupported architecture"
-#endif
-}
-
-static void time_init(void)
-{
-    EFI_TIMESTAMP_PROPERTIES props;
-
-    if (g_bs->LocateProtocol(&guid_timestamp, NULL, (VOID **)&g_timestamp) == EFI_SUCCESS &&
-        g_timestamp->GetProperties(&props) == EFI_SUCCESS && props.Frequency >= 1000 &&
-        props.EndValue == ~(UINT64)0) {
-        g_tick_freq = props.Frequency;
-    } else {
-        g_timestamp = NULL;
-#if defined(__aarch64__)
-        uint64_t f;
-        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
-        g_tick_freq = f;
-#endif
-        if (g_tick_freq < 1000) {
-            /* Calibrate the free-running counter against Stall(). */
-            uint64_t t0 = read_counter();
-            g_bs->Stall(20000);
-            uint64_t t1 = read_counter();
-            g_tick_freq = (t1 - t0) * 50;
-            if (g_tick_freq < 1000)
-                g_tick_freq = 1000;
-        }
-    }
-    g_tick_base = read_counter();
-}
+/* ---------------------------------------------------------- time, files --- */
 
 uint32_t prime_platform_ticks_ms(void)
 {
-    uint64_t d = read_counter() - g_tick_base;
-    return (uint32_t)((d / g_tick_freq) * 1000u + (d % g_tick_freq) * 1000u / g_tick_freq);
-}
-
-/* ---------------------------------------------------------------- files --- */
-
-static EFI_FILE_PROTOCOL *g_root;
-static CHAR16 g_data_dir[256]; /* "\EFI\PRIME" (no trailing backslash) */
-
-static void files_init(void)
-{
-    EFI_LOADED_IMAGE_PROTOCOL *li = NULL;
-    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = NULL;
-
-    if (g_bs->HandleProtocol(g_image, &guid_loaded_image, (VOID **)&li) != EFI_SUCCESS || !li)
-        return;
-
-    /* Concatenate the file-path nodes of the image path. */
-    size_t n = 0;
-    EFI_DEVICE_PATH_PROTOCOL *dp = li->FilePath;
-    while (dp && !(dp->Type == END_DEVICE_PATH_TYPE)) {
-        size_t len = (size_t)dp->Length[0] | (size_t)dp->Length[1] << 8;
-        if (len < sizeof(*dp))
-            break;
-        if (dp->Type == MEDIA_DEVICE_PATH && dp->SubType == MEDIA_FILEPATH_DP) {
-            const CHAR16 *p = ((FILEPATH_DEVICE_PATH *)dp)->PathName;
-            size_t chars = (len - sizeof(*dp)) / sizeof(CHAR16);
-            for (size_t i = 0; i < chars && p[i]; i++) {
-                if (n > 0 && g_data_dir[n - 1] == L'\\' && p[i] == L'\\')
-                    continue;
-                if (n + 1 >= sizeof(g_data_dir) / sizeof(g_data_dir[0]))
-                    return;
-                g_data_dir[n++] = p[i];
-            }
-        }
-        dp = (EFI_DEVICE_PATH_PROTOCOL *)((UINT8 *)dp + len);
-    }
-    g_data_dir[n] = 0;
-    /* Strip the file name. */
-    while (n > 0 && g_data_dir[n - 1] != L'\\')
-        n--;
-    if (n > 0)
-        n--;
-    g_data_dir[n] = 0;
-
-    if (g_bs->HandleProtocol(li->DeviceHandle, &guid_simple_fs, (VOID **)&fs) != EFI_SUCCESS || !fs)
-        return;
-    if (fs->OpenVolume(fs, &g_root) != EFI_SUCCESS)
-        g_root = NULL;
-}
-
-/* Data-root relative (or volume-absolute with a leading '/' or '\') UTF-8
- * path -> UEFI path. */
-static bool uefi_path(const char *path, CHAR16 *name, size_t size)
-{
-    size_t n = 0;
-    if (path[0] != '/' && path[0] != '\\') {
-        for (size_t i = 0; g_data_dir[i]; i++) {
-            if (n + 2 >= size)
-                return false;
-            name[n++] = g_data_dir[i];
-        }
-        name[n++] = L'\\';
-    }
-    for (size_t i = 0, len = strlen(path); i < len;) {
-        uint32_t cp;
-        i += prime_utf8_decode(path + i, len - i, &cp);
-        if (n + (cp > 0xffff ? 2u : 1u) >= size)
-            return false;
-        if (cp > 0xffff) {
-            cp -= 0x10000;
-            name[n++] = (CHAR16)(0xd800 + (cp >> 10));
-            name[n++] = (CHAR16)(0xdc00 + (cp & 0x3ff));
-        } else {
-            name[n++] = cp == '/' ? L'\\' : (CHAR16)cp;
-        }
-    }
-    name[n] = 0;
-    return true;
+    return prime_uefi_ticks_ms();
 }
 
 prime_status_t prime_platform_read_file(const char *path, void **data, size_t *size)
 {
-    CHAR16 name[512];
-    EFI_FILE_PROTOCOL *f = NULL;
-
-    *data = NULL;
-    *size = 0;
-    if (!g_root)
-        return PRIME_E_UNSUPPORTED;
-    if (!uefi_path(path, name, sizeof(name) / sizeof(name[0])))
-        return PRIME_E_INVALID;
-
-    EFI_STATUS opened = g_root->Open(g_root, &f, name, EFI_FILE_MODE_READ, 0);
-    if (opened != EFI_SUCCESS)
-        return opened == EFI_NOT_FOUND ? PRIME_E_NOT_FOUND : PRIME_E_IO;
-
-    prime_status_t st = PRIME_E_IO;
-    UINT8 info_buf[SIZE_OF_EFI_FILE_INFO + 512];
-    UINTN info_size = sizeof(info_buf);
-    if (f->GetInfo(f, &guid_file_info, &info_size, info_buf) != EFI_SUCCESS)
-        goto out;
-    UINT64 fsize = ((EFI_FILE_INFO *)info_buf)->FileSize;
-    if (fsize > 0x40000000u) /* 1 GiB sanity limit */
-        goto out;
-
-    char *buf = malloc((size_t)fsize + 1);
-    if (!buf) {
-        st = PRIME_E_NOMEM;
-        goto out;
-    }
-    size_t done = 0;
-    while (done < fsize) {
-        UINTN chunk = (UINTN)(fsize - done) > (1u << 20) ? (1u << 20) : (UINTN)(fsize - done);
-        if (f->Read(f, &chunk, buf + done) != EFI_SUCCESS || chunk == 0) {
-            free(buf);
-            goto out;
-        }
-        done += chunk;
-    }
-    buf[fsize] = '\0';
-    *data = buf;
-    *size = (size_t)fsize;
-    st = PRIME_OK;
-out:
-    f->Close(f);
-    return st;
+    return prime_uefi_read_file(path, data, size);
 }
 
 void prime_platform_free_file(void *data)
 {
-    free(data);
+    prime_uefi_free_file(data);
 }
 
-/*
- * Write in place and then set the file size: an existing file is never
- * deleted first, so a failed write cannot lose more than the new data.
- */
 prime_status_t prime_platform_write_file(const char *path, const void *data, size_t size)
 {
-    CHAR16 name[512];
-    EFI_FILE_PROTOCOL *f = NULL;
+    return prime_uefi_write_file(path, data, size);
+}
 
-    if (!g_root)
-        return PRIME_E_UNSUPPORTED;
-    if (!uefi_path(path, name, sizeof(name) / sizeof(name[0])))
-        return PRIME_E_INVALID;
-    EFI_STATUS s = g_root->Open(g_root, &f, name,
-                                EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
-    if (s != EFI_SUCCESS)
-        return s == EFI_NOT_FOUND ? PRIME_E_NOT_FOUND : PRIME_E_IO;
+prime_status_t prime_platform_replace_file(const char *path, const void *data, size_t size)
+{
+    return prime_uefi_replace_file(path, data, size);
+}
 
-    prime_status_t st = PRIME_E_IO;
-    const UINT8 *p = data;
-    size_t done = 0;
-    while (done < size) {
-        UINTN chunk = size - done > (1u << 20) ? (1u << 20) : (UINTN)(size - done);
-        if (f->Write(f, &chunk, (VOID *)(p + done)) != EFI_SUCCESS || chunk == 0)
-            goto out;
-        done += chunk;
-    }
-    UINT8 info_buf[SIZE_OF_EFI_FILE_INFO + 1024];
-    UINTN info_size = sizeof(info_buf);
-    if (f->GetInfo(f, &guid_file_info, &info_size, info_buf) != EFI_SUCCESS)
-        goto out;
-    EFI_FILE_INFO *info = (EFI_FILE_INFO *)info_buf;
-    if (info->FileSize != size) {
-        info->FileSize = size;
-        if (f->SetInfo(f, &guid_file_info, info_size, info) != EFI_SUCCESS)
-            goto out;
-    }
-    if (f->Flush(f) != EFI_SUCCESS)
-        goto out;
-    st = PRIME_OK;
-out:
-    f->Close(f);
-    return st;
+void *prime_platform_efi_image(void)
+{
+    return g_image;
+}
+
+void *prime_platform_efi_system_table(void)
+{
+    return g_st;
 }
 
 /* ------------------------------------------------------------ arguments --- */
@@ -537,8 +342,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     /* The boot manager arms a 5-minute watchdog for applications. */
     g_bs->SetWatchdogTimer(0, 0, 0, NULL);
 
-    time_init();
-    files_init();
+    prime_uefi_base_init(image, st);
     args_init();
     keyboard_init();
     prime_platform_log("PRIME %s (UEFI %s), keyboard: %s", PRIME_VERSION_STRING,
@@ -551,10 +355,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     {
         char dir[256];
         size_t n = 0;
-        for (size_t i = 0; g_data_dir[i] && n + 4 < sizeof(dir); i++)
-            n += prime_utf8_encode(g_data_dir[i], dir + n);
+        const CHAR16 *d = prime_uefi_data_dir();
+        for (size_t i = 0; d[i] && n + 4 < sizeof(dir); i++)
+            n += prime_utf8_encode(d[i], dir + n);
         dir[n] = '\0';
-        prime_platform_log("data dir: %s%s", dir[0] ? dir : "\\", g_root ? "" : " (no file system)");
+        prime_platform_log("data dir: %s%s", dir[0] ? dir : "\\",
+                           prime_uefi_has_files() ? "" : " (no file system)");
     }
 
     lv_uefi_init(image, st);

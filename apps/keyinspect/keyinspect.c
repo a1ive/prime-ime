@@ -5,7 +5,7 @@
  * Shows exactly what the firmware (or SDL) reports for each key press, the
  * normalized PRIME key event, and the logical action the keymap assigns.
  * Also exercises the Unifont loader, the PRIME LVGL keyboard indev and the
- * IME core: keys go through a prime_context_t before they reach the text
+ * IME core: keys go through a PRIME client (prime_client.h) before they reach the text
  * field, with a one-line preedit / candidate display (the real candidate
  * window comes with Notepad, M2).
  *
@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "prime.h"
+#include "prime_client.h"
 #include "prime_platform_lv.h"
 #include "prime_unifont.h"
 
@@ -54,8 +55,7 @@ static struct {
     lv_obj_t *lbl_status;
     lv_obj_t *lbl_ime;
 
-    prime_engine_t *engine;
-    prime_context_t *ime;
+    prime_client_t *ime; /* PrimeDxe or an in-process engine */
     uint32_t ime_load_ms;
 
     log_entry_t log[LOG_ROWS];
@@ -159,27 +159,41 @@ static void ime_log(void *user, const char *msg)
     prime_platform_log("ime: %s", msg);
 }
 
+static prime_status_t ime_write(void *user, const char *path, const void *data, size_t size)
+{
+    (void)user;
+    return prime_platform_replace_file(path, data, size);
+}
+
 static void load_ime(void)
 {
-    static const prime_host_t host = { NULL, ime_alloc, ime_free, ime_read, ime_free_file,
-                                       ime_log };
-    void *data;
-    size_t size;
+    void *data = NULL;
+    size_t size = 0;
     uint32_t t0 = prime_platform_ticks_ms();
 
-    if (prime_engine_create(&host, &app.engine) != PRIME_OK)
-        return;
-    if (prime_platform_read_file("prime.ini", &data, &size) == PRIME_OK) {
-        prime_engine_load_config(app.engine, data, size);
-        prime_platform_free_file(data);
-    }
+    if (prime_platform_read_file("prime.ini", &data, &size) != PRIME_OK)
+        data = NULL;
+    prime_client_config_t cfg = {
+        .host = { NULL, ime_alloc, ime_free, ime_read, ime_free_file, ime_log, ime_write },
+        .ini = data,
+        .ini_len = size,
+        .ticks_ms = prime_platform_ticks_ms,
+        .efi_image = prime_platform_efi_image(),
+        .efi_system_table = prime_platform_efi_system_table(),
+    };
     /* The context opens the first method; the others open when selected. */
-    if (prime_context_create(app.engine, &app.ime) != PRIME_OK)
+    if (prime_client_open(&cfg, &app.ime) != PRIME_OK || !prime_client_method_count(app.ime)) {
+        prime_client_close(app.ime);
         app.ime = NULL;
+    }
+    if (data)
+        prime_platform_free_file(data);
     app.ime_load_ms = prime_platform_ticks_ms() - t0;
-    prime_platform_log("ime: %u method(s), first opened in %u ms",
-                       (unsigned)prime_engine_method_count(app.engine),
-                       (unsigned)app.ime_load_ms);
+    if (app.ime)
+        prime_platform_log("ime: %u method(s) through %s, first opened in %u ms",
+                           (unsigned)prime_client_method_count(app.ime),
+                           prime_client_mode_name(prime_client_mode(app.ime)),
+                           (unsigned)app.ime_load_ms);
 }
 
 static void update_ime(void)
@@ -193,11 +207,11 @@ static void update_ime(void)
         lv_label_set_text(app.lbl_ime, "IME: no input method loaded (see prime.ini [ime])");
         return;
     }
-    prime_context_get_state(app.ime, &st);
+    prime_client_get_state(app.ime, &st);
     size_t plen;
-    const char *pre = prime_context_preedit(app.ime, &plen);
+    const char *pre = prime_client_preedit(app.ime, &plen);
     n += (size_t)snprintf(buf + n, sizeof(buf) - n, "Preedit [%.*s]  ", (int)plen, pre);
-    uint32_t count = prime_context_get_candidates(app.ime, st.page_start, cand,
+    uint32_t count = prime_client_get_candidates(app.ime, st.page_start, cand,
                                                   st.page_size < 9 ? st.page_size : 9);
     for (uint32_t i = 0; i < count && n < sizeof(buf); i++) {
         bool hl = st.page_start + i == st.highlight;
@@ -340,14 +354,15 @@ static void update_status(void)
     prime_keymap_describe(&app.keymap, PRIME_ACTION_IME_TOGGLE, toggle, sizeof(toggle));
     prime_keymap_describe(&app.keymap, PRIME_ACTION_METHOD_NEXT, method, sizeof(method));
     if (app.ime) {
-        prime_context_get_state(app.ime, &st);
-        prime_engine_method_info(app.engine, st.method, &info);
+        prime_client_get_state(app.ime, &st);
+        prime_client_method_info(app.ime, st.method, &info);
     }
     lv_label_set_text_fmt(app.lbl_status,
-                          "IME: %s (%s)   Method: %s (%s, loaded in %u ms)   Layout: %s   "
+                          "IME: %s (%s)   Method: %s (%s, %s, loaded in %u ms)   Layout: %s   "
                           "Font: %s (F2)   Quit: Ctrl+Q",
                           st.enabled ? "ON" : "OFF", toggle[0] ? toggle : "unbound",
                           info.name ? info.name : "-", method[0] ? method : "unbound",
+                          app.ime ? prime_client_mode_name(prime_client_mode(app.ime)) : "none",
                           (unsigned)app.ime_load_ms,
                           app.keymap.name[0] ? app.keymap.name : app.layout_file, app.font_file);
 }
@@ -441,18 +456,18 @@ static bool key_hook(void *user, const prime_key_event_t *ev)
         return false;
 
     uint32_t r;
-    if (prime_context_process_key(app.ime, ev, &r) != PRIME_OK)
+    if (prime_client_process_key(app.ime, ev, &r) != PRIME_OK)
         return true; /* not handled and the context is unchanged: drop the key */
     /* Committed text stays pending until it has been inserted. */
     size_t n;
-    const char *c = prime_context_peek_commit(app.ime, &n);
+    const char *c = prime_client_peek_commit(app.ime, &n);
     char *text = n ? malloc(n + 1) : NULL;
     if (text) {
         memcpy(text, c, n);
         text[n] = '\0';
         lv_textarea_add_text(app.textarea, text);
         free(text);
-        prime_context_consume_commit(app.ime, n);
+        prime_client_consume_commit(app.ime, n);
     }
     if (r & (PRIME_RESULT_UPDATE | PRIME_RESULT_COMMIT))
         update_ime();
@@ -607,8 +622,7 @@ int prime_app_main(void)
 
     prime_platform_run();
 
-    prime_context_destroy(app.ime);
-    prime_engine_destroy(app.engine);
+    prime_client_close(app.ime);
     prime_unifont_destroy(app.font);
     prime_unifont_destroy(app.font_big);
     if (app.font_data)

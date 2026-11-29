@@ -73,3 +73,19 @@ ni{F12} -> ni
 # Commit the chosen prefix exactly once, including when punctuation finishes the suffix.
 zhongguoren2{Space}. -> 中国人。
 zhongguoren{Down}, -> 中国人，
+
+# Learning ([ime] learning, plan.md §6): a picked word leads the input's
+# candidates; picks over several words also learn the phrase, which then
+# comes before the sentence and is offered for longer input.
+@learning on
+shi3 -> 事
+shi -> | shi | 事 是 时
+jiqiren3{Space} -> 极其人
+jiqiren -> | ji qi ren | 极其人 机器人 极其 机器
+# Longer input: the learned phrase leads the words of its length (the
+# sentence itself is still the best path through the dictionary).
+jiqirenmen -> | ji qi ren men | 机器人们 极其人 机器人 极其
+@forget
+shi -> | shi | 是 时 事
+jiqiren -> | ji qi ren | 机器人 机器 极其
+@learning off

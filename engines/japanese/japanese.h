@@ -28,6 +28,7 @@ typedef struct jp_word {
 typedef struct jp_segment {
     unsigned begin, end; /* code point offsets in reading */
     jp_word_t word;
+    bool chosen;         /* the user picked word over the default (learned at commit) */
 } jp_segment_t;
 
 typedef struct jp_frame {
@@ -40,6 +41,7 @@ typedef struct jp_frame {
     unsigned count, focus;
     jp_word_t options[JP_MAX_OPTIONS];
     unsigned noptions, selected;
+    bool options_kept;   /* options[0] is the focused segment's earlier choice */
     prime_buf_t text;
 } jp_frame_t;
 
@@ -56,4 +58,8 @@ bool jp_script(prime_context_t *c, jp_frame_t *f, unsigned begin, unsigned end, 
 bool jp_sentence(prime_context_t *c, jp_frame_t *f);
 bool jp_resegment(prime_context_t *c, jp_frame_t *f, unsigned index, bool pair);
 bool jp_options(prime_context_t *c, jp_frame_t *f);
+/* Reading [begin, end) as UTF-8 into buf (size bytes); 0 if it does not fit. */
+size_t jp_reading_utf8(const jp_frame_t *f, unsigned begin, unsigned end, char *buf, size_t size);
+/* Convert segments the user did not pick as last learned. */
+bool jp_apply_learned(prime_context_t *c, jp_frame_t *f);
 #endif

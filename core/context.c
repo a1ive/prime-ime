@@ -94,6 +94,7 @@ prime_status_t prime_engine_create(const prime_host_t *host, prime_engine_t **ou
     memset(e, 0, sizeof(*e));
     e->host = *host;
     e->verify_checksum = true;
+    e->save_interval_ms = 30000;
     *out = e;
     return PRIME_OK;
 }
@@ -106,6 +107,7 @@ static void method_free(prime_engine_t *e, prime_method_t *m)
         m->cls->method_fini(m);
     if (m->dict_file && e->host.free_file)
         e->host.free_file(e->host.user, m->dict_file);
+    prime_user_free(e, &m->user);
     prime_free(e, m->ini);
     prime_free(e, m);
 }
@@ -262,6 +264,8 @@ static prime_status_t method_open(prime_method_t *m, const char *ini, size_t len
     prime_ini_parse(ini, len, method_ini_cb, &p, NULL);
     if (p.bad_line)
         prime_log(e, m->id, ": ignored an invalid option", NULL);
+    if (e->learning)
+        prime_user_load(m);
     return PRIME_OK;
 }
 
@@ -427,6 +431,13 @@ static bool config_ini_cb(void *user, prime_span_t section, prime_span_t key, pr
             prime_span_bool(value, &e->default_enabled);
         else if (prime_span_eq(key, "verify_checksum"))
             prime_span_bool(value, &e->verify_checksum);
+        else if (prime_span_eq(key, "learning"))
+            prime_span_bool(value, &e->learning);
+        else if (prime_span_eq(key, "save_interval")) {
+            uint32_t s;
+            if (prime_span_uint(value, &s) && s <= 86400)
+                e->save_interval_ms = s * 1000;
+        }
         return true;
     }
     if (prime_span_eq(key, "methods")) {
@@ -511,6 +522,8 @@ static void begin_call(prime_context_t *c)
 {
     c->commit_mark = c->commit.len;
     c->oom = false;
+    c->nlearn = 0;
+    c->learn_used = 0;
 }
 
 /*
@@ -522,10 +535,14 @@ static prime_status_t end_call(prime_context_t *c, uint32_t r, uint32_t *result)
 {
     if (r & PRIME_RESULT_NOMEM) {
         c->commit.len = c->commit_mark;
+        c->nlearn = 0;
+        c->learn_used = 0;
         if (result)
             *result = 0;
         return PRIME_E_NOMEM;
     }
+    /* Learning is engine state, not context state: best effort. */
+    prime_ctx_learn_apply(c);
     r &= ~PRIME_RESULT_COMMIT;
     if (c->commit.len > c->commit_mark)
         r |= PRIME_RESULT_COMMIT;

@@ -159,6 +159,7 @@ static bool unpack(lattice_t *l, unsigned begin, uint32_t last, jp_segment_t *se
             jp_segment_t *s = &segs[(*nsegs)++];
             s->begin = p->begin;
             s->word = (jp_word_t){f->text.len, 0, p->lid, p->rid};
+            s->chosen = false;
         }
         char fallback[JP_MAX_READING * 4];
         prime_dict_entry_view_t e;
@@ -229,9 +230,71 @@ bool jp_resegment(prime_context_t *c, jp_frame_t *f, unsigned index, bool pair)
         }
         if (ok)
             ok = unpack(&l, s->begin, left_end, NULL, NULL, &s->word);
+        s->chosen = false;
     }
     prime_free(c->engine, l.paths);
     return ok;
+}
+
+size_t jp_reading_utf8(const jp_frame_t *f, unsigned begin, unsigned end, char *buf, size_t size)
+{
+    size_t n = 0;
+    for (unsigned k = begin; k < end; ++k) {
+        char u[4];
+        size_t l = prime_utf8_encode(f->reading[k], u);
+        if (n + l > size)
+            return 0;
+        memcpy(buf + n, u, l);
+        n += l;
+    }
+    return n;
+}
+
+static bool same_word(const jp_frame_t *f, jp_word_t w, const char *text, size_t len)
+{
+    return w.size == len && !memcmp(f->text.data + w.offset, text, len);
+}
+
+bool jp_apply_learned(prime_context_t *c, jp_frame_t *f)
+{
+    if (!prime_ctx_learning(c))
+        return true;
+    for (unsigned i = 0; i < f->count; ++i) {
+        jp_segment_t *s = &f->segments[i];
+        char key[PRIME_USER_MAX_KEY];
+        size_t klen = jp_reading_utf8(f, s->begin, s->end, key, sizeof(key));
+        prime_user_hit_t hit;
+        if (s->chosen || !klen || !prime_ctx_user_lookup(c, key, klen, &hit, 1) ||
+            same_word(f, s->word, hit.text, hit.text_len))
+            continue;
+        /* The learned text was a candidate of this very reading; the word
+         * keeps the decoded part of speech for its neighbours. */
+        size_t offset = f->text.len;
+        if (!prime_buf_append(c->engine, &f->text, hit.text, hit.text_len))
+            return false;
+        s->word.offset = offset;
+        s->word.size = hit.text_len;
+    }
+    return true;
+}
+
+/* Learned texts of the reading first, the most recent in front. */
+static void promote_learned(prime_context_t *c, jp_frame_t *f, const jp_segment_t *s)
+{
+    char key[PRIME_USER_MAX_KEY];
+    size_t klen = jp_reading_utf8(f, s->begin, s->end, key, sizeof(key));
+    prime_user_hit_t hit[PRIME_USER_MAX_HITS];
+    uint32_t nh = klen ? prime_ctx_user_lookup(c, key, klen, hit, PRIME_USER_MAX_HITS) : 0;
+    for (uint32_t h = nh; h-- > 0;) {
+        for (unsigned i = 0; i < f->noptions; ++i) {
+            if (same_word(f, f->options[i], hit[h].text, hit[h].text_len)) {
+                jp_word_t w = f->options[i];
+                memmove(f->options + 1, f->options, i * sizeof(w));
+                f->options[0] = w;
+                break;
+            }
+        }
+    }
 }
 
 static void option(jp_frame_t *f, jp_word_t word)
@@ -273,6 +336,10 @@ bool jp_options(prime_context_t *c, jp_frame_t *f)
     if (!ok || !jp_script(c, f, s->begin, s->end, PRIME_ACTION_TO_HIRAGANA, &kana))
         return false;
     option(f, kana);
+    /* A segment the user already picked keeps that pick first. */
+    f->options_kept = s->chosen;
+    if (!s->chosen)
+        promote_learned(c, f, s);
     s->word = f->options[0];
     return true;
 }

@@ -38,7 +38,18 @@ typedef struct prime_host {
     void (*free_file)(void *user, void *data);
     /* Optional diagnostics (one message per call, no newline). */
     void (*log)(void *user, const char *message);
+    /*
+     * Optional: save a user dictionary ([ime] learning). Replace the file
+     * at path (below the data root, creating its directory) so that a
+     * failure or power loss leaves the old or the new file: write
+     * path + PRIME_TEMP_SUFFIX, then rename it over path. The core reads
+     * the temporary file when path is missing or damaged. Without it,
+     * learning stays in memory.
+     */
+    prime_status_t (*write_file)(void *user, const char *path, const void *data, size_t size);
 } prime_host_t;
+
+#define PRIME_TEMP_SUFFIX ".tmp"
 
 /* ----------------------------------------------------------- engine */
 
@@ -68,6 +79,8 @@ prime_status_t prime_engine_destroy(prime_engine_t *engine);
  *   methods = wubi86, cangjie5     ; methods/<id>.ini, in method_next order
  *   enabled = false                ; initial IME state of new contexts
  *   verify_checksum = true         ; CRC-check dictionaries when loading
+ *   learning = false               ; user dictionaries (see below)
+ *   save_interval = 30             ; seconds between user dictionary saves
  *
  * Methods whose INI cannot be read are reported through host.log and
  * skipped; the first error is returned. Dictionaries open on first use
@@ -102,6 +115,36 @@ prime_status_t prime_engine_method_info(const prime_engine_t *engine, uint32_t i
                                         prime_method_info_t *info);
 /* Index of a method id, or PRIME_METHOD_NONE. */
 uint32_t prime_engine_find_method(const prime_engine_t *engine, const char *id);
+
+/*
+ * Learning (plan.md §6, off by default). The candidates a user picks over
+ * the default are kept per method in a user dictionary, user/<id>.dict,
+ * and listed first the next time: table methods reorder the candidates of
+ * a code, phonetic methods also offer learned words and phrases for the
+ * input, Japanese reorders a segment's candidates and converts a reading
+ * as last chosen. User dictionaries are read when a method opens and are
+ * shared by all contexts of the engine.
+ *
+ * Turning learning on reads the user dictionaries of open methods; turning
+ * it off stops learning and using them (unsaved changes can still be saved).
+ */
+void prime_engine_set_learning(prime_engine_t *engine, bool on);
+bool prime_engine_learning(const prime_engine_t *engine);
+
+/*
+ * Save changed user dictionaries through host.write_file. Without force,
+ * changes are saved only once they are save_interval old ([ime]); call it
+ * after input calls with the host's monotonic time, and with force when
+ * the last context closes. Returns PRIME_OK when there was nothing to do;
+ * a failed write (read-only media) keeps the changes for a later attempt.
+ */
+prime_status_t prime_engine_save_user(prime_engine_t *engine, uint32_t now_ms, bool force);
+
+/* True if a user dictionary has unsaved changes. */
+bool prime_engine_user_dirty(const prime_engine_t *engine);
+
+/* Forget what a method learned (saved as an empty user dictionary). */
+prime_status_t prime_engine_clear_user(prime_engine_t *engine, uint32_t index);
 
 /* ---------------------------------------------------------- context */
 

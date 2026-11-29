@@ -11,6 +11,7 @@
 - M2（Notepad 基础功能）：自研编辑控件（gap buffer、撤销 / 重做、选择）、内嵌 preedit 与候选窗口、文件读写（UTF-8 / UTF-16，LF / CRLF）、快捷键、状态栏。
 - M3（中文全拼）：音节 ID 词典（luna_pinyin 读音 + rime-essay 词频，OpenCC t2s 转为简体）、Phonetic Engine（音节图、Lattice、Viterbi、简拼、末音节补全、隔音符、纠错拼写）、整句与部分选择。
 - M4（日文输入）：Mozc OSS 词典、罗马字转假名、整句假名汉字转换、文节候选与边界调整、F6–F10 字形转换。
+- M5（EFI Protocol）：`EFI_PRIME_PROTOCOL`（`protocol/prime_protocol.h`）、驱动 PrimeDxe.efi（多个应用共享已加载的词典）、客户端（找到常驻驱动 → 从应用目录加载 PrimeDxe.efi → 进程内引擎，三种方式走同一套协议代码）；用户词典与学习（默认关闭，写临时文件再改名，由驱动节流保存）。
 - M7 输入法部分（繁体中文、粤语）：倉頡五代、速成、粵拼、注音（大千键盘），词典按需加载，预编辑按 `[preedit]` 显示字根或注音符号。地区字形（FreeType + Noto）尚未开始。
 
 ## 目录
@@ -27,8 +28,10 @@ platform/         平台抽象：common（LVGL indev、日志、主循环）、u
 widgets/font/     Unifont 加载器（lv_font_t）及 unifont*.bin 格式定义
 widgets/textedit/ 编辑控件：gap buffer、文件编码转换、LVGL 绘制
 widgets/ime/      IME 前端：preedit、候选窗口
+protocol/         EFI_PRIME_PROTOCOL 定义（BSD-2-Clause）、协议实现（service）、PrimeDxe 驱动、应用侧客户端
 apps/notepad/     Notepad
 apps/keyinspect/  Keyboard Inspector
+apps/primetest/   PrimeTest.efi：在固件中检查驱动、协议、卸载与学习
 config/           lv_conf.h（只写覆盖项）
 data/             prime.ini、layouts/*.ini
 tools/fontgen/    Unifont .hex → unifont*.bin
@@ -66,6 +69,8 @@ UEFI 构建会用主机编译器（`PRIME_HOST_C_COMPILER`，默认 clang）单�
 ```
 Notepad.efi           (SDL 版本为 notepad.exe)
 KeyInspector.efi      (SDL 版本为 keyinspect.exe)
+PrimeDxe.efi          (EFI_PRIME_PROTOCOL 驱动，仅 UEFI)
+PrimeTest.efi         (固件内的协议检查，仅 UEFI)
 prime.ini, notepad.ini
 layouts/ansi.ini, jis109.ini
 methods/pinyin.ini, wubi86.ini, japanese.ini, japanese-lite.ini,
@@ -91,11 +96,26 @@ fs0:\EFI\PRIME\KeyInspector.efi
 
 文件路径相对 `EFI\PRIME\`，以 `\` 开头时从卷根开始。注意 `run_qemu.bat` 用 `snapshot=on` 挂载 ESP，保存的文件在 QEMU 退出后不会保留。
 
+**PrimeDxe**：应用默认先找常驻的 PrimeDxe，没有就从自己的目录加载它（`prime.ini` `[ime] driver`），驱动随后常驻，之后启动的应用直接共用已加载的词典。也可以在 Shell 中预先加载，或用 `dh -p 06fd260f-8dd6-4c26-8849-d28b49b26668` 找到它的句柄后 `unload`（仍有应用打开的输入会话时拒绝卸载）：
+
+```
+fs0:\EFI\PRIME\> load PrimeDxe.efi
+fs0:\EFI\PRIME\> PrimeTest.efi
+```
+
+Secure Boot 开启时未签名的 PrimeDxe.efi 无法加载，应用会自动改用进程内引擎。学习功能（`[ime] learning = true`）需要可写的 ESP，用户词典保存在 `EFI\PRIME\user\<id>.dict`。
+
 **自动冒烟测试**（无界面运行，发送按键并截图到 `build/qemu-smoke/`）：
 
 ```powershell
 python tools/qemu/qemu_smoke.py --arch x64 --steps "wait:25;key:f12;key:ctrl-k;type:hello;shot:inspector;key:ctrl-q;wait:3"
 ```
+
+```powershell
+python tools/qemu/qemu_smoke.py --arch x64 --set ime.learning=true --run "PrimeTest.efi learn" --steps "wait:40"
+```
+
+`--run` 可重复，依次写入 startup.nsh；`--set` 修改临时 ESP 中的 prime.ini。PrimeTest 的结果在 `build/qemu-smoke/out-<arch>/serial.log`。
 
 **桌面**：`build/sdl/stage/notepad.exe [--size 1280x800] [--zoom 2] [FILE]`、`build/sdl/stage/keyinspect.exe`。桌面版不启用系统输入法（不调用 `SDL_StartTextInput`），PRIME 看到的是原始按键，与 UEFI 下一致。
 

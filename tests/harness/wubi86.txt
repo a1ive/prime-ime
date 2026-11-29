@@ -55,3 +55,25 @@ wq{F12}wq -> wqwq
 # Raw commit (used by Notepad Save) leaves no pending code.
 wq{Enter}wq{Space} -> wq你
 {F12}{F11}wq{Space} -> 你
+
+# Learning ([ime] learning, plan.md §6): a pick over the first candidate of
+# a code leads the code's candidates next time, the most recent first.
+@learning on
+yyyy3 -> 文言
+yyyy -> | yyyy | 文言 言 方言
+yyyy2 -> 言
+yyyy -> | yyyy | 言 文言 方言
+wqvb2 -> 您好
+wqvb{Space} -> 您好
+# Completions are shortcuts to a longer code: not learned.
+pw2 -> 空间
+pw -> | pw | 空 空间 窗
+# Off: learned picks are kept but not used.
+@learning off
+wqvb{Space} -> 你好
+@learning on
+wqvb{Space} -> 您好
+@forget
+wqvb{Space} -> 你好
+yyyy -> | yyyy | 言 方言 文言
+@learning off

@@ -151,6 +151,11 @@ typedef struct ph_state {
     uint32_t start;
     bool collect;
     uint32_t budget;
+
+    /* Learned candidates, copied: the user dictionary may change (another
+     * context learns) while the candidates are still shown. */
+    char learned[PRIME_USER_MAX_HITS][PRIME_USER_MAX_TEXT];
+    uint8_t learned_len[PRIME_USER_MAX_HITS];
 } ph_state_t;
 
 static const ph_opts_t *opts(const prime_context_t *c)
@@ -692,16 +697,51 @@ static void add_unique(prime_context_t *c, const char *text, uint32_t len, uint3
     s->seen[h] = c->cand_count;
 }
 
+/*
+ * Learned words and phrases that start the remaining input and end where a
+ * syllable of the graph starts (or at the end of the input), most recent
+ * first. Returns their number; ends[i] is the input position each covers.
+ */
+static uint32_t learned_words(prime_context_t *c, uint32_t first, uint32_t *ends)
+{
+    ph_state_t *s = S(c);
+    prime_user_hit_t hit[PRIME_USER_MAX_HITS];
+    uint32_t nh = prime_ctx_user_prefixes(c, s->input + first, s->len - first, hit,
+                                          PRIME_USER_MAX_HITS);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < nh; i++) {
+        uint32_t end = skip_delims(s, first + hit[i].key_len);
+        if (end < s->len && !s->ntok[end])
+            continue;
+        memcpy(s->learned[n], hit[i].text, hit[i].text_len);
+        s->learned_len[n] = (uint8_t)hit[i].text_len;
+        ends[n++] = end;
+    }
+    return n;
+}
+
 static void build_candidates(prime_context_t *c)
 {
     ph_state_t *s = S(c);
+    uint32_t ends[PRIME_USER_MAX_HITS];
 
     prime_ctx_clear_candidates(c);
     if (s->consumed >= s->len)
         return;
     memset(s->seen, 0, PH_POOL_MAX * 2 * sizeof(*s->seen));
+    /* Learned phrases for all the input come before the sentence; learned
+     * words lead the words of the same length. */
+    uint32_t nl = learned_words(c, skip_delims(s, s->consumed), ends);
+    for (uint32_t i = 0; i < nl; i++) {
+        if (ends[i] == s->len)
+            add_unique(c, s->learned[i], s->learned_len[i], 0, s->len);
+    }
     if (s->sentence.len)
         add_unique(c, s->sentence.data, (uint32_t)s->sentence.len, s->dp[s->len], s->len);
+    for (uint32_t i = 0; i < nl; i++) {
+        if (ends[i] < s->len)
+            pool_add(s, s->learned[i], s->learned_len[i], i, ends[i]);
+    }
     qsort(s->pool, s->npool, sizeof(*s->pool), cand_cmp);
     for (uint32_t i = 0; i < s->npool && c->cand_count < PRIME_MAX_CANDIDATES; i++)
         add_unique(c, s->pool[i].text, s->pool[i].text_len, s->pool[i].cost, s->pool[i].end);
@@ -845,6 +885,19 @@ static uint32_t ph_commit(prime_context_t *c)
                                     s->len - s->consumed, shown, sizeof(shown)));
 }
 
+/* Learn text1 + text2 for the input [from, end), without the delimiters
+ * at either end. */
+static void learn_input(prime_context_t *c, uint32_t from, uint32_t end, const char *text1,
+                        size_t len1, const char *text2, size_t len2)
+{
+    ph_state_t *s = S(c);
+    uint32_t a = skip_delims(s, from), b = end;
+    while (b > a && s->input[b - 1] == PH_DELIMITER)
+        b--;
+    if (b > a)
+        prime_ctx_learn(c, s->input + a, b - a, text1, len1, text2, len2);
+}
+
 /* Convert the input covered by candidate index; commit when all is done. */
 static uint32_t ph_select(prime_context_t *c, uint32_t index)
 {
@@ -855,6 +908,12 @@ static uint32_t ph_select(prime_context_t *c, uint32_t index)
     uint32_t end = k->node;
     if (end <= s->consumed || end > s->len || s->nundo >= PH_MAX_INPUT)
         return 0;
+    /* Learn a pick over the first candidate, and a phrase made of several
+     * picks. Recorded now, applied only if the call succeeds. */
+    if (index > 0)
+        learn_input(c, s->consumed, end, k->text, k->text_len, NULL, 0);
+    if (end == s->len && s->nundo > 0)
+        learn_input(c, 0, end, s->selected.data, s->selected.len, k->text, k->text_len);
     if (end == s->len)
         return finish(c, k->text, k->text_len);
 

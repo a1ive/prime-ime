@@ -117,11 +117,24 @@ static uint32_t publish(prime_context_t *c, jp_frame_t *f)
     return DONE;
 }
 
+/* Learn the segments of a converted frame the user picked. */
+static void learn_segments(prime_context_t *c, const jp_frame_t *f)
+{
+    for (unsigned i = 0; i < f->count; ++i) {
+        const jp_segment_t *s = &f->segments[i];
+        char key[PRIME_USER_MAX_KEY];
+        size_t klen;
+        if (s->chosen && (klen = jp_reading_utf8(f, s->begin, s->end, key, sizeof(key))))
+            prime_ctx_learn(c, key, klen, f->text.data + s->word.offset, s->word.size, NULL, 0);
+    }
+}
+
 static uint32_t commit(prime_context_t *c)
 {
     jp_frame_t *old = current(c);
     if (!old || !old->raw_len)
         return 0;
+    learn_segments(c, old);
     const char *s = c->preedit.data;
     size_t size = c->preedit.len;
     if (!old->count) {
@@ -149,6 +162,7 @@ static uint32_t select_candidate(prime_context_t *c, uint32_t index)
         return NO_MEMORY;
     f->selected = index;
     f->segments[f->focus].word = f->options[index];
+    f->segments[f->focus].chosen = index != 0 || f->options_kept;
     return publish(c, f);
 }
 
@@ -181,7 +195,7 @@ static uint32_t resize(prime_context_t *c, int delta)
     f->segments[i].end = (unsigned)end;
     if (rebuild_next)
         f->segments[i + 1] = (jp_segment_t){.begin = (unsigned)end, .end = remainder};
-    if (!jp_resegment(c, f, i, rebuild_next) || !jp_options(c, f))
+    if (!jp_resegment(c, f, i, rebuild_next) || !jp_apply_learned(c, f) || !jp_options(c, f))
         return NO_MEMORY;
     return publish(c, f);
 }
@@ -239,7 +253,7 @@ static uint32_t process(prime_context_t *c, const prime_key_event_t *ev, uint32_
         } else if (!jp_resegment(c, f, f->focus, false)) {
             return NO_MEMORY;
         }
-        if (!jp_options(c, f))
+        if (!jp_apply_learned(c, f) || !jp_options(c, f))
             return NO_MEMORY;
     } else if (active && act >= PRIME_ACTION_TO_HIRAGANA && act <= PRIME_ACTION_TO_HALF_ALNUM) {
         if (!f->count) {
@@ -251,6 +265,7 @@ static uint32_t process(prime_context_t *c, const prime_key_event_t *ev, uint32_
         jp_segment_t *s = &f->segments[f->focus];
         if (!jp_script(c, f, s->begin, s->end, act, &s->word))
             return NO_MEMORY;
+        s->chosen = true; /* F6-F10 are explicit choices too */
         f->noptions = f->selected = 0;
     } else if (active && f->count &&
                (act == PRIME_ACTION_SEGMENT_PREV || act == PRIME_ACTION_SEGMENT_NEXT)) {
@@ -269,6 +284,7 @@ static uint32_t process(prime_context_t *c, const prime_key_event_t *ev, uint32_
     } else if (ch > ' ' && ch != 0x7f) {
         if (f->count) {
             commit_previous = true;
+            learn_segments(c, old);
             f->raw_len = f->count = f->focus = f->selected = f->noptions = 0;
         }
         char bytes[4];

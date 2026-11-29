@@ -324,10 +324,20 @@ ABI 设计：
 - 调用方执行 `ExitBootServices` 后，Protocol 及所有 Context 失效。
 - 客户端（`client.c`）连接顺序：`LocateProtocol` → 从同目录 `LoadImage` 加载 PrimeDxe.efi → 回退到静态链接。
 
+ABI 细节（M5 定稿，`protocol/prime_protocol.h`）：
+
+- 协议结构以 `Revision`（高 16 位为主版本）和 `Size` 开头，新版本只在末尾追加函数；客户端只接受相同主版本。
+- 键码、逻辑动作、修饰键、结果标志等取值在协议头文件中显式写出，实现侧用静态断言保证与 Core 一致。协议头文件只依赖 EFI 基本类型。
+- 变长结果的列表头为 `Size / Count / EntrySize / Total`，条目按 `EntrySize` 步进，字符串以 `(Offset, Length)` 引用缓冲区内的字符串池，缓冲区须 4 字节对齐。
+- 协议安装在驱动的 Image Handle 上；Context 句柄只与驱动登记的列表比较，不解引用，失效句柄返回 `EFI_INVALID_PARAMETER`。
+- 客户端在三种方式下都经过同一套协议代码：常驻驱动、由客户端加载的驱动、进程内引擎（静态回退）。
+
 用户词典：
 
 - 写回 ESP 存在 FAT 断电损坏、只读介质、多 Context 并发写入等风险。学习功能默认关闭。
 - 开启后采用"写临时文件 → 改名"的方式保存，由 Driver 统一串行写入，并做节流。
+- 节流在协议调用内完成（不使用定时器事件，以免在调用中途修改引擎状态），最后一个 Context 销毁或驱动卸载时强制保存。
+- 读取时主文件缺失或损坏则读临时文件；文件存在但读不出（I/O 错误）时不学习也不覆盖。
 
 其他：
 
@@ -663,6 +673,6 @@ Hangul、自定义 USB HID 驱动、其他输入方案，向 LLM Agent 提供组
 | LVGL 自研 textedit | Preedit、文节下划线及候选窗口定位 |
 | LVGL Spangroup | CJK 混排、换行及富文本性能 |
 | 字体 | Unifont 放大效果；阶段二按需加载与地区字形选择 |
-| EFI Protocol ABI | 按键消费、提交文本与 Buffer 重试已定（§6 接口约定）；结构体布局、Revision 演进与 Context 生命周期待 M5 细化 |
+| EFI Protocol ABI | 已定（§6 接口约定与 ABI 细节，M5）；实机固件上的验证待 M8 |
 | Firmware 键盘 | F 键上报、`EFI_SHIFT_STATE_VALID` 支持情况、Ctrl 控制码、JIS 及不同厂商兼容性 |
-| 用户词典写入 | FAT 写入可靠性、只读介质处理 |
+| 用户词典写入 | 策略已定（§6，M5）；实机 FAT 断电可靠性待 M8 测量 |

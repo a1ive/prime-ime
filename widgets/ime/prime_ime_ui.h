@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * IME front end for LVGL applications: owns a prime_engine_t / context,
- * feeds keys to it, shows the preedit inline in a prime_textedit target
- * and the candidates in a floating window on lv_layer_top().
+ * IME front end for LVGL applications: owns a PRIME client (PrimeDxe or
+ * an in-process engine, prime_client.h), feeds keys to it, shows the
+ * preedit inline in a prime_textedit target and the candidates in a
+ * floating window on lv_layer_top().
  *
  * Methods are loaded from prime.ini ([ime] methods, see prime_ime.h)
- * through the platform layer.
+ * through the platform layer, or by the driver.
  */
 #ifndef PRIME_IME_UI_H
 #define PRIME_IME_UI_H
@@ -49,6 +50,8 @@ uint32_t prime_ime_ui_method_count(const prime_ime_ui_t *ui);
 void prime_ime_ui_method_info(const prime_ime_ui_t *ui, prime_method_info_t *info);
 /* Time spent loading methods and dictionaries. */
 uint32_t prime_ime_ui_load_ms(const prime_ime_ui_t *ui);
+/* "static", "PrimeDxe (resident)" or "PrimeDxe (loaded)". */
+const char *prime_ime_ui_backend(const prime_ime_ui_t *ui);
 
 #ifdef __cplusplus
 }

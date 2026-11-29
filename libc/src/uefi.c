@@ -2,6 +2,7 @@
 /* Firmware glue for the UEFI libc shim: heap, console, process exit. */
 #undef NULL
 #include <Uefi.h>
+#include <Protocol/LoadedImage.h>
 
 #include <prime_libc.h>
 #include <stdio.h>
@@ -13,6 +14,9 @@ static EFI_HANDLE g_image;
 static EFI_SYSTEM_TABLE *g_st;
 static EFI_BOOT_SERVICES *g_bs;
 static void (*g_exit_hook)(int status);
+/* Applications allocate EfiLoaderData, boot service drivers
+ * EfiBootServicesData: the memory type the firmware loaded the image as. */
+static EFI_MEMORY_TYPE g_pool_type = EfiLoaderData;
 
 /* Needed by the MSVC-ABI code generator whenever floating point is used. */
 int _fltused = 0;
@@ -22,6 +26,11 @@ void prime_libc_init(void *image_handle, void *system_table)
     g_image = image_handle;
     g_st = system_table;
     g_bs = g_st->BootServices;
+
+    EFI_GUID guid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+    EFI_LOADED_IMAGE_PROTOCOL *li = NULL;
+    if (g_bs->HandleProtocol(g_image, &guid, (VOID **)&li) == EFI_SUCCESS && li)
+        g_pool_type = li->ImageDataType;
 }
 
 void prime_libc_set_exit_hook(void (*hook)(int status))
@@ -44,7 +53,7 @@ void *malloc(size_t size)
 
     if (size > SIZE_MAX - 2 * HDR)
         return NULL;
-    if (g_bs->AllocatePool(EfiLoaderData, size + 2 * HDR, &raw) != EFI_SUCCESS || !raw)
+    if (g_bs->AllocatePool(g_pool_type, size + 2 * HDR, &raw) != EFI_SUCCESS || !raw)
         return NULL;
     uintptr_t p = ((uintptr_t)raw + 2 * HDR - 1) & ~(uintptr_t)(HDR - 1);
     ((size_t *)p)[-2] = size;
@@ -94,7 +103,7 @@ void *prime_libc_alloc_pages(size_t size)
     EFI_PHYSICAL_ADDRESS addr = 0;
     UINTN pages = EFI_SIZE_TO_PAGES(size);
 
-    if (g_bs->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &addr) != EFI_SUCCESS)
+    if (g_bs->AllocatePages(AllocateAnyPages, g_pool_type, pages, &addr) != EFI_SUCCESS)
         return NULL;
     return (void *)(uintptr_t)addr;
 }

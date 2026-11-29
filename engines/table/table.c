@@ -230,6 +230,24 @@ static bool complete_cb(void *user, uint32_t key, uint32_t key_node, uint32_t de
     return true;
 }
 
+/* Learned texts of the code first, the most recent in front. Only exact
+ * matches move: learning reorders the table, it adds nothing to it. */
+static void promote_learned(prime_context_t *c, uint32_t exact)
+{
+    prime_user_hit_t hit[PRIME_USER_MAX_HITS];
+    uint32_t nh = prime_ctx_user_lookup(c, T(c)->input, T(c)->input_len, hit, PRIME_USER_MAX_HITS);
+    for (uint32_t h = nh; h-- > 0;) {
+        for (uint32_t i = 0; i < exact; i++) {
+            if (same_text(&c->cands[i], hit[h].text, hit[h].text_len)) {
+                prime_cand_t k = c->cands[i];
+                memmove(&c->cands[1], &c->cands[0], i * sizeof(k));
+                c->cands[0] = k;
+                break;
+            }
+        }
+    }
+}
+
 /* Rebuild preedit and candidates from the input code. */
 static void update(prime_context_t *c)
 {
@@ -262,6 +280,7 @@ static void update(prime_context_t *c)
                                          PRIME_DICT_NODE_NONE))
                 break;
         }
+        promote_learned(c, c->cand_count);
     }
 
     if (o->completion && o->completion_limit) {
@@ -299,6 +318,10 @@ static uint32_t clear(prime_context_t *c)
 static uint32_t commit_candidate(prime_context_t *c, uint32_t index)
 {
     const prime_cand_t *k = &c->cands[index];
+    /* Learn a pick over the first candidate of the code (not completions,
+     * which are shortcuts to another code). */
+    if (index > 0 && k->node == PRIME_DICT_NODE_NONE)
+        prime_ctx_learn(c, T(c)->input, T(c)->input_len, k->text, k->text_len, NULL, 0);
     prime_ctx_commit_append(c, k->text, k->text_len);
     return clear(c);
 }

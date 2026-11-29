@@ -4,7 +4,9 @@
  *
  * The shim covers what LVGL (configured with LV_STDLIB_BUILTIN), MD4C and,
  * later, FreeType need. Heap memory comes from BootServices->AllocatePool
- * (EfiLoaderData); console output goes to SystemTable->ConOut.
+ * with the image's data type (EfiLoaderData for applications,
+ * EfiBootServicesData for PrimeDxe); console output goes to
+ * SystemTable->ConOut.
  */
 #ifndef PRIME_LIBC_H
 #define PRIME_LIBC_H

@@ -260,6 +260,39 @@ plan.md §6 新增三条接口约定，静态库 `include/prime_ime.h` 已按约
 
 SDL 的 11 组 CTest 全部通过，共 46695 项主机检查；拼音整句评测仍为 97/98。UEFI x64 和 AArch64 构建均无警告。QEMU x64 的 Notepad 中依次用拼音和日语输入「我是中国人日本語」，提交文本只插入一次。
 
-## 下一步：M5 EFI Protocol
+## M5：EFI Protocol — 完成（2026-11-29）
 
-PrimeDxe.efi、Protocol Client、静态与共享引擎验证及用户词典写入策略。
+| plan.md 条目 | 实现 |
+|---|---|
+| Protocol 定义 | `protocol/prime_protocol.h`（BSD-2-Clause）：`EFI_PRIME_PROTOCOL`（GUID `06fd260f-8dd6-4c26-8849-d28b49b26668`，Revision 1.0），覆盖 §6 的全部操作，另有 SetEnabled、HighlightCandidate、TakeCommit。只依赖 EFI 基本类型；键码、动作、修饰键、结果标志等写成显式数值 |
+| 协议实现 | `protocol/service.c`：把 Engine / Context API 包装成协议。列表输出为"列表头 + 条目 + 字符串池"，先计算大小再全部写入；Context 句柄只与登记的列表比较；静态断言保证协议数值和 1.0 结构体大小与 Core 一致 |
+| PrimeDxe.efi | `protocol/driver.c`（子系统 boot service driver，约 115 KB）：从自身目录读取 prime.ini，Engine 与已加载词典由所有应用共享；协议装在 Image Handle 上；有 Context 时拒绝卸载；ExitBootServices 后所有调用返回 `EFI_UNSUPPORTED`；已安装时再次加载返回 `EFI_ALREADY_STARTED` |
+| Protocol Client | `protocol/client.c`、`prime_client.h`：LocateProtocol → 从应用目录 LoadImage + StartImage PrimeDxe.efi → 进程内引擎。`[ime] driver = auto / resident / off`。三种方式走同一套协议代码，SDL 版也一样。Notepad（`widgets/ime`）和 Keyboard Inspector 改用客户端 |
+| 用户词典 | `core/userdict.c`：每个方法一个，所有 Context 共享；记录用户选的非首选候选（形码：编码 → 候选；音码：输入 → 词，多次选择组成的整句另记为词组；日语：文节读音 → 文节文本），下次排在前面，最近使用的优先。每个方法最多 4096 条，满了淘汰最久未用的 |
+| 写入策略 | `user/<id>.dict`：先写 `.tmp`，删除旧文件，再改名。主文件缺失或损坏时读 `.tmp`；读出 I/O 错误时不学习也不覆盖。保存节流（`save_interval`，默认 30 s）在协议调用内进行，最后一个 Context 销毁和驱动卸载时强制保存。只读介质上保存失败，修改留在内存，过一个间隔再试 |
+
+### 验证
+
+- 主机单元测试 51358 项全部通过。新增：
+  - 用户词典格式：往返、逐字节截断和翻转全部拒绝、校验和正确但内容不一致（tick 超过时钟、使用次数为 0、越界、非法 UTF-8、控制字符、重复条目）、LRU 淘汰、时钟溢出前重新编号。
+  - 学习：三种引擎的排序和读取，多个 Context 共享，关闭学习后既不使用也不记录，失败的调用不学习、重试只学一次，节流与强制保存，只读介质重试，`.tmp` 回退，读取 I/O 错误时阻止覆盖，清除。
+  - 协议：大小查询与全有或全无、对齐、结构体 Size 扩展、非法按键、失效与伪造句柄、有 Context 时拒绝卸载、内存不足时 Context 不变、节流保存、ExitBootServices。
+  - 客户端与直接调用 Context 对比：4000 个随机按键（两个方法、F11 / F12、选字、翻页、标点），每键比较状态、预编辑、文节、候选页和提交文本，没有差异；客户端缓冲区分配失败时提交文本留在 Context 中，之后只交付一次；打开时内存不足不泄漏。
+- harness：五笔86、拼音、日语各新增学习用例（`@learning on / off`、`@forget` 指令），SDL 的 11 组 CTest 全部通过。拼音整句评测仍为 97/98。
+- UEFI x64 / AArch64 构建无警告。QEMU 中 `PrimeTest.efi learn`（`tools/qemu/qemu_smoke.py --set ime.learning=true`）在两种架构上 32 项全部通过：客户端加载 PrimeDxe、两个 Context 互不影响、有 Context 时 `UnloadImage` 返回 `EFI_ACCESS_DENIED`、学习后 `user/wubi86.dict` 写入且没有残留 `.tmp`、卸载后重新加载驱动、学到的顺序从 ESP 读回。随后的 `PrimeTest.efi` 找到常驻驱动，19 项通过；Shell 中 `load PrimeDxe.efi` 报告已安装。
+- QEMU x64 中先运行 Notepad（加载驱动并输入拼音），退出后再运行 Keyboard Inspector：状态栏显示 `PrimeDxe (resident)`，打开拼音用时 3 ms；`driver = off` 时为进程内引擎，用时 328 ms。
+
+### 与 plan.md 的差异 / 实现决定
+
+- 应用不直接持有 Engine，而是通过客户端；进程内回退也经过协议代码。因此 SDL 构建同样需要 EDK2 头文件（主机编译器按主机架构选 `X64` 或 `AArch64` 目录）。
+- 新增 `platform/uefi/uefi_base.c`：时间和文件函数从平台层拆出，驱动与应用共用；新增原子替换 `prime_platform_replace_file()`（UEFI 用 SetInfo 改名，SDL 用 `SDL_RenamePath`）。`prime_host_t` 末尾增加可选的 `write_file`。
+- libc 的堆按映像的数据类型分配（应用 EfiLoaderData，驱动 EfiBootServicesData）。
+- 客户端加载驱动时在 LoadOptions 传 `quiet`，驱动不向 ConOut 输出，避免覆盖应用的图形画面；从 Shell 加载时打印一行信息。
+- 学习只调整已有候选的顺序（形码、日语）或补充用户选过的词和词组（音码），不影响 Viterbi 的整句结果；日语按整个文节的读音记录，例如学到「きしゃ → 汽車」后，「きしゃが」作为另一个文节不受影响。
+- 新增 `apps/primetest/`（PrimeTest.efi，纯文本），`qemu_smoke.py` 新增 `--run`（可重复，写入 startup.nsh）和 `--set`（修改临时 ESP 中的 prime.ini）。
+
+### 未完成 / 已知限制
+
+- 学习不影响整句解码；日语只在相同文节读音时生效。词频学习之外的造词（形码 encoder 规则）未实现。
+- 驱动只在启动时读取 prime.ini，修改后需 `unload` 再加载。应用异常退出而没有销毁 Context 时，驱动无法卸载。
+- Secure Boot 下未签名的 PrimeDxe 无法加载（客户端回退到进程内引擎），签名说明留到 M8。实机 FAT 的断电可靠性和只读介质行为尚未在硬件上验证。

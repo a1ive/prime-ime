@@ -27,6 +27,12 @@
  *
  * Fields are separated by '|' and trimmed; an empty OUTPUT / PREEDIT means
  * "nothing".
+ *
+ * Directives change the engine for the cases that follow (contexts are
+ * fresh, the engine and its learning are not):
+ *
+ *   @learning on | off      [ime] learning (in memory: nothing is saved)
+ *   @forget                 clear what the method learned
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -367,6 +373,19 @@ static int run_cases(harness_t *h, const char *path)
         trim(&l, &ll);
         if (!ll || l[0] == '#')
             continue;
+        if (l[0] == '@') {
+            if (eq(l, ll, "@learning on")) {
+                prime_engine_set_learning(h->engine, true);
+            } else if (eq(l, ll, "@learning off")) {
+                prime_engine_set_learning(h->engine, false);
+            } else if (eq(l, ll, "@forget")) {
+                prime_engine_clear_user(h->engine, h->method);
+            } else {
+                fprintf(stderr, "%s:%u: unknown directive\n", path, line);
+                failures++;
+            }
+            continue;
+        }
 
         const char *arrow = find(l, ll, " -> ");
         if (!arrow) {

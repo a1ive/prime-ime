@@ -1475,3 +1475,447 @@ void test_phonetic(void)
     free(pdict);
     free(tdict);
 }
+
+/* ------------------------------------------------- learning (plan.md §6) */
+
+/* A small file system for user dictionaries on top of t_read. */
+static struct {
+    char path[64];
+    char *data;
+    size_t size;
+} g_fs[8];
+static int g_fs_count, g_fs_writes;
+static prime_status_t g_fs_read_error, g_fs_write_error;
+
+static int fs_find(const char *path)
+{
+    for (int i = 0; i < g_fs_count; i++) {
+        if (!strcmp(g_fs[i].path, path))
+            return i;
+    }
+    return -1;
+}
+
+static prime_status_t fs_read(void *u, const char *path, void **data, size_t *size)
+{
+    int i = fs_find(path);
+    if (!strncmp(path, "user/", 5) && g_fs_read_error)
+        return g_fs_read_error;
+    if (i < 0)
+        return t_read(u, path, data, size);
+    char *p = malloc(g_fs[i].size + 1);
+    memcpy(p, g_fs[i].data, g_fs[i].size);
+    *data = p;
+    *size = g_fs[i].size;
+    g_open_files++;
+    return PRIME_OK;
+}
+
+static prime_status_t fs_write(void *u, const char *path, const void *data, size_t size)
+{
+    (void)u;
+    if (g_fs_write_error)
+        return g_fs_write_error;
+    int i = fs_find(path);
+    if (i < 0) {
+        if (g_fs_count == 8)
+            return PRIME_E_IO;
+        i = g_fs_count++;
+        snprintf(g_fs[i].path, sizeof(g_fs[i].path), "%s", path);
+        g_fs[i].data = NULL;
+    }
+    free(g_fs[i].data);
+    g_fs[i].data = malloc(size ? size : 1);
+    memcpy(g_fs[i].data, data, size);
+    g_fs[i].size = size;
+    g_fs_writes++;
+    return PRIME_OK;
+}
+
+static void fs_put(const char *path, const void *data, size_t size)
+{
+    prime_status_t saved = g_fs_write_error;
+    g_fs_write_error = PRIME_OK;
+    fs_write(NULL, path, data, size);
+    g_fs_write_error = saved;
+    g_fs_writes--;
+}
+
+static void fs_clear(void)
+{
+    for (int i = 0; i < g_fs_count; i++)
+        free(g_fs[i].data);
+    g_fs_count = 0;
+}
+
+static void test_user_format(void)
+{
+    int allocs = 0;
+    prime_host_t host = { &allocs, t_alloc, t_free, NULL, NULL, t_log };
+    prime_engine_t *e;
+    prime_user_dict_t u, v;
+    void *data;
+    size_t size;
+
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    memset(&u, 0, sizeof(u));
+    memset(&v, 0, sizeof(v));
+    u.state = PRIME_USER_READY;
+    /* An empty dictionary round-trips. */
+    CHECK(prime_user_serialize(e, &u, &data, &size) == PRIME_OK && size == 32);
+    CHECK(prime_user_parse(e, &v, data, size) == PRIME_OK && v.count == 0);
+    prime_free(e, data);
+
+    CHECK(prime_user_learn(e, &u, S("a"), S("戈")));
+    CHECK(prime_user_learn(e, &u, S("xian"), S("西安")));
+    CHECK(prime_user_learn(e, &u, S("a"), S("戈")));
+    CHECK(prime_user_learn(e, &u, S("a"), S("工")));
+    /* Not learned: empty, too long, invalid UTF-8, control characters. */
+    char big[300];
+    memset(big, 'x', sizeof(big));
+    CHECK(prime_user_learn(e, &u, "", 0, S("x")));
+    CHECK(prime_user_learn(e, &u, big, sizeof(big), S("x")));
+    CHECK(prime_user_learn(e, &u, S("a"), "\xff", 1));
+    CHECK(prime_user_learn(e, &u, S("a\n"), S("x")));
+    CHECK(u.count == 3 && u.clock == 4 && u.dirty);
+    CHECK(u.v[0]->uses == 2 && u.v[0]->tick == 3);
+
+    CHECK(prime_user_serialize(e, &u, &data, &size) == PRIME_OK);
+    CHECK(prime_user_parse(e, &v, data, size) == PRIME_OK);
+    CHECK(v.count == 3 && v.clock == 4 && !v.dirty && v.state == PRIME_USER_READY);
+    CHECK(v.v[1]->key_len == 4 && !memcmp(v.v[1]->data, "xian西安", 10) && v.v[1]->tick == 2);
+
+    /* Every truncation and every flipped byte is rejected, and nothing leaks. */
+    uint8_t *bad = malloc(size);
+    for (size_t n = 0; n < size; n++)
+        CHECK(prime_user_parse(e, &v, data, n) == PRIME_E_FORMAT);
+    for (size_t i = 0; i < size; i++) {
+        memcpy(bad, data, size);
+        bad[i] ^= 0x41;
+        CHECK(prime_user_parse(e, &v, bad, size) == PRIME_E_FORMAT);
+    }
+    CHECK(v.count == 3); /* failed parses keep what was there */
+    /* Consistent checksums over inconsistent content. */
+    static const struct {
+        size_t at;
+        uint8_t value;
+    } edits[] = {
+        { 32, 9 },    /* tick 9 > clock 4 */
+        { 36, 0 },    /* zero uses */
+        { 40, 200 },  /* key runs past the end */
+        { 42, 0xff }, /* invalid UTF-8 key */
+        { 42, 9 },    /* control character */
+    };
+    for (size_t k = 0; k < sizeof(edits) / sizeof(edits[0]); k++) {
+        memcpy(bad, data, size);
+        bad[edits[k].at] = edits[k].value;
+        uint32_t crc = prime_crc32(prime_crc32(0, bad, 24), bad + 32, size - 32);
+        memcpy(bad + 24, &crc, 4);
+        CHECK(prime_user_parse(e, &v, bad, size) == PRIME_E_FORMAT);
+    }
+    /* A duplicate entry. */
+    {
+        prime_user_dict_t d;
+        memset(&d, 0, sizeof(d));
+        d.state = PRIME_USER_READY;
+        prime_user_learn(e, &d, S("k"), S("t"));
+        prime_user_learn(e, &d, S("k"), S("u"));
+        void *dd;
+        size_t ds;
+        CHECK(prime_user_serialize(e, &d, &dd, &ds) == PRIME_OK);
+        uint8_t *p = dd;
+        p[32 + 10 + 2 + 10 + 1] = 't'; /* second text u -> t */
+        uint32_t crc = prime_crc32(prime_crc32(0, p, 24), p + 32, ds - 32);
+        memcpy(p + 24, &crc, 4);
+        CHECK(prime_user_parse(e, &v, dd, ds) == PRIME_E_FORMAT);
+        prime_free(e, dd);
+        prime_user_free(e, &d);
+    }
+    free(bad);
+    prime_free(e, data);
+
+    /* The least recently used entry makes room. */
+    char key[16];
+    for (int i = 0; i < PRIME_USER_MAX_ENTRIES + 10; i++) {
+        int n = snprintf(key, sizeof(key), "k%d", i);
+        CHECK(prime_user_learn(e, &u, key, (size_t)n, S("x")));
+    }
+    CHECK(u.count == PRIME_USER_MAX_ENTRIES);
+    bool has_first = false, has_last = false;
+    for (uint32_t i = 0; i < u.count; i++) {
+        has_first |= u.v[i]->key_len == 2 && !memcmp(u.v[i]->data, "k0", 2);
+        has_last |= u.v[i]->key_len == 5 && !memcmp(u.v[i]->data, "k4105", 5);
+    }
+    CHECK(!has_first && has_last);
+    /* The clock is renumbered before it overflows; use order is kept. */
+    prime_user_free(e, &u);
+    u.state = PRIME_USER_READY;
+    prime_user_learn(e, &u, S("a"), S("1"));
+    prime_user_learn(e, &u, S("b"), S("2"));
+    u.v[0]->tick = UINT32_MAX - 5;
+    u.v[1]->tick = UINT32_MAX - 2;
+    u.clock = UINT32_MAX - 1;
+    prime_user_learn(e, &u, S("c"), S("3"));
+    CHECK(u.clock == 3 && u.count == 3);
+    for (uint32_t i = 0; i < 3; i++)
+        CHECK(u.v[i]->tick == (uint32_t)(u.v[i]->data[0] - 'a' + 1));
+
+    prime_user_free(e, &u);
+    prime_user_free(e, &v);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    CHECK(allocs == 0);
+}
+
+static void *build_japanese_test(size_t *size)
+{
+    const char *tsv = "#! unknown_pos=1\n"
+                      "あ\tA\t1\t1\t1\nあ\tX\t3\t1\t1\nあ\tX\t5\t1\t2\n"
+                      "い\tY\t0\t2\t1\nあい\tZ\t7\t1\t1\n";
+    uint16_t penalties[6] = { 0 }, matrix[9] = { 0 };
+    uint8_t bits[3] = { 7, 7, 7 };
+    matrix[1 * 3 + 2] = 100;
+    const char *roma = "a\tあ\ni\tい\n", *half = "ア\tｱ\n";
+    prime_dictbuild_t *b = prime_dictbuild_new(PRIME_DICT_KIND_JAPANESE);
+    prime_dictbuild_grammar(b, 0, penalties, sizeof(penalties));
+    prime_dictbuild_grammar(b, 1, matrix, sizeof(matrix));
+    prime_dictbuild_grammar(b, 2, bits, sizeof(bits));
+    prime_dictbuild_grammar(b, 3, S(roma));
+    prime_dictbuild_grammar(b, 4, S(half));
+    prime_dictbuild_load(b, S(tsv), "testjp");
+    void *data = NULL;
+    *size = 0;
+    prime_dictbuild_finish(b, &data, size);
+    prime_dictbuild_free(b);
+    return data;
+}
+
+void test_learning(void)
+{
+    test_user_format();
+
+    int allocs = 0;
+    prime_host_t host = { &allocs, t_alloc, t_free, fs_read, t_free_file, t_log, fs_write };
+    prime_engine_t *e;
+    prime_context_t *ctx, *other;
+    prime_keymap_t km;
+    size_t tsize, psize;
+    void *tdict = build_dict(test_tsv, &tsize);
+    void *pdict = build_phonetic(test_py_tsv, &psize, NULL);
+
+    prime_keymap_load_default(&km, "sdl");
+    fs_clear();
+    g_fs_writes = 0;
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    CHECK(!prime_engine_learning(e));
+    CHECK(prime_engine_load_config(e, S("[ime]\nlearning = yes\nsave_interval = 10\n")) ==
+          PRIME_OK);
+    CHECK(prime_engine_learning(e));
+    CHECK(prime_engine_add_method(e, test_method_ini, strlen(test_method_ini), tdict, tsize) ==
+          PRIME_OK);
+    CHECK(prime_engine_add_method(e, S(test_py_ini), pdict, psize) == PRIME_OK);
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    CHECK(prime_context_create(e, &other) == PRIME_OK);
+    prime_context_set_enabled(ctx, true, NULL);
+    prime_context_set_enabled(other, true, NULL);
+
+    /* Table: a pick over the first candidate of a code moves it to the
+     * front, the most recent first; completions are not learned. */
+    run(ctx, &km, "a");
+    CHECK_STR(page(ctx), "工 戈 式~a");
+    CHECK_STR(run(ctx, &km, "a2"), "戈");
+    CHECK(prime_engine_user_dirty(e));
+    run(ctx, &km, "a");
+    CHECK_STR(page(ctx), "戈 工 式~a");
+    CHECK_STR(run(other, &km, "a{Down} "), "工"); /* shared by all contexts */
+    run(ctx, &km, "a");
+    CHECK_STR(page(ctx), "工 戈 式~a");
+    CHECK_STR(run(ctx, &km, "a3"), "式");
+    run(ctx, &km, "aa");
+    CHECK_STR(page(ctx), "式 工~aa");
+    CHECK(e->methods[0]->user.count == 2);
+    /* Learning off: neither used nor recorded. */
+    prime_engine_set_learning(e, false);
+    run(ctx, &km, "a");
+    CHECK_STR(page(ctx), "工 戈 式~a");
+    CHECK_STR(run(ctx, &km, "a2"), "戈");
+    CHECK(e->methods[0]->user.count == 2 && e->methods[0]->user.clock == 2);
+    prime_engine_set_learning(e, true);
+
+    /* Phonetic: a pick learns the word, picks over several words learn the
+     * phrase; learned phrases lead the list and match longer input. */
+    CHECK(prime_context_set_method(ctx, 1) == PRIME_OK);
+    run(ctx, &km, "guo");
+    CHECK_STR(page(ctx), "过 国");
+    CHECK_STR(run(ctx, &km, "guo2"), "国");
+    run(ctx, &km, "guo");
+    CHECK_STR(page(ctx), "国 过");
+    run(ctx, &km, "xian");
+    CHECK_STR(page(ctx), "先 西安 西");
+    CHECK_STR(run(ctx, &km, "xian3 "), "西安");
+    run(ctx, &km, "xian");
+    CHECK_STR(page(ctx), "西安 先 西");
+    run(ctx, &km, "xianren");
+    {
+        prime_candidate_t c[16];
+        uint32_t n = prime_context_get_candidates(ctx, 0, c, 16);
+        int xian = -1, sen = -1;
+        for (uint32_t i = 0; i < n; i++) {
+            if (c[i].text_len == 6 && !memcmp(c[i].text, "西安", 6) && xian < 0)
+                xian = (int)i;
+            if (c[i].text_len == 3 && !memcmp(c[i].text, "先", 3) && sen < 0)
+                sen = (int)i;
+        }
+        CHECK(xian >= 0 && sen >= 0 && xian < sen);
+    }
+    /* A learned word is offered only where the input splits into syllables
+     * there: "nih" (ni + h for hao) is no prefix of "nihao" (ni + hao). */
+    CHECK(prime_user_learn(e, &e->methods[1]->user, S("nih"), S("你和")));
+    run(ctx, &km, "nih");
+    CHECK(strncmp(page(ctx), "你和", 6) == 0);
+    run(ctx, &km, "nihao");
+    CHECK(strstr(page(ctx), "你和") == NULL);
+
+    /* A call that fails learns nothing; its retry learns once. */
+    {
+        prime_user_dict_t *pu = &e->methods[1]->user;
+        uint32_t count = pu->count, clock = pu->clock;
+        bool failed = false;
+        for (int k = 0; k < 64; k++) {
+            prime_context_t *fresh;
+            CHECK(prime_context_create(e, &fresh) == PRIME_OK);
+            prime_context_set_enabled(fresh, true, NULL);
+            prime_context_set_method(fresh, 1);
+            run(fresh, &km, "nihao");
+            fail_after = k;
+            uint32_t r = t_select(fresh, 1); /* 你 of 你好 */
+            bool reached = fail_after == -1;
+            fail_after = -1;
+            prime_context_destroy(fresh);
+            if (r == T_NOMEM)
+                failed = true;
+            if (!reached)
+                break; /* this call succeeded with every allocation */
+            /* A failed call, or a failed allocation while learning (best
+             * effort), learns nothing. */
+            CHECK(pu->count == count && pu->clock == clock);
+        }
+        CHECK(failed && pu->count == count + 1);
+    }
+
+    /* Throttled saving: nothing before the interval, then everything. */
+    CHECK(prime_engine_save_user(e, 1000, false) == PRIME_OK && g_fs_writes == 0);
+    CHECK(prime_engine_save_user(e, 10999, false) == PRIME_OK && g_fs_writes == 0);
+    CHECK(prime_engine_save_user(e, 11000, false) == PRIME_OK && g_fs_writes == 2);
+    CHECK(fs_find("user/t.dict") >= 0 && fs_find("user/py.dict") >= 0);
+    CHECK(!prime_engine_user_dirty(e));
+    CHECK(prime_engine_save_user(e, 99999, true) == PRIME_OK && g_fs_writes == 2);
+    /* Read-only media: the change stays, the save is retried later. */
+    run(ctx, &km, "guo2");
+    g_fs_write_error = PRIME_E_IO;
+    CHECK(prime_engine_save_user(e, 0, true) == PRIME_E_IO && prime_engine_user_dirty(e));
+    CHECK(prime_engine_save_user(e, 5000, false) == PRIME_OK && prime_engine_user_dirty(e));
+    g_fs_write_error = PRIME_OK;
+    CHECK(prime_engine_save_user(e, 10000, false) == PRIME_OK && !prime_engine_user_dirty(e));
+
+    prime_context_destroy(ctx);
+    prime_context_destroy(other);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+
+    /* A new engine reads what was saved. */
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    prime_engine_set_learning(e, true);
+    CHECK(prime_engine_add_method(e, test_method_ini, strlen(test_method_ini), tdict, tsize) ==
+          PRIME_OK);
+    CHECK(prime_engine_add_method(e, S(test_py_ini), pdict, psize) == PRIME_OK);
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    prime_context_set_enabled(ctx, true, NULL);
+    run(ctx, &km, "a");
+    CHECK_STR(page(ctx), "工 戈 式~a");
+    run(ctx, &km, "aa");
+    CHECK_STR(page(ctx), "式 工~aa");
+    prime_context_set_method(ctx, 1);
+    run(ctx, &km, "xian");
+    CHECK_STR(page(ctx), "西安 先 西");
+    /* Forget: saved as an empty dictionary. */
+    CHECK(prime_engine_clear_user(e, 1) == PRIME_OK && prime_engine_user_dirty(e));
+    run(ctx, &km, "xian");
+    CHECK_STR(page(ctx), "先 西安 西");
+    CHECK(prime_engine_save_user(e, 0, true) == PRIME_OK);
+    int py = fs_find("user/py.dict");
+    CHECK(py >= 0 && g_fs[py].size == 32);
+    prime_context_destroy(ctx);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+
+    /* Loading: a damaged file falls back to the temporary copy; an
+     * unreadable one blocks learning and saving (it may still be good). */
+    int t = fs_find("user/t.dict");
+    size_t good_size = g_fs[t].size;
+    char *good = malloc(good_size);
+    memcpy(good, g_fs[t].data, good_size);
+    fs_put("user/t.dict" PRIME_TEMP_SUFFIX, good, good_size);
+    g_fs[t].data[good_size - 1] ^= 1;
+    for (int round = 0; round < 3; round++) {
+        if (round == 1) { /* both damaged */
+            t = fs_find("user/t.dict");
+            fs_put("user/t.dict", "junk", 4);
+            fs_put("user/t.dict" PRIME_TEMP_SUFFIX, "junk", 4);
+        }
+        if (round == 2)
+            g_fs_read_error = PRIME_E_IO;
+        CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+        CHECK(prime_engine_add_method(e, test_method_ini, strlen(test_method_ini), tdict,
+                                      tsize) == PRIME_OK);
+        prime_engine_set_learning(e, true);
+        const prime_user_dict_t *pu = &e->methods[0]->user;
+        CHECK(pu->state == (round == 2 ? PRIME_USER_BLOCKED : PRIME_USER_READY));
+        CHECK(pu->count == (round == 0 ? 2u : 0u));
+        CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+        prime_context_set_enabled(ctx, true, NULL);
+        CHECK_STR(run(ctx, &km, "a2"), "戈");
+        CHECK(prime_engine_user_dirty(e) == (round != 2));
+        int writes = g_fs_writes;
+        g_fs_read_error = PRIME_OK;
+        prime_context_destroy(ctx);
+        CHECK(prime_engine_save_user(e, 0, true) == PRIME_OK);
+        CHECK(g_fs_writes == writes + (round != 2));
+        CHECK(prime_engine_destroy(e) == PRIME_OK);
+    }
+    free(good);
+
+    /* Japanese: a segment the user picked is learned at commit and used for
+     * the next conversion of the same reading. */
+    size_t jsize;
+    void *jdict = build_japanese_test(&jsize);
+    CHECK(jdict != NULL);
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    prime_engine_set_learning(e, true);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=testjp\nengine=japanese\n"), jdict, jsize) ==
+          PRIME_OK);
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    prime_context_set_enabled(ctx, true, NULL);
+    run(ctx, &km, "ai ");
+    CHECK_STR(preedit(ctx), "XY");
+    CHECK(strncmp(page(ctx), "X A", 3) == 0);
+    CHECK_STR(run(ctx, &km, "ai 2{Enter}"), "AY");
+    run(ctx, &km, "ai ");
+    CHECK_STR(preedit(ctx), "AY");
+    CHECK(strncmp(page(ctx), "A X", 3) == 0);
+    /* Accepting the learned conversion keeps it; picking X again replaces
+     * it as the most recent. */
+    CHECK_STR(run(ctx, &km, "ai {Enter}"), "AY");
+    CHECK_STR(run(ctx, &km, "ai 2{Enter}"), "XY");
+    run(ctx, &km, "ai ");
+    CHECK_STR(preedit(ctx), "XY");
+    /* F7 is a choice too. */
+    CHECK_STR(run(ctx, &km, "ai {F7}{Enter}"), "アY");
+    run(ctx, &km, "ai ");
+    CHECK_STR(preedit(ctx), "アY");
+    prime_context_destroy(ctx);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    free(jdict);
+
+    fs_clear();
+    CHECK(allocs == 0 && g_open_files == 0);
+    free(tdict);
+    free(pdict);
+}

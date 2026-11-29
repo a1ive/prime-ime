@@ -62,6 +62,8 @@ endfunction()
 
 # ---------------------------------------------------------------- UEFI base
 
+# EDK2 headers (MdePkg/Include only). The desktop build uses them too: the
+# protocol code (protocol/) runs in-process there.
 if(PRIME_UEFI)
   if(PRIME_UEFI_ARCH STREQUAL "x64")
     set(_edk2_arch X64)
@@ -70,15 +72,21 @@ if(PRIME_UEFI)
     set(_edk2_arch AArch64)
     set(PRIME_EFI_ARCH_SUFFIX AA64)
   endif()
-  if(NOT EXISTS "${PRIME_EDK2_DIR}/MdePkg/Include/Uefi.h")
-    message(FATAL_ERROR "EDK2 headers not found in ${PRIME_EDK2_DIR} (set PRIME_EDK2_DIR)")
-  endif()
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  set(_edk2_arch AArch64)
+else()
+  set(_edk2_arch X64)
+endif()
+if(NOT EXISTS "${PRIME_EDK2_DIR}/MdePkg/Include/Uefi.h")
+  message(FATAL_ERROR "EDK2 headers not found in ${PRIME_EDK2_DIR} (set PRIME_EDK2_DIR)")
+endif()
+add_library(prime_efi_headers INTERFACE)
+target_include_directories(prime_efi_headers SYSTEM INTERFACE
+  "${PRIME_EDK2_DIR}/MdePkg/Include"
+  "${PRIME_EDK2_DIR}/MdePkg/Include/${_edk2_arch}"
+  "${CMAKE_SOURCE_DIR}/platform/uefi")
 
-  add_library(prime_efi_headers INTERFACE)
-  target_include_directories(prime_efi_headers SYSTEM INTERFACE
-    "${PRIME_EDK2_DIR}/MdePkg/Include"
-    "${PRIME_EDK2_DIR}/MdePkg/Include/${_edk2_arch}"
-    "${CMAKE_SOURCE_DIR}/platform/uefi")
+if(PRIME_UEFI)
 
   # Freestanding libc shim (plan.md 9.3).
   add_library(prime_libc STATIC
@@ -104,6 +112,7 @@ add_library(prime STATIC
   core/keymap.c
   core/punct.c
   core/trie.c
+  core/userdict.c
   core/utf8.c
   engines/phonetic/phonetic.c
   engines/japanese/japanese.c
@@ -112,6 +121,24 @@ add_library(prime STATIC
   engines/table/table.c)
 target_include_directories(prime PUBLIC include PRIVATE core)
 prime_warnings(prime)
+
+# ------------------------------------------------------------- protocol
+
+# EFI_PRIME_PROTOCOL over the engine (service) and the application side
+# (client), plan.md §6. Both builds use it; only UEFI can find a driver.
+add_library(prime_protocol STATIC protocol/service.c protocol/client.c)
+target_include_directories(prime_protocol PUBLIC protocol)
+target_link_libraries(prime_protocol PUBLIC prime prime_efi_headers)
+prime_warnings(prime_protocol)
+if(PRIME_UEFI)
+  # Time and files shared by the applications' platform layer and PrimeDxe.
+  add_library(prime_uefi_base STATIC platform/uefi/uefi_base.c)
+  target_include_directories(prime_uefi_base PUBLIC platform/uefi)
+  target_link_libraries(prime_uefi_base PUBLIC prime prime_efi_headers prime_libc)
+  prime_warnings(prime_uefi_base)
+  target_compile_definitions(prime_protocol PRIVATE PRIME_CLIENT_UEFI)
+  target_link_libraries(prime_protocol PUBLIC prime_uefi_base)
+endif()
 
 # ---------------------------------------------------- host tools
 
@@ -164,14 +191,14 @@ target_include_directories(prime_platform PUBLIC
   widgets/ime
   widgets/textedit)
 target_compile_definitions(prime_platform PUBLIC PRIME_UNIFONT_LVGL)
-target_link_libraries(prime_platform PUBLIC prime lvgl)
+target_link_libraries(prime_platform PUBLIC prime prime_protocol lvgl)
 prime_warnings(prime_platform)
 
 if(PRIME_UEFI)
   target_sources(prime_platform PRIVATE
     platform/uefi/uefi_platform.c
     platform/uefi/uefi_key_translate.c)
-  target_link_libraries(prime_platform PUBLIC prime_libc prime_efi_headers)
+  target_link_libraries(prime_platform PUBLIC prime_uefi_base prime_libc prime_efi_headers)
 else()
   set(SDL_SHARED OFF CACHE BOOL "" FORCE)
   set(SDL_STATIC ON CACHE BOOL "" FORCE)
@@ -349,11 +376,28 @@ prime_add_app(keyinspect KeyInspector apps/keyinspect/keyinspect.c)
 prime_add_app(notepad Notepad apps/notepad/notepad.c)
 
 if(PRIME_UEFI)
+  # PrimeDxe.efi: EFI_PRIME_PROTOCOL as a boot service driver (plan.md §6).
+  add_executable(prime_dxe protocol/driver.c)
+  target_link_libraries(prime_dxe PRIVATE prime_protocol prime_uefi_base prime_libc)
+  # The toolchain links applications; the later /subsystem wins.
+  target_link_options(prime_dxe PRIVATE "-Wl,/subsystem:efi_boot_service_driver")
+  prime_warnings(prime_dxe)
+  set_target_properties(prime_dxe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PRIME_STAGE_DIR}"
+    OUTPUT_NAME PrimeDxe SUFFIX ".efi")
+  add_dependencies(prime_dxe prime_data)
+
+  # PrimeTest.efi: protocol, unload and learning checks in firmware (text only).
+  add_executable(prime_test apps/primetest/primetest.c)
+  target_link_libraries(prime_test PRIVATE prime_protocol prime_uefi_base prime_libc)
+  prime_warnings(prime_test)
+  set_target_properties(prime_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PRIME_STAGE_DIR}"
+    OUTPUT_NAME PrimeTest SUFFIX ".efi")
+
   # Copy the staging directory to <ESP>/EFI/PRIME (default: qemu/uefi).
   add_custom_target(deploy
     COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_DEPLOY_DIR}/EFI/PRIME"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${PRIME_STAGE_DIR}" "${PRIME_DEPLOY_DIR}/EFI/PRIME"
-    DEPENDS keyinspect notepad prime_data
+    DEPENDS keyinspect notepad prime_dxe prime_test prime_data
     COMMENT "Deploying to ${PRIME_DEPLOY_DIR}/EFI/PRIME"
     VERBATIM)
   install(DIRECTORY "${PRIME_STAGE_DIR}/" DESTINATION "EFI/PRIME")
@@ -378,6 +422,7 @@ if(NOT PRIME_UEFI)
   add_executable(test_core
     tests/test_core.c
     tests/test_ime.c
+    tests/test_protocol.c
     tests/test_textbuf.c
     tests/textbuf_alloc.c
     widgets/textedit/prime_textcodec.c
@@ -388,7 +433,7 @@ if(NOT PRIME_UEFI)
     PRIME_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     PRIME_STAGE_DIR="${PRIME_STAGE_DIR}")
   target_sources(test_core PRIVATE widgets/font/prime_unifont.c)
-  target_link_libraries(test_core PRIVATE prime prime_dictbuild)
+  target_link_libraries(test_core PRIVATE prime prime_protocol prime_dictbuild)
   # setjmp/longjmp use the MS x64 ABI, which a Windows x64 host shares.
   if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
     target_sources(test_core PRIVATE libc/src/setjmp.c)

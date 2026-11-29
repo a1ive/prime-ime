@@ -31,6 +31,8 @@ void test_dict(void);
 void test_ime(void);
 void test_phonetic(void);
 void test_japanese(void);
+void test_learning(void);
+void test_protocol(void);
 void test_textbuf_fail_after(int n);
 void test_textbuf(void);
 void test_textcodec(void);

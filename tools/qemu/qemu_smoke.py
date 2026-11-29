@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Boot a PRIME staging directory in QEMU/OVMF and drive it via the monitor.
+r"""Boot a PRIME staging directory in QEMU/OVMF and drive it via the monitor.
 
 Builds a throw-away ESP (shell + EFI/PRIME + startup.nsh) in --work, starts
 QEMU headless, then runs a step script: sleep, send keys (through the
@@ -9,6 +9,11 @@ to <out>/serial.log.
 
     python tools/qemu/qemu_smoke.py --arch x64 --stage build/uefi-x64/stage \
         --steps "wait:25;key:f12;key:ctrl-k;type:hello;shot:inspector;key:ctrl-q;wait:3"
+
+Shell: startup.nsh changes to fs0:\EFI\PRIME and runs each --run line in
+order (default: the --app image), e.g. --run "load PrimeDxe.efi" --run
+Notepad.efi --run KeyInspector.efi. --set SECTION.KEY=VALUE overrides a
+prime.ini entry in the staged copy (--set ime.learning=true).
 
 Steps (separated by ';'):
     wait:SECONDS    sleep
@@ -66,7 +71,36 @@ class Monitor:
         return self._read()
 
 
-def make_esp(work, arch, stage, app):
+def override_ini(path, settings):
+    """Set SECTION.KEY=VALUE entries in an INI file (added when missing)."""
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    for item in settings:
+        name, _, value = item.partition("=")
+        section, _, key = name.partition(".")
+        current, done, end = None, False, None
+        for i, line in enumerate(lines):
+            t = line.strip()
+            if t.startswith("[") and t.endswith("]"):
+                if current == section and end is None:
+                    end = i
+                current = t[1:-1].strip()
+            elif current == section and not t.startswith(";") and t.split("=")[0].strip() == key:
+                lines[i] = f"{key} = {value}"
+                done = True
+        if done:
+            continue
+        if current == section and end is None:
+            end = len(lines)
+        if end is None:
+            lines += ["", f"[{section}]"]
+            end = len(lines)
+        lines.insert(end, f"{key} = {value}")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def make_esp(work, arch, stage, runs, settings):
     esp = os.path.join(work, "esp-" + arch)
     shutil.rmtree(esp, ignore_errors=True)
     boot = "BOOTX64.EFI" if arch == "x64" else "BOOTAA64.EFI"
@@ -80,8 +114,12 @@ def make_esp(work, arch, stage, app):
     os.makedirs(os.path.join(esp, "EFI", "BOOT"))
     shutil.copy(shell, os.path.join(esp, "EFI", "BOOT", boot))
     shutil.copytree(stage, os.path.join(esp, "EFI", "PRIME"))
+    if settings:
+        override_ini(os.path.join(esp, "EFI", "PRIME", "prime.ini"), settings)
     with open(os.path.join(esp, "startup.nsh"), "w", newline="") as f:
-        f.write("fs0:\r\n\\EFI\\PRIME\\" + app + "\r\n")
+        f.write("fs0:\r\ncd \\EFI\\PRIME\r\n")
+        for line in runs:
+            f.write(line + "\r\n")
     return esp
 
 
@@ -113,6 +151,10 @@ def main():
     ap.add_argument("--arch", choices=("x64", "aa64"), default="x64")
     ap.add_argument("--stage", help="staging dir (default build/uefi-<arch>/stage)")
     ap.add_argument("--app", default="KeyInspector.efi")
+    ap.add_argument("--run", action="append", default=[],
+                    help="UEFI Shell line for startup.nsh (repeatable; default: --app)")
+    ap.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE",
+                    help="override a prime.ini entry in the staged copy (repeatable)")
     ap.add_argument("--qemu-dir", default=os.path.join(ROOT, "qemu"))
     ap.add_argument("--work", default=os.path.join(ROOT, "build", "qemu-smoke"))
     ap.add_argument("--out", help="screenshots and serial log (default <work>/out-<arch>)")
@@ -123,7 +165,7 @@ def main():
     stage = args.stage or os.path.join(ROOT, "build", "uefi-" + args.arch, "stage")
     out = args.out or os.path.join(args.work, "out-" + args.arch)
     os.makedirs(out, exist_ok=True)
-    esp = make_esp(args.work, args.arch, stage, args.app)
+    esp = make_esp(args.work, args.arch, stage, args.run or [args.app], args.set)
 
     proc = subprocess.Popen(qemu_cmd(args.arch, args.qemu_dir, esp, out, args.port),
                             cwd=args.qemu_dir)

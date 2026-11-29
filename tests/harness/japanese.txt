@@ -40,3 +40,15 @@ kyouhawatashihagenkidesu{Space}3{Right}{Shift+Right}{Enter} -> 教はわたし�
 kyouhawatashihagenkidesu{Space}3{Right}{Right}2{Left}{Left}{Ctrl+L} -> | 今日はわた子はげんきです | 今日はわ | *0:5 5:6 6:8 8:13
 kyouhawatashihagenkidesu{Space}3{Right}{Right}2{Left}{Left}{Ctrl+L}{Enter} -> 今日はわた子はげんきです
 kyouhawatashihagenkidesu{Space}{Right}{F7}{Enter} -> 今日はワタシハ元気です
+
+# Learning ([ime] learning, plan.md §6): a segment the user picked is
+# converted the same way next time and leads its candidates.
+@learning on
+kisha{Space}3{Enter} -> 汽車
+kisha{Space} -> | 汽車 | 汽車 記者 貴社
+kisha{Space}{Enter} -> 汽車
+# Learning is per segment reading: きしゃが is another bunsetsu.
+kishaga{Space} -> | 記者が
+@forget
+kisha{Space} -> | 記者 | 記者 貴社 汽車
+@learning off

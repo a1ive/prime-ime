@@ -69,6 +69,53 @@ bool prime_display_parse(prime_display_t *d, prime_span_t key, prime_span_t valu
 size_t prime_display_map(const prime_display_t *d, const char *s, size_t n, char *out,
                          size_t size);
 
+/* --------------------------------------------------- user dictionary */
+
+#define PRIME_USER_MAX_ENTRIES 4096 /* per method; the least recently used go */
+#define PRIME_USER_MAX_KEY 255      /* bytes */
+#define PRIME_USER_MAX_TEXT 255     /* bytes */
+#define PRIME_USER_MAX_HITS 16      /* learned texts listed per lookup */
+
+typedef struct prime_user_entry {
+    uint32_t tick;     /* user clock at the last use */
+    uint32_t uses;
+    uint8_t key_len, text_len;
+    char data[];       /* key, then text (no NUL) */
+} prime_user_entry_t;
+
+enum { PRIME_USER_UNLOADED = 0, PRIME_USER_READY, PRIME_USER_BLOCKED };
+
+typedef struct prime_user_dict {
+    prime_user_entry_t **v;
+    uint32_t count, cap;
+    uint32_t clock;
+    uint8_t state;     /* BLOCKED: the file could not be read; never overwrite it */
+    bool dirty;
+} prime_user_dict_t;
+
+/* A learned text (pointers valid until the user dictionary changes). */
+typedef struct prime_user_hit {
+    const char *text;
+    uint32_t text_len;
+    uint32_t key_len;
+    uint32_t tick;
+} prime_user_hit_t;
+
+/* Parse / serialize the user/<id>.dict format (see core/userdict.c). The
+ * parser trusts nothing: any inconsistency rejects the whole file. */
+prime_status_t prime_user_parse(prime_engine_t *e, prime_user_dict_t *u, const void *data,
+                                size_t size);
+prime_status_t prime_user_serialize(prime_engine_t *e, const prime_user_dict_t *u, void **data,
+                                    size_t *size);
+/* Record that text was chosen for key. Returns false when out of memory. */
+bool prime_user_learn(prime_engine_t *e, prime_user_dict_t *u, const char *key, size_t key_len,
+                      const char *text, size_t text_len);
+void prime_user_free(prime_engine_t *e, prime_user_dict_t *u);
+/* Read user/<id>.dict once the method is open and learning is on. */
+void prime_user_load(prime_method_t *m);
+/* Apply the context's learning records (the call succeeded). */
+void prime_ctx_learn_apply(prime_context_t *c);
+
 /* ----------------------------------------------------- engine class */
 
 typedef struct prime_engine_class {
@@ -115,6 +162,7 @@ struct prime_method {
     size_t ini_len;
     bool ready;            /* dictionary open, engine initialized */
     prime_status_t error;  /* set once opening failed; never retried */
+    prime_user_dict_t user;
 };
 
 struct prime_engine {
@@ -124,7 +172,16 @@ struct prime_engine {
     uint32_t context_count;
     bool default_enabled;
     bool verify_checksum;
+    bool learning;
+    uint32_t save_interval_ms;
+    bool dirty_seen;         /* save throttle: changes noticed at dirty_since */
+    uint32_t dirty_since;
+    bool save_error_logged;
 };
+
+/* Learning recorded by an engine during a call, applied when it succeeds. */
+#define PRIME_LEARN_MAX 16
+#define PRIME_LEARN_BUF 2048
 
 typedef struct prime_cand {
     const char *text;
@@ -158,6 +215,15 @@ struct prime_context {
 
     /* Engine working memory allocated by the method's class (context_fini). */
     void *estate;
+
+    /* prime_ctx_learn() records of the current call. */
+    struct {
+        uint16_t offset;
+        uint8_t key_len, text_len;
+    } learn[PRIME_LEARN_MAX];
+    uint32_t nlearn;
+    uint32_t learn_used;
+    char learn_buf[PRIME_LEARN_BUF];
 
     /* Small engine state, sized for the largest engine. */
     union {
@@ -200,6 +266,22 @@ void prime_ctx_clear_candidates(prime_context_t *c);
 bool prime_ctx_add_candidate(prime_context_t *c, const char *text, uint32_t text_len,
                              uint32_t cost, uint32_t node);
 bool prime_ctx_set_comment(prime_context_t *c, uint32_t index, const char *s, size_t n);
+/*
+ * Learning (engine side). prime_ctx_learn records that the user chose
+ * text1 + text2 for key; it is added to the method's user dictionary when
+ * the call succeeds (nothing is learned from a call that fails). Does
+ * nothing when learning is off; oversized records are dropped.
+ */
+void prime_ctx_learn(prime_context_t *c, const char *key, size_t key_len, const char *text1,
+                     size_t len1, const char *text2, size_t len2);
+bool prime_ctx_learning(const prime_context_t *c);
+/* Learned texts of key, most recent first. */
+uint32_t prime_ctx_user_lookup(const prime_context_t *c, const char *key, size_t key_len,
+                               prime_user_hit_t *out, uint32_t max);
+/* Learned entries whose key is a prefix of s[0..n), most recent first. */
+uint32_t prime_ctx_user_prefixes(const prime_context_t *c, const char *s, size_t n,
+                                 prime_user_hit_t *out, uint32_t max);
+
 /* Move the highlight; clamps to the candidate list. */
 void prime_ctx_set_highlight(prime_context_t *c, int64_t index);
 /* Highlight the first candidate of the previous / next page. */
