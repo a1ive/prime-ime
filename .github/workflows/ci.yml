@@ -23,30 +23,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # deps: needs deps/ (submodules) and ref/ (EDK2, Unifont).
+          # deps: needs deps/ (submodules) and ref/ (EDK2, Unifont, YY-Thunks).
+          # yy: needs only YY-Thunks in ref/ (PrimeTsf.dll on Windows 7).
           # strict: any compiler or CMake warning fails the build (AGENTS.md).
-          - { preset: sdl,       deps: true,  strict: false, test: true,  upload: false }
-          - { preset: uefi-x64,  deps: true,  strict: true,  test: false, upload: true }
-          - { preset: uefi-aa64, deps: true,  strict: true,  test: false, upload: true }
-          - { preset: win-x64,   deps: true,  strict: true,  test: false, upload: true }
-          - { preset: win-x86,   deps: false, strict: true,  test: false, upload: true }
-          - { preset: win-arm64, deps: false, strict: true,  test: false, upload: true }
+          - { preset: sdl,       deps: true,  yy: false, strict: false, test: true,  upload: false }
+          - { preset: uefi-x64,  deps: true,  yy: false, strict: true,  test: false, upload: true }
+          - { preset: uefi-aa64, deps: true,  yy: false, strict: true,  test: false, upload: true }
+          - { preset: win-x64,   deps: true,  yy: true,  strict: true,  test: false, upload: true }
+          - { preset: win-x86,   deps: false, yy: true,  strict: true,  test: false, upload: true }
+          - { preset: win-arm64, deps: false, yy: false, strict: true,  test: false, upload: true }
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: ${{ matrix.deps }}
 
       - name: Cache ref/
-        if: matrix.deps
+        if: matrix.deps || matrix.yy
         uses: actions/cache@v6
         with:
           path: ref
-          key: ref-${{ hashFiles('scripts/fetch-deps.ps1') }}
+          key: ref-${{ matrix.deps && 'all' || 'windows' }}-${{ hashFiles('scripts/fetch-deps.ps1') }}
 
-      - name: Fetch EDK2 and Unifont
-        if: matrix.deps
+      - name: Fetch EDK2, Unifont and YY-Thunks
+        if: matrix.deps || matrix.yy
         shell: pwsh
-        run: scripts/fetch-deps.ps1
+        run: scripts/fetch-deps.ps1 ${{ !matrix.deps && '-WindowsOnly' || '' }}
 
       - name: Build
         shell: bash

@@ -6,7 +6,7 @@
 
 ```powershell
 git submodule update --init           # deps/：构建用到的上游源码（固定 commit）
-scripts/fetch-deps.ps1                 # ref/：EDK2 头文件与 Unifont 发布包（-NotoCJK：再加 Noto Sans CJK）
+scripts/fetch-deps.ps1                 # ref/：EDK2 头文件、Unifont 发布包与 YY-Thunks（-NotoCJK：再加 Noto Sans CJK；-WindowsOnly：只取 YY-Thunks）
 scripts/build.ps1 sdl -Test            # 主机单元测试 + harness 回归用例（每次改动后运行）
 scripts/build.ps1 uefi-x64 -Deploy     # EFI 镜像 → qemu/uefi/EFI/PRIME
 scripts/build.ps1 uefi-aa64
@@ -37,6 +37,7 @@ UEFI 构建应当没有任何警告。修改平台层或 UI 后，要用 `qemu_s
 - **EFI Protocol**：`protocol/prime_protocol.h` 只依赖 EFI 基本类型，数值显式写出；改动 Core 的键码、动作或结果标志时同步修改并保持 `protocol/service.c` 的静态断言通过。ABI 只能在末尾追加（结构体字段、协议函数），不兼容的修改要提升主版本。应用通过 `prime_client.h` 使用 IME，不直接创建 Engine。改动协议、驱动或用户词典后，在 QEMU 中运行 `PrimeTest.efi learn`（`qemu_smoke.py --set ime.learning=true --run "PrimeTest.efi learn"`）。
 - F6–F10 固定用于日语转换；F1–F5 留给应用（plan.md §7.2）。
 - **Windows TSF 前端（`platform/tsf/`）** 是唯一的 C++ 代码：C++17，不用异常、RTTI、STL 和 ATL，静态 CRT，只依赖系统 DLL；COM 回调不能让错误传出（DLL 崩溃会带崩宿主程序）。Core 调用都持有 `CoreGuard`，持锁时不调用 TSF。它直接使用 Engine API（不经 `prime_client.h`）。与 COM 无关的逻辑放在 `platform/win32/`（C，不包含 `<windows.h>`），在 `tests/test_core.c` 中测试。Windows 键位在 `[keymap.windows]` 段。改动后构建 `win-x64` 和 `win-x86`，无警告，并在记事本中实际输入验证（`PRIME_TSF_LOG=<文件>` 打开日志）。
+- **TSF 前端最低支持 Windows 7**（ARM64 为 Windows 10）：x86 / x64 链接 YY-Thunks 的 Windows 7 导入库（`ref/YY-Thunks-*`，MIT），Windows 7 之后的 API 只能用 YY-Thunks `ThunksList.md` 中列出的，否则用 `GetProcAddress`。链接后 `tools/check_win7_imports.py` 按 Windows 7 的导出表检查导入表，不通过则构建失败。
 - 新文件加 SPDX 头：`include/` 下的公开 API 头文件和 `protocol/prime_protocol.h` 用 `BSD-2-Clause`，其余一律 `MPL-2.0`（见 LICENSE）。BSD 头文件只能包含 BSD 头文件或系统头文件，实现代码不要放进 `include/`。代码注释用英文。
 - 构建产物只出现在 `build/`；`ref/`、`qemu/`、`build/` 不入库。
 - **CI（`.github/workflows/ci.yml`）** 在 Windows 上构建全部 preset 并运行 `sdl` 测试；uefi-*、win-* 构建日志中出现任何警告即失败。构建结果（各 preset 的 `stage/`）作为 artifact 上传。

@@ -2,8 +2,9 @@
 <#
 .SYNOPSIS
   Fetch the upstream sources that are not git submodules into ref/:
-  the EDK2 headers (MdePkg/Include), the GNU Unifont release and, with
-  -NotoCJK, the Noto Sans CJK Super OTC (plan.md §9.2).
+  the EDK2 headers (MdePkg/Include), the GNU Unifont release, the YY-Thunks
+  import libraries (PrimeTsf.dll on Windows 7) and, with -NotoCJK, the Noto
+  Sans CJK Super OTC (plan.md §9.2).
 
 .DESCRIPTION
   The git dependencies live in deps/ as submodules
@@ -14,12 +15,15 @@
   The Noto Sans CJK font (117 MB) is optional: without ref/NotoSansCJK.ttc
   the build stages Unifont only, and the applications fall back to it.
 
+  -WindowsOnly fetches only what the win-* presets need (YY-Thunks).
+
 .EXAMPLE
   scripts/fetch-deps.ps1 -NotoCJK
 #>
 param(
   [string]$RefDir,
-  [switch]$NotoCJK
+  [switch]$NotoCJK,
+  [switch]$WindowsOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,6 +45,19 @@ $unifontHashes = [ordered]@{
   "font/precompiled/unifont_jp-$unifontVersion.hex"        = '5dbb03c14c141430278c6f7dd63b3608882359ad4c253caaea6fe8f29bf22db4'
   "font/precompiled/unifont-combining-$unifontVersion.txt" = 'd2372351ad05b050b7ceb41ee894961a33e6fdd6cf0201c4896aef2e55cf1bd0'
 }
+# YY-Thunks (platform/tsf/CMakeLists.txt PRIME_YY_THUNKS_DIR): the Lib
+# package (lld-link) of the release. Kept: the Windows 7 import libraries
+# without the umbrella ones (OneCore, mincore, ...: 90 MB per architecture)
+# and the Windows 7 export lists (tools/check_win7_imports.py).
+$yyVersion = '1.2.3'
+$yyHash = '8d2417cea1914a678f766c73fd458bb85dfd6057878f8d1d87ddcfc370a42ef9'
+$yyKeep = '^(LICENSE|ThunksList\.md|Config/(x86|x64)/6\.1\.7600\.txt|Lib/6\.1\.7600\.0/(x86|x64)/(?!(OneCore|mincore|WindowsApp|windowscoreheadless))[^/]+\.lib)$'
+# Present when these are (the rest comes from the same archive).
+$yyFiles = @('LICENSE') + @(foreach ($arch in 'x86', 'x64') {
+  "Config/$arch/6.1.7600.txt"
+  "Lib/6.1.7600.0/$arch/kernel32.Lib"
+  "Lib/6.1.7600.0/$arch/runtimeobject.lib"
+})
 
 function Invoke-Download([string[]]$Urls, [string]$OutFile) {
   foreach ($url in $Urls) {
@@ -57,6 +74,44 @@ function Invoke-Download([string[]]$Urls, [string]$OutFile) {
   }
   throw "Could not download $OutFile"
 }
+
+# YY-Thunks: the selected files of the release zip (checked against the
+# digest GitHub lists for the asset).
+$yy = Join-Path $RefDir "YY-Thunks-$yyVersion"
+$missing = @($yyFiles | Where-Object { -not (Test-Path (Join-Path $yy $_)) })
+if ($missing.Count -eq 0) {
+  Write-Host "YY-Thunks: $yy present"
+} else {
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ("prime-yy-thunks-" + [Guid]::NewGuid())
+  New-Item -ItemType Directory $tmp | Out-Null
+  try {
+    $zip = Join-Path $tmp 'YY-Thunks-Lib.zip'
+    Invoke-Download @("https://github.com/Chuyu-Team/YY-Thunks/releases/download/v$yyVersion/YY-Thunks-Lib.zip") $zip
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+    if ($hash -ne $yyHash) { throw "YY-Thunks: unexpected SHA-256 of YY-Thunks-Lib.zip: $hash" }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+      $out = Join-Path $tmp 'out'
+      foreach ($entry in $archive.Entries) {
+        if ($entry.FullName -notmatch $yyKeep) { continue }  # case-insensitive
+        $dest = Join-Path $out $entry.FullName
+        New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest)
+      }
+      foreach ($name in $yyFiles) {
+        if (-not (Test-Path (Join-Path $out $name))) { throw "YY-Thunks: $name missing from the archive" }
+      }
+    } finally {
+      $archive.Dispose()
+    }
+    if (Test-Path $yy) { Remove-Item -Recurse -Force $yy }
+    Move-Item $out $yy
+  } finally {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  }
+}
+if ($WindowsOnly) { return }
 
 # EDK2: sparse, shallow checkout of the release tag (headers only).
 $edk2 = Join-Path $RefDir $edk2Tag

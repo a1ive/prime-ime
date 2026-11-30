@@ -428,7 +428,7 @@ UEFI 默认映射**只使用单独的 F 键**（`SCAN_F1`…`SCAN_F12` 由所有
 
 ### 7.4 Windows TSF 前端
 
-把 PRIME 注册为真正的 Windows 输入法（TSF Text Input Processor），在日常使用中发现问题。它体积小、不依赖第三方库，也可以部署到 WinPE。SDL3 后端继续用于测试。
+把 PRIME 注册为真正的 Windows 输入法（TSF Text Input Processor），在日常使用中发现问题。它体积小，除 YY-Thunks（让 x86 / x64 版在 Windows 7 上运行）外不依赖第三方库，也可以部署到 WinPE。SDL3 后端继续用于测试。
 
 **形态**
 
@@ -436,6 +436,7 @@ UEFI 默认映射**只使用单独的 F 键**（`SCAN_F1`…`SCAN_F12` 由所有
 - 每个进程、每个语言 profile 一个 engine，首次激活时创建，DLL 卸载时销毁；每个 TSF 线程（`ITfThreadMgr`）一个 context。所有 Core 调用都持有进程内的一把锁，调用 TSF 时不持锁。不设服务进程：Weasel 用 WeaselServer + IPC，PRIME 的 Core 足够小，进程内即可，也更适合 WinPE。
 - C++17，不用异常、RTTI、STL 容器和 ATL/WRL，COM 接口用多重继承实现。静态链接 CRT（`/MT`），只依赖系统 DLL。所有 COM 回调都不能让错误传出：DLL 崩溃会带崩宿主程序。
 - MSVC 或 clang-cl，使用 Windows SDK 的 `msctf.h`。64 位系统需要 x64 和 x86 两个 DLL（32 位程序加载 x86 版），ARM64 设备还需要 ARM64 版（x64 模拟程序另需 ARM64X，参考 Weasel 的 `arm64x_wrapper`）。WinPE 只需与 PE 相同的架构。
+- 最低支持 Windows 7（ARM64 为 Windows 10）。MSVC 14.50 起官方不再支持以 Windows 7/8/8.1 为目标，SDK 头文件也按 Windows 10 声明 API（`_WIN32_WINNT=0x0A00`），因此 x86 / x64 链接 YY-Thunks（MIT）的 Windows 7 导入库：Windows 7 之后才有的函数（`GetDpiForWindow`、`SystemParametersInfoForDpi` 等）在首次调用时用 `GetProcAddress` 查找，找不到时使用其 `ThunksList.md` 中的替代实现（例如按系统 DPI）。链接后 `tools/check_win7_imports.py` 用 YY-Thunks 附带的 Windows 7 导出表检查导入表。已知差异：`ToUnicodeEx` 的 flag 4（不改变键盘状态）需要 Windows 10 1607，更早的系统忽略它，使用死键布局时 `KeyText()` 会消耗死键状态；中日韩的默认布局没有死键，暂不处理。
 
 **TSF 接口**
 
@@ -565,6 +566,7 @@ Notepad 是第一阶段的集成测试程序，也是未来 LLM Agent GUI 的原
 | MD4C | Markdown Parser |
 | SDL3 | Desktop Backend |
 | Windows SDK | TSF 前端（只用系统 API，§7.4） |
+| YY-Thunks | TSF 前端在 Windows 7 上运行（导入库，§7.4） |
 | GNU Unifont | 默认位图字体（M0 起） |
 | FreeType | CFF/OTF 字体渲染（M7） |
 | Noto Sans CJK Super OTC | 中日韩地区字形（M7，可选部署） |

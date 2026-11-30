@@ -499,3 +499,28 @@ SDL 的 12 组 CTest 通过，拼音整句为 97/98。UEFI 和 Windows 的五个
 - 只在 QEMU 上测过：实机 FAT 驱动上 117 MB 文件的随机读取性能、首屏渲染耗时未测。界面缩放为 2 时字号为 32 px，未单独检查。
 - 切换地区会重新打开 face 并清空字形缓存，没有保留最近用过的 face。
 - 字形缓存按字体计算，字体多时总量可能超过预期；`cache` 只控制单个字体。
+
+## M10：Windows TSF 支持 Windows 7（YY-Thunks）— 完成（2026-11-30）
+
+此前 x86 / x64 的 `PrimeTsf.dll` 静态导入 `GetDpiForWindow` 和 `SystemParametersInfoForDpi`（Windows 10 1607 起才有），在 Windows 7 到 Windows 10 1511 上无法加载；MSVC 14.50 起官方也不再支持以 Windows 7/8/8.1 为目标。
+
+| 项目 | 内容 |
+|---|---|
+| 依赖 | YY-Thunks 1.2.3 的 Lib 包（MIT，供 lld-link 使用）。`scripts/fetch-deps.ps1` 下载后按 GitHub 给出的 SHA-256 校验，只解出 x86 / x64 的 Windows 7 导入库（不含 OneCore、mincore 等每个架构约 90 MB 的总库）、Windows 7 导出表、LICENSE 和 ThunksList.md，共约 24 MB；`-WindowsOnly` 只取 YY-Thunks |
+| 链接 | `platform/tsf/CMakeLists.txt` 把目录下的全部 `.lib`（除 vertdll.lib：它导出 memcpy 等 CRT 函数）按完整路径放在其他库之前。不用 `-L`：clang 把 SDK 目录排在 `-L` 前面；而按文件名，lld-link 不再搜索同名库，`-lkernel32` 和 thunk 用 `/DEFAULTLIB` 引入的 runtimeobject.lib 等都取 YY-Thunks 的版本（只给 kernel32 / user32 时，SDK 的 runtimeobject.lib 会带进 Windows 8 才有的 `api-ms-win-core-winrt-string-l1-1-0.dll`）。`/SUBSYSTEM:WINDOWS,6.01`。ARM64 不变 |
+| 检查 | `tools/check_win7_imports.py` 解析 PE 导入表（PE32 / PE32+，按名字和序号），与 YY-Thunks 的 `Config/<arch>/6.1.7600.txt` 比对，在静态 CRT 构建（win-x64、win-x86）链接后运行，不通过则构建失败 |
+| 部署 | win-x64 的 stage 增加 `licenses/YY-Thunks-MIT.txt` |
+| CI | win-x86 也缓存并获取 `ref/`（`-WindowsOnly`，缓存键与完整的 `ref/` 分开） |
+
+### 验证
+
+- `win-x64`、`win-x86`、`win-arm64` 构建无警告；`sdl` 的 13 组 CTest 通过。
+- x64 / x86 DLL 的导入表只有 kernel32、user32、gdi32、advapi32、ole32、oleaut32、ntdll，全部函数在 Windows 7 导出表中；`GetDpiForWindow`、`SystemParametersInfoForDpi` 不再出现在导入表中，SRW 锁照常直接导入（Vista 起就有）。头部的 OS / 子系统版本为 6.01。
+- 检查脚本对本机 Windows 11 的 `System32\cmd.exe`、`SysWOW64\cmd.exe` 报出 `api-ms-win-crt-*` 等缺失项。
+- 本机（Windows 11）以 64 位和 32 位进程 `LoadLibrary` 两个 DLL 成功。
+
+### 未完成 / 已知限制
+
+- 没有在 Windows 7 / 8.1 / Windows 10 1511 上实测加载和输入；Windows 11 的记事本中输入和候选窗（DPI 改由 thunk 查找）正常。
+- Windows 7 上 `GetDpiForWindow` 退回系统 DPI；Windows 8.1 上 thunk 用 `GetDpiForMonitor` 取得显示器 DPI，而 `SystemParametersInfoForDpi` 退回系统 DPI 的度量，多显示器、不同缩放时候选窗字号可能不一致。
+- `ToUnicodeEx` 的 flag 4 在 Windows 10 1607 之前被忽略，死键布局下会消耗死键状态（plan.md §7.4）。

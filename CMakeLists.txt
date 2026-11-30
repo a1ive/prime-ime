@@ -64,7 +64,7 @@ endif()
 # Upstream sources (plan.md 5.1): git submodules in deps/, release archives
 # in ref/ (scripts/fetch-deps.ps1).
 set(PRIME_DEPS_DIR "${CMAKE_SOURCE_DIR}/deps" CACHE PATH "Directory with the upstream git submodules")
-set(PRIME_REF_DIR "${CMAKE_SOURCE_DIR}/ref" CACHE PATH "Directory with the upstream release archives (EDK2, Unifont)")
+set(PRIME_REF_DIR "${CMAKE_SOURCE_DIR}/ref" CACHE PATH "Directory with the upstream release archives (EDK2, Unifont, YY-Thunks)")
 set(PRIME_LVGL_DIR "${PRIME_DEPS_DIR}/lvgl" CACHE PATH "LVGL source tree")
 set(PRIME_EDK2_DIR "${PRIME_REF_DIR}/edk2-stable202611" CACHE PATH "EDK2 tree (only MdePkg/Include is used)")
 set(PRIME_SDL_DIR "${PRIME_DEPS_DIR}/SDL" CACHE PATH "SDL3 source tree")
@@ -73,6 +73,7 @@ set(PRIME_FREETYPE_DIR "${PRIME_DEPS_DIR}/freetype" CACHE PATH "FreeType source 
 set(PRIME_UNIFONT_DIR "${PRIME_REF_DIR}/unifont-18.0.01" CACHE PATH "GNU Unifont source release")
 set(PRIME_UNIFONT_VERSION "18.0.01" CACHE STRING "GNU Unifont version")
 set(PRIME_NOTO_CJK_FONT "${PRIME_REF_DIR}/NotoSansCJK.ttc" CACHE FILEPATH "Noto Sans CJK Super OTC (optional; staged as fonts/NotoSansCJK.ttc)")
+set(PRIME_YY_THUNKS_DIR "${PRIME_REF_DIR}/YY-Thunks-1.2.3" CACHE PATH "YY-Thunks Lib package (PrimeTsf.dll on Windows 7)")
 set(PRIME_RIME_WUBI_DIR "${PRIME_DEPS_DIR}/rime-wubi" CACHE PATH "rime-wubi checkout (wubi86 table)")
 set(PRIME_RIME_LUNA_DIR "${PRIME_DEPS_DIR}/rime-luna-pinyin" CACHE PATH "rime-luna-pinyin checkout (Pinyin readings)")
 set(PRIME_RIME_ESSAY_DIR "${PRIME_DEPS_DIR}/rime-essay" CACHE PATH "rime-essay checkout (vocabulary, Traditional)")
@@ -428,6 +429,10 @@ else()
 endif()
 if(PRIME_DESKTOP)
   list(APPEND _stage_files "licenses/SDL-zlib.txt|${PRIME_SDL_DIR}/LICENSE.txt")
+endif()
+# Linked into the x86 / x64 PrimeTsf.dll (platform/tsf/CMakeLists.txt).
+if(PRIME_WINDOWS_IME)
+  list(APPEND _stage_files "licenses/YY-Thunks-MIT.txt|${PRIME_YY_THUNKS_DIR}/LICENSE")
 endif()
 # Methods sharing upstream data list the same license file.
 list(REMOVE_DUPLICATES _stage_files)
