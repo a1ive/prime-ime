@@ -151,6 +151,7 @@ add_library(prime STATIC
   engines/japanese/japanese.c
   engines/japanese/kkc.c
   engines/japanese/romaji.c
+  engines/hangul/hangul.c
   engines/table/table.c)
 target_include_directories(prime PUBLIC include PRIVATE core)
 prime_warnings(prime)
@@ -390,6 +391,7 @@ include(cmake/traditional.cmake)
 
 set(_stage_files
   ${_dict_stage_files}
+  "methods/hangul2.ini|${CMAKE_SOURCE_DIR}/methods/hangul/hangul2.ini"
   "prime.ini|${CMAKE_SOURCE_DIR}/data/prime.ini"
   "notepad.ini|${CMAKE_SOURCE_DIR}/data/notepad.ini"
   "layouts/ansi.ini|${CMAKE_SOURCE_DIR}/data/layouts/ansi.ini"
@@ -551,6 +553,9 @@ if(PRIME_DESKTOP)
       COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method wubi86
               --cases "${CMAKE_SOURCE_DIR}/tests/harness/wubi86.txt")
   endif()
+  add_test(NAME harness_hangul2
+    COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method hangul2
+            --cases "${CMAKE_SOURCE_DIR}/tests/harness/hangul2.txt")
   foreach(_m cangjie5 quick5 jyutping bopomofo)
     string(TOUPPER "${_m}" _M)
     string(REGEX REPLACE "[0-9]+$" "" _M "${_M}")

@@ -309,8 +309,9 @@ static void test_keymap(void)
 
     prime_keymap_load_default(&km, "sdl");
     prime_keymap_describe(&km, PRIME_ACTION_IME_TOGGLE, desc, sizeof(desc));
-    CHECK_STR(desc, "Zenkaku, F12");
+    CHECK_STR(desc, "Zenkaku, Hangul, F12");
     CHECK(lookup(&km, PRIME_KEY_ZENKAKU_HANKAKU, 0, 0) == PRIME_ACTION_IME_TOGGLE);
+    CHECK(lookup(&km, PRIME_KEY_HANGUL, 0, 0) == PRIME_ACTION_IME_TOGGLE);
     CHECK(lookup(&km, PRIME_KEY_MUHENKAN, 0, 0) == PRIME_ACTION_TO_KATAKANA);
     CHECK(lookup(&km, PRIME_KEY_HENKAN, 0, 0) == PRIME_ACTION_CONVERT);
 
@@ -936,6 +937,7 @@ int main(void)
     RUN(test_ime);
     RUN(test_phonetic);
     RUN(test_japanese);
+    RUN(test_hangul);
     RUN(test_learning);
     RUN(test_protocol);
     RUN(test_textbuf);

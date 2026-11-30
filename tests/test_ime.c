@@ -1919,3 +1919,182 @@ void test_learning(void)
     free(tdict);
     free(pdict);
 }
+
+/* ------------------------------------------------------------- hangul */
+
+static char *read_source(const char *rel, size_t *len)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", PRIME_SOURCE_DIR, rel);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc((size_t)n + 1);
+    *len = fread(buf, 1, (size_t)n, f);
+    buf[*len] = '\0';
+    fclose(f);
+    return buf;
+}
+
+/* Two-set keys of each modern initial, medial and final (final 0: none). */
+static const char *const hg_initial[19] = { "r", "R", "s", "e", "E", "f", "a", "q", "Q", "t",
+                                            "T", "d", "w", "W", "c", "z", "x", "v", "g" };
+static const char *const hg_medial[21] = { "k",  "o",  "i",  "O", "j", "p",  "u",
+                                           "P",  "h",  "hk", "ho", "hl", "y", "n",
+                                           "nj", "np", "nl", "b", "m", "ml", "l" };
+static const char *const hg_final[28] = { "",   "r",  "R",  "rt", "s",  "sw", "sg",
+                                          "e",  "f",  "fr", "fa", "fq", "ft", "fx",
+                                          "fv", "fg", "a",  "q",  "qt", "t",  "T",
+                                          "d",  "w",  "c",  "z",  "x",  "v",  "g" };
+
+static uint32_t hg_press(prime_context_t *ctx, const prime_keymap_t *km, prime_key_t key,
+                         uint32_t text, uint16_t mods)
+{
+    prime_key_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.key = (uint16_t)key;
+    ev.text = text;
+    ev.code = text >= 'A' && text <= 'Z' ? text + 32 : text;
+    ev.mods = mods;
+    prime_keymap_apply(km, &ev);
+    return t_key(ctx, &ev);
+}
+
+/* Every modern syllable from its keys, Backspace back to nothing one jamo
+ * per key, and the commit action. */
+static void test_hangul_syllables(prime_context_t *ctx, const prime_keymap_t *km)
+{
+    const uint32_t done = PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE;
+    unsigned bad = 0;
+    for (uint32_t l = 0; l < 19; ++l) {
+        for (uint32_t v = 0; v < 21; ++v) {
+            for (uint32_t t = 0; t < 28; ++t) {
+                char keys[16], want[8];
+                snprintf(keys, sizeof(keys), "%s%s%s", hg_initial[l], hg_medial[v],
+                         hg_final[t]);
+                want[prime_utf8_encode(0xac00u + (l * 21u + v) * 28u + t, want)] = '\0';
+                const char *out = run(ctx, km, keys);
+                bool ok = !out[0] && !strcmp(preedit(ctx), want);
+                for (size_t i = strlen(keys); ok && i > 0; --i) {
+                    uint32_t r = hg_press(ctx, km, PRIME_KEY_BACKSPACE, 0, 0);
+                    ok = r == done && !preedit(ctx)[0] == (i == 1);
+                }
+                ok = ok && hg_press(ctx, km, PRIME_KEY_BACKSPACE, 0, 0) == 0;
+                out = run(ctx, km, keys);
+                ok = ok && !out[0] && t_commit(ctx) == (done | PRIME_RESULT_COMMIT) &&
+                     !strcmp(t_taken(ctx), want) &&
+                     !preedit(ctx)[0];
+                if (!ok && !bad++)
+                    fprintf(stderr, "hangul: %s should make %s\n", keys, want);
+            }
+        }
+    }
+    CHECK(bad == 0);
+}
+
+void test_hangul(void)
+{
+    const uint32_t done = PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE;
+    int allocs = 0;
+    prime_host_t host = { &allocs, t_alloc, t_free, NULL, NULL, t_log };
+    prime_engine_t *e;
+    prime_context_t *ctx;
+    prime_keymap_t km;
+    size_t len;
+    char *ini = read_source("methods/hangul/hangul2.ini", &len);
+
+    CHECK(ini != NULL);
+    if (!ini)
+        return;
+    prime_keymap_load_default(&km, "sdl");
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    g_log[0] = '\0';
+    CHECK(prime_engine_add_method(e, ini, len, NULL, 0) == PRIME_OK);
+    CHECK_STR(g_log, ""); /* every option is valid */
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    t_enable(ctx, true);
+
+    test_hangul_syllables(ctx, &km);
+
+    /* Caps Lock does not change the jamo; Shift does. */
+    run(ctx, &km, "");
+    CHECK(hg_press(ctx, &km, PRIME_KEY_CHAR, 'R', PRIME_MOD_CAPS_LOCK) == done);
+    CHECK_STR(preedit(ctx), "ㄱ");
+    hg_press(ctx, &km, PRIME_KEY_CHAR, 'K', PRIME_MOD_CAPS_LOCK);
+    hg_press(ctx, &km, PRIME_KEY_CHAR, 'r', PRIME_MOD_CAPS_LOCK | PRIME_MOD_SHIFT);
+    CHECK_STR(preedit(ctx), "갂");
+
+    /* Enter commits the syllable and goes on to the application. */
+    run(ctx, &km, "gks");
+    CHECK(hg_press(ctx, &km, PRIME_KEY_ENTER, '\r', 0) ==
+          (PRIME_RESULT_COMMIT | PRIME_RESULT_UPDATE));
+    CHECK_STR(t_taken(ctx), "한");
+    CHECK_STR(preedit(ctx), "");
+    /* Turning the IME off commits it too. */
+    run(ctx, &km, "gks");
+    CHECK(t_enable(ctx, false) == (done | PRIME_RESULT_COMMIT | PRIME_RESULT_STATE));
+    CHECK_STR(t_taken(ctx), "한");
+    t_enable(ctx, true);
+    /* No candidates to select; reset discards. */
+    run(ctx, &km, "gks");
+    CHECK(t_select(ctx, 0) == T_ERROR);
+    CHECK(t_reset(ctx) == PRIME_RESULT_UPDATE);
+    CHECK_STR(preedit(ctx), "");
+    CHECK_STR(t_taken(ctx), "");
+
+    /* State another engine left in the shared union is ignored. */
+    memset(&ctx->u, 0xff, sizeof(ctx->u));
+    CHECK_STR(run(ctx, &km, "rk"), "");
+    CHECK_STR(preedit(ctx), "가");
+    prime_context_destroy(ctx);
+
+    /* Combinations come from the method file: doubled consonants from two
+     * presses, as in libhangul's default table. */
+    CHECK(prime_engine_add_method(e, S("[method]\nid=h2\nengine=hangul\n[hangul]\n"
+                                       "r = ㄱ\nk = ㅏ\ninitial.ㄱㄱ = ㄲ\nfinal.ㄱㄱ = ㄲ\n"),
+                                  NULL, 0) == PRIME_OK);
+    CHECK_STR(g_log, "");
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    CHECK(prime_context_set_method(ctx, prime_engine_find_method(e, "h2")) == PRIME_OK);
+    t_enable(ctx, true);
+    CHECK_STR(run(ctx, &km, "rr"), "");
+    CHECK_STR(preedit(ctx), "ㄲ");
+    CHECK_STR(run(ctx, &km, "rkrr"), "");
+    CHECK_STR(preedit(ctx), "갂");
+    CHECK_STR(run(ctx, &km, "rkrrk"), "각");
+    CHECK_STR(preedit(ctx), "가");
+    CHECK_STR(run(ctx, &km, "rkRk"), "가"); /* no R entry: Shift types ㄱ */
+    CHECK_STR(preedit(ctx), "가");
+    prime_context_destroy(ctx);
+
+    /* Invalid options are ignored (and logged). */
+    static const char *const bad[] = {
+        "a = ㄳ\n",             /* not an initial */
+        "a = 가\n",             /* not a jamo */
+        "a = ㄱㄴ\n",           /* two jamo */
+        "medial.ㅏㅏㅏ = ㅘ\n", /* three jamo */
+        "medial.ㄱㅏ = ㅘ\n",   /* not a vowel */
+        "final.ㄱㄸ = ㄳ\n",    /* ㄸ is not a final */
+        "initial.ㄸㄸ = ㄳ\n",  /* ㄸ cannot turn into a final */
+        "initial.ㄱㅏ = ㄲ\n",  /* not an initial */
+        "middle.ㅗㅏ = ㅘ\n",   /* unknown role */
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        char buf[128];
+        int n = snprintf(buf, sizeof(buf), "[method]\nid=bad%u\nengine=hangul\n[hangul]\n%s",
+                         (unsigned)i, bad[i]);
+        g_log[0] = '\0';
+        CHECK(prime_engine_add_method(e, buf, (size_t)n, NULL, 0) == PRIME_OK);
+        CHECK(strstr(g_log, "invalid option") != NULL);
+    }
+
+    /* A call that runs out of memory changes nothing (plan.md §6). */
+    check_atomic(e, &km, "dkssudgktpdy.rt{Backspace}k{Esc}gks{Enter}");
+
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    CHECK(allocs == 0);
+    free(ini);
+}

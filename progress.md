@@ -402,3 +402,34 @@ SDL 的 11 组 CTest 全部通过，共 46695 项主机检查；拼音整句评�
 - 斜体只用颜色表示；粗体是伪粗体，字符宽 1 像素，等宽对齐在粗体处会错开。
 - 表格最多 64 列，过宽时各列至少保留 4 个字符宽，可能超出可视宽度（被裁掉）。
 - 尚未在实机固件上测量建立预览的耗时。
+
+## M9（部分）：韩文两套式输入 — 完成（2026-11-30）
+
+| plan.md 条目 | 实现 |
+|---|---|
+| Composition Engine（§3.3） | `engines/hangul/hangul.c`（engine `hangul`，不需要词典）：一次组一个现代音节（U+AC00–D7A3），未成音节的字母以兼容字母（U+3131–3163）显示；状态是该音节每输入一个字母后的样子，放在 context 的 union 中（不额外分配内存） |
+| 方法文件 | `methods/hangul/hangul2.ini`（`hangul2`，한국어 두벌식，indicator 한）：`[hangul]` 中 `键 = 字母`（未单列的大写字母按小写处理），`initial. / medial. / final.<字母><字母> = <结果>` 定义组合；新增键盘或组合规则只改 ini |
+| 组字规则 | 元音后的辅音成为收音；收音后接元音时移到下一音节（각 + ㅏ → 가가），两键组成的双收音只移走后一半（닭 + ㅏ → 달가）；不能作收音的 ㄸ ㅃ ㅉ、不能组合的字母开始新音节；两个辅音组成单独的双收音（ㄱ + ㅅ → ㄳ，再接元音 → ㄱ사）；Backspace 每次删一个字母 |
+| 其他按键 | 组字中输入不属于键盘的字符：先提交音节再输出该字符；Esc 提交；Enter、方向键、Tab、Ctrl 组合键等先提交，按键再交给应用；Caps Lock 不影响字母（只看 Shift） |
+| 按键 | 默认 keymap 的 `ime_toggle` 加上 `Hangul`（SDL 的 LANG1；`ansi`、`de`、`fr`、`uk` 布局同步） |
+| 配置 | `prime.ini` `[ime] methods` 末尾加入 `hangul2` |
+
+### 验证
+
+- 主机单元测试新增 `test_hangul`：11172 个现代音节逐个按键输入、逐字母 Backspace 回到空、提交动作；Caps Lock 与 Shift；Enter 提交并交给应用；关闭 IME 时提交；无候选、重置；union 中残留其他引擎的状态；方法文件中自定义的组合（libhangul 默认表的 ㄱㄱ = ㄲ）；9 种无效选项被忽略并记录；每一键在每次内存分配失败时的原子性（plan.md §6）。共 137886 项通过。
+- 新增 `tests/harness/hangul2.txt`（69 例：안녕하세요、收音移动与双收音拆分、复合元音、单独字母、Backspace、标点 / Esc / 方向键 / F12 / Ctrl 组合键）；SDL 的 12 组 CTest 全部通过。
+- `uefi-x64`、`uefi-aa64`、`win-x64`、`win-x86` 构建无警告。
+- QEMU x64（`--set ime.methods=hangul2`）：Keyboard Inspector 中输入 `dkssudgktpdy gksrmf` + Shift+R `kcl`，得到「안녕하세요 한글까」，preedit 为 [치]，Unifont 正常显示谚文音节和兼容字母；OVMF 不报告 Shift 状态时，大写字符本身足以区分 ㄲ。
+
+### 与 plan.md 的差异 / 实现决定
+
+- 引擎目录为 `engines/hangul/`，而不是 plan.md 目录树中的 `engines/composition/`：日文罗马字已在 `engines/japanese/romaji.c`，两者的状态机没有可以共用的部分。
+- 没有移植 libhangul（LGPL-2.1，不能静态链接进 MPL 的 EFI 二进制）：按 Unicode 的音节公式和两套式的规则重写，只把 libhangul 的行为作参考。默认组合表采用 Windows 韩文 IME 的习惯（双辅音用 Shift，ㄱㄱ 不组合）；libhangul 的默认表另外组合 ㄱㄱ、ㄷㄷ、ㅂㅂ、ㅅㅅ、ㅈㅈ，可在 ini 中加上。
+- 只支持现代字母：Unifont 和 LVGL 不能对古谚文的组合字母序列做字形组合；三套式、罗马字键盘未做。
+
+### 未完成 / 已知限制
+
+- 汉字转换（한자 键、hanja 词典）未做。
+- Windows TSF 没有韩语 profile：`VK_HANGUL` / `VK_HANJA` 与 `VK_KANA` / `VK_KANJI` 同值，需要按 profile 区分后再加。
+- 固件丢弃 한/영 键，UEFI 下仍用 F12 开关、F11 切换方法。
+- 两套式按 US 键位定义；在非 QWERTY 布局（`de`、`fr`）上按的是该布局的字符，不是 US 键位。

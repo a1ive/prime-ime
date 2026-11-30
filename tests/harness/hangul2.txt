@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: MPL-2.0
+# Korean two-set (dubeolsik) Hangul: OUTPUT | PREEDIT.
+gksrmf -> 한 | 글
+gksrmf. -> 한글.
+dkssudgktpdy -> 안녕하세 | 요
+dkssudgktpdy. -> 안녕하세요.
+# Shift types the doubled consonants and ㅒ ㅖ; other shifted letters type
+# the plain jamo.
+Rkcl -> 까 | 치
+tkTdl -> 샀 | 이
+dlfRk -> 일 | 까
+dO -> | 얘
+Gks -> | 한
+
+# A final moves to the next syllable when a vowel follows.
+rkrk -> 가 | 가
+dkdh -> 아 | 오
+# A final made of two consonants gives up only its second half.
+ekfr -> | 닭
+ekfrk -> 달 | 가
+dlfrdj -> 읽 | 어
+dkssk -> 안 | 나
+# A consonant that cannot be a final (ㄸ ㅃ ㅉ) starts the next syllable.
+rkE -> 가 | ㄸ
+rkEk -> 가 | 따
+# Finals that do not combine.
+rkrr -> 각 | ㄱ
+dkdg -> 앙 | ㅎ
+ekfrr -> 닭 | ㄱ
+
+# Compound vowels.
+dhk -> | 와
+dho -> | 왜
+dhl -> | 외
+dnj -> | 워
+dnp -> | 웨
+dnl -> | 위
+dml -> | 의
+dnjs -> | 원
+# Vowels that do not combine.
+dkk -> 아 | ㅏ
+dhh -> 오 | ㅗ
+
+# Lone jamo.
+r -> | ㄱ
+k -> | ㅏ
+kk -> ㅏ | ㅏ
+hk -> | ㅘ
+rr -> ㄱ | ㄱ
+ks -> ㅏ | ㄴ
+ksk -> ㅏ | 나
+# Two consonants make a lone final cluster, which a vowel splits again.
+rt -> | ㄳ
+rtk -> ㄱ | 사
+fr -> | ㄺ
+qt -> | ㅄ
+qtk -> ㅂ | 사
+rtr -> ㄳ | ㄱ
+
+# Backspace removes the last jamo typed.
+gks{Backspace} -> | 하
+gks{Backspace}{Backspace} -> | ㅎ
+gks{Backspace}{Backspace}{Backspace} -> |
+gks{Backspace}{Backspace}{Backspace}{Backspace} -> |
+gksrmf{Backspace}{Backspace}{Backspace}{Backspace} -> |
+dhk{Backspace} -> | 오
+dhks{Backspace}{Backspace} -> | 오
+ekfr{Backspace} -> | 달
+ekfrk{Backspace} -> 달 | ㄱ
+ekfrk{Backspace}{Backspace} -> 달 |
+rt{Backspace} -> | ㄱ
+rt{Backspace}k -> | 가
+rkRk{Backspace}{Backspace} -> 가 |
+rkrk{Backspace}{Backspace}{Backspace} -> |
+
+# Other keys end the syllable; characters are typed after it.
+gks rk1 -> 한 가1
+gks1 -> 한1
+gks. -> 한.
+gks?rk -> 한? | 가
+gks{Esc} -> 한
+gks{Left}rk -> 한 | 가
+gks{Tab}rk -> 한 | 가
+gks{F12}rk -> 한rk
+gks{Ctrl+a}rk -> 한 | 가
+# Keys that type no jamo pass through when not composing.
+1 -> 1
+,. -> ,.
+{Backspace} -> |

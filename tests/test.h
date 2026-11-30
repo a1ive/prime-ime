@@ -31,6 +31,7 @@ void test_dict(void);
 void test_ime(void);
 void test_phonetic(void);
 void test_japanese(void);
+void test_hangul(void);
 void test_learning(void);
 void test_markdown(void);
 void test_protocol(void);

@@ -29,7 +29,7 @@ static int hexval(char c)
 
 /* An INI key naming one printable ASCII key: the character itself or U+XX
  * (for ; # [ = which cannot start an INI line). */
-static bool ascii_key(prime_span_t key, uint32_t *out)
+bool prime_ascii_key(prime_span_t key, uint32_t *out)
 {
     uint32_t k;
 
@@ -54,7 +54,7 @@ static bool ascii_key(prime_span_t key, uint32_t *out)
 bool prime_display_parse(prime_display_t *d, prime_span_t key, prime_span_t value)
 {
     uint32_t k;
-    if (!ascii_key(key, &k) || value.len == 0 || value.len > PRIME_DISPLAY_MAX)
+    if (!prime_ascii_key(key, &k) || value.len == 0 || value.len > PRIME_DISPLAY_MAX)
         return false;
     for (size_t i = 0; i < value.len;) {
         uint32_t cp;
@@ -92,7 +92,7 @@ bool prime_punct_parse(prime_punct_t *p, prime_span_t key, prime_span_t value)
 {
     uint32_t k;
 
-    if (!ascii_key(key, &k))
+    if (!prime_ascii_key(key, &k))
         return false;
 
     /* Value: one or two outputs separated by spaces. */

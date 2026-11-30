@@ -9,6 +9,7 @@ static const prime_engine_class_t *const engine_classes[] = {
     &prime_table_engine_class,
     &prime_phonetic_engine_class,
     &prime_japanese_engine_class,
+    &prime_hangul_engine_class,
 };
 
 /* ----------------------------------------------------------- helpers */

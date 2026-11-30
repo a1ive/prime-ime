@@ -64,6 +64,9 @@ typedef struct prime_display {
 } prime_display_t;
 
 bool prime_display_parse(prime_display_t *d, prime_span_t key, prime_span_t value);
+/* An INI key naming one printable ASCII key (0x21..0x7e): the character
+ * itself or U+XX (for ; # [ = which cannot start an INI line). */
+bool prime_ascii_key(prime_span_t key, uint32_t *out);
 /* Write the display form of input s[0..n) to out; returns the bytes written.
  * Stops before a key whose text would not fit. */
 size_t prime_display_map(const prime_display_t *d, const char *s, size_t n, char *out,
@@ -140,6 +143,7 @@ typedef struct prime_engine_class {
 extern const prime_engine_class_t prime_table_engine_class;
 extern const prime_engine_class_t prime_phonetic_engine_class;
 extern const prime_engine_class_t prime_japanese_engine_class;
+extern const prime_engine_class_t prime_hangul_engine_class;
 
 struct prime_method {
     prime_engine_t *engine;
@@ -192,6 +196,14 @@ typedef struct prime_cand {
     uint32_t node;        /* dictionary node (completions), PRIME_DICT_NODE_NONE */
 } prime_cand_t;
 
+/* Hangul engine: the syllable after each jamo typed into it (Backspace
+ * pops one): initial, medial, final as compatibility jamo - U+3130, 0 =
+ * none. Meaningful only while the preedit is not empty. */
+typedef struct prime_hangul_state {
+    uint8_t steps[8][3];
+    uint32_t depth;
+} prime_hangul_state_t;
+
 struct prime_context {
     prime_engine_t *engine;
     prime_method_t *method;
@@ -232,6 +244,7 @@ struct prime_context {
             uint32_t input_len;  /* bytes */
             uint32_t input_syms; /* code points */
         } table;
+        prime_hangul_state_t hangul;
     } u;
 };
 

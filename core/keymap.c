@@ -563,7 +563,7 @@ static const char default_ini[] =
     "0x38 = / ?\n"
     "\n"
     "[keymap]\n"
-    "ime_toggle       = Zenkaku, F12\n"
+    "ime_toggle       = Zenkaku, Hangul, F12\n"
     "method_next      = F11\n"
     "to_hiragana      = F6\n"
     "to_katakana      = F7, Muhenkan\n"
