@@ -41,6 +41,9 @@ struct Profile {
     const wchar_t *description;
     const char *key; /* [windows] key with its method list */
     const char *methods; /* default method list */
+    const wchar_t *on;   /* indicator when on and the method has none */
+    const wchar_t *off;  /* indicator when off */
+    const wchar_t *direct; /* method menu entry that turns the IME off */
 };
 extern const Profile kProfiles[];
 extern const int kProfileCount;

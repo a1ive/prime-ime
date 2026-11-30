@@ -196,10 +196,12 @@ HRESULT TextService::StartComposition(TfEditCookie ec, ITfContext *pic)
         FAILED(pic->QueryInterface(IID_ITfContextComposition, cc.put_void())))
         return E_FAIL;
     ITfComposition *comp = nullptr;
-    if (FAILED(cc->StartComposition(ec, range.get(), static_cast<ITfCompositionSink *>(this),
-                                    &comp)) ||
-        !comp)
+    HRESULT hr = cc->StartComposition(ec, range.get(), static_cast<ITfCompositionSink *>(this),
+                                      &comp);
+    if (FAILED(hr) || !comp) {
+        Log("StartComposition refused (%08lx)", (unsigned long)hr);
         return E_FAIL; /* the application refused it */
+    }
     composition_ = comp;
     comp_context_ = pic;
     pic->AddRef();
@@ -222,12 +224,12 @@ void TextService::SetAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *range
     prop->SetValue(ec, range, &v);
 }
 
-static void SetCaret(TfEditCookie ec, ITfContext *pic, ITfRange *range)
+static void SetCaret(TfEditCookie ec, ITfContext *pic, ITfRange *range, bool interim = false)
 {
     TF_SELECTION sel;
     sel.range = range;
     sel.style.ase = TF_AE_NONE;
-    sel.style.fInterimChar = FALSE;
+    sel.style.fInterimChar = interim;
     pic->SetSelection(ec, 1, &sel);
 }
 
@@ -333,6 +335,7 @@ HRESULT TextService::Sync(TfEditCookie ec, ITfContext *pic)
         }
     }
 
+    bool korean = profile_ >= 0 && PRIMARYLANGID(kProfiles[profile_].lang) == LANG_KOREAN;
     /* 1. Commit text, in place of the composition or at the selection. */
     if (commit_bytes) {
         bool ok = false;
@@ -383,7 +386,12 @@ HRESULT TextService::Sync(TfEditCookie ec, ITfContext *pic)
                 SetAttribute(ec, pic, r.get(), seg[i].attr);
             }
             Ref<ITfRange> caret;
-            if (SUCCEEDED(range->Clone(caret.put()))) {
+            if (korean) {
+                /* Korean composes one syllable, selected as an interim
+                 * character (block caret). With a plain caret after it,
+                 * IMM applications (CUAS) end the composition at once. */
+                SetCaret(ec, pic, range.get(), true);
+            } else if (SUCCEEDED(range->Clone(caret.put()))) {
                 LONG moved;
                 caret->Collapse(ec, TF_ANCHOR_START);
                 caret->ShiftEnd(ec, cursor, &moved, nullptr);

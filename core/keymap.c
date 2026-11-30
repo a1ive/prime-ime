@@ -604,7 +604,7 @@ static const char default_ini[] =
     "; Windows (PrimeTsf.dll): F11 / F12 belong to applications (full screen,\n"
     "; developer tools). A tap on Shift also toggles the IME there.\n"
     "[keymap.windows]\n"
-    "ime_toggle       = Zenkaku, Ctrl+Space\n"
+    "ime_toggle       = Zenkaku, Hangul, Ctrl+Space\n"
     "method_next      = Ctrl+Shift+Space\n";
 
 const char *prime_keymap_default_ini(void)

@@ -781,6 +781,21 @@ static void test_win32_translate(void)
     CHECK(win32_key(0x1c, 0, false, ks, &ev) && ev.key == PRIME_KEY_HENKAN);
     CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_CONVERT);
     CHECK(win32_key(0x1d, 0, false, ks, &ev) && ev.key == PRIME_KEY_MUHENKAN);
+    CHECK(win32_key(0x15, 0, false, ks, &ev) && ev.key == PRIME_KEY_KATAKANA_HIRAGANA);
+
+    /* Korean profile: the same VKs are 한/영 (also Right Alt, so Alt is
+     * held) and 한자. */
+    prime_win32_key_t kr = { 0x15, 0x38, true, false, ks, 0, true };
+    ks[0x12] = ks[0xa5] = 0x80;
+    CHECK(prime_win32_translate_key(&kr, &ev) && ev.key == PRIME_KEY_HANGUL && ev.mods == 0);
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_IME_TOGGLE);
+    ks[0x12] = ks[0xa5] = 0;
+    kr.vk = 0x19;
+    CHECK(prime_win32_translate_key(&kr, &ev) && ev.key == PRIME_KEY_HANJA);
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_NONE);
+    kr.vk = 'A';
+    kr.text = 'a';
+    CHECK(prime_win32_translate_key(&kr, &ev) && ev.key == PRIME_KEY_CHAR && ev.text == 'a');
 
     /* Navigation: extended keys, or the keypad with Num Lock off. */
     ks[0x10] = 0x80;

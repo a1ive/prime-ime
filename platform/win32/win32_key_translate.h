@@ -23,6 +23,9 @@ typedef struct prime_win32_key {
     bool repeat;              /* bit 30 of the LPARAM (key was already down) */
     const uint8_t *key_state; /* 256 bytes, GetKeyboardState() */
     uint32_t text;            /* code point the key types, 0 if none */
+    /* A Korean profile is active: VK 0x15 / 0x19 are 한/영 (VK_HANGUL, also
+     * Right Alt on Korean layouts) and 한자 (VK_HANJA), not Kana / Kanji. */
+    bool korean;
 } prime_win32_key_t;
 
 /* Returns false for keys PRIME has no use for (dead keys, unknown VKs). */

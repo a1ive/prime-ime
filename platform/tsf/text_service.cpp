@@ -307,8 +307,7 @@ void TextService::ToggleEnabled()
 void TextService::GetUiState(UiState *ui)
 {
     memset(ui, 0, sizeof(*ui));
-    bool japanese = profile_ >= 0 &&
-                    PRIMARYLANGID(kProfiles[profile_].lang) == LANG_JAPANESE;
+    const Profile &p = kProfiles[profile_ >= 0 ? profile_ : 0];
     prime_method_info_t info = {};
     {
         CoreGuard g;
@@ -327,11 +326,11 @@ void TextService::GetUiState(UiState *ui)
     if (!ui->ready)
         lstrcpynW(ui->indicator, L"!", 8);
     else if (!ui->enabled)
-        lstrcpynW(ui->indicator, japanese ? L"A" : L"英", 8);
+        lstrcpynW(ui->indicator, p.off, 8);
     else if (info.indicator && w.assign_utf8(info.indicator, strlen(info.indicator)))
         lstrcpynW(ui->indicator, w.data, 8);
     else
-        lstrcpynW(ui->indicator, japanese ? L"あ" : L"中", 8);
+        lstrcpynW(ui->indicator, p.on, 8);
 }
 
 void TextService::ShowMethodMenu(POINT pt)
@@ -359,9 +358,7 @@ void TextService::ShowMethodMenu(POINT pt)
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (current == PRIME_METHOD_NONE ? MF_CHECKED : 0), 1,
-                profile_ >= 0 && PRIMARYLANGID(kProfiles[profile_].lang) == LANG_JAPANESE
-                    ? L"直接入力"
-                    : L"英文");
+                kProfiles[profile_ >= 0 ? profile_ : 0].direct);
     int cmd = (int)TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x,
                                     pt.y, owner, nullptr);
     DestroyMenu(menu);
@@ -467,7 +464,9 @@ bool TextService::ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp)
     if (!GetKeyboardState(ks))
         return false;
     UINT scan = (UINT)(lp >> 16) & 0xff;
-    prime_win32_key_t key = { vk, scan, ((lp >> 24) & 1) != 0, repeat, ks, KeyText(vk, scan, ks) };
+    bool korean = profile_ >= 0 && PRIMARYLANGID(kProfiles[profile_].lang) == LANG_KOREAN;
+    prime_win32_key_t key = { vk, scan, ((lp >> 24) & 1) != 0, repeat, ks, KeyText(vk, scan, ks),
+                              korean };
     prime_key_event_t ev;
     if (!prime_win32_translate_key(&key, &ev))
         return false;

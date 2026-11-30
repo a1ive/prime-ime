@@ -408,7 +408,7 @@ SDL 的 11 组 CTest 全部通过，共 46695 项主机检查；拼音整句评�
 | plan.md 条目 | 实现 |
 |---|---|
 | Composition Engine（§3.3） | `engines/hangul/hangul.c`（engine `hangul`，不需要词典）：一次组一个现代音节（U+AC00–D7A3），未成音节的字母以兼容字母（U+3131–3163）显示；状态是该音节每输入一个字母后的样子，放在 context 的 union 中（不额外分配内存） |
-| 方法文件 | `methods/hangul/hangul2.ini`（`hangul2`，한국어 두벌식，indicator 한）：`[hangul]` 中 `键 = 字母`（未单列的大写字母按小写处理），`initial. / medial. / final.<字母><字母> = <结果>` 定义组合；新增键盘或组合规则只改 ini |
+| 方法文件 | `methods/hangul/hangul2.ini`（`hangul2`，한국어 두벌식，indicator 가）：`[hangul]` 中 `键 = 字母`（未单列的大写字母按小写处理），`initial. / medial. / final.<字母><字母> = <结果>` 定义组合；新增键盘或组合规则只改 ini |
 | 组字规则 | 元音后的辅音成为收音；收音后接元音时移到下一音节（각 + ㅏ → 가가），两键组成的双收音只移走后一半（닭 + ㅏ → 달가）；不能作收音的 ㄸ ㅃ ㅉ、不能组合的字母开始新音节；两个辅音组成单独的双收音（ㄱ + ㅅ → ㄳ，再接元音 → ㄱ사）；Backspace 每次删一个字母 |
 | 其他按键 | 组字中输入不属于键盘的字符：先提交音节再输出该字符；Esc 提交；Enter、方向键、Tab、Ctrl 组合键等先提交，按键再交给应用；Caps Lock 不影响字母（只看 Shift） |
 | 按键 | 默认 keymap 的 `ime_toggle` 加上 `Hangul`（SDL 的 LANG1；`ansi`、`de`、`fr`、`uk` 布局同步） |
@@ -430,6 +430,29 @@ SDL 的 11 组 CTest 全部通过，共 46695 项主机检查；拼音整句评�
 ### 未完成 / 已知限制
 
 - 汉字转换（한자 键、hanja 词典）未做。
-- Windows TSF 没有韩语 profile：`VK_HANGUL` / `VK_HANJA` 与 `VK_KANA` / `VK_KANJI` 同值，需要按 profile 区分后再加。
 - 固件丢弃 한/영 键，UEFI 下仍用 F12 开关、F11 切换方法。
 - 两套式按 US 键位定义；在非 QWERTY 布局（`de`、`fr`）上按的是该布局的字符，不是 US 键位。
+
+## M10：Windows TSF 韩语 profile — 完成（2026-11-30）
+
+| 条目 | 实现 |
+|---|---|
+| Profile | `platform/tsf/dll.cpp` 新增 `ko_KR`（LANG_KOREAN，「PRIME 한국어 입력기」，默认方法 `hangul2`）；`prime.ini` `[windows] ko_KR = hangul2` |
+| 按键 | `prime_win32_key_t.korean`：韩语 profile 下 VK 0x15 / 0x19 译为 `PRIME_KEY_HANGUL` / `PRIME_KEY_HANJA`（与 `VK_KANA` / `VK_KANJI` 同值，其他 profile 不变），忽略修饰键（韩文布局的右 Alt 也产生 0x15）；`[keymap.windows]` 的 `ime_toggle` 加上 `Hangul`（`ansi`、`de`、`fr`、`uk`、`jis109` 同步）。한자 键暂无动作：组字中按下时提交音节 |
+| 组字 | 韩语 profile 下把整个组字音节设为 interim character 选区（`fInterimChar`，块状光标）；否则 IMM 程序（经 CUAS，如 Notepad3）会在每次更新后立即结束组字，每个字母单独上屏 |
+| 指示 | `Profile` 增加开 / 关时的指示文字和菜单中「关闭」项的名称（取代按日语特判）：韩语为 가 / A / 영문；`hangul2.ini` 的 indicator 改为 가（Windows 韩文 IME 的习惯） |
+
+### 验证
+
+- 主机单元测试：韩语 profile 下 0x15（带右 Alt）→ Hangul → `ime_toggle`、0x19 → Hanja（无动作）、字母不受影响；非韩语 profile 下 0x15 仍是假名键。SDL 的 12 组 CTest 全部通过。
+- `win-x64`、`win-x86`、`win-arm64`、`uefi-x64` 构建无警告。
+- 安装后（用户语言列表加入 ko-KR，只含 PRIME 的韩语 TIP）：
+  - Notepad3（Scintilla，经 CUAS）：`dkssudgktpdy` + 空格 + `ekfrk` 得到「안녕하세요 달가」，Shift+R、Backspace 逐字母删除、`.` 先提交再输出、Enter 提交并换行；`SendInput` 发送 VK 0x15 开关 IME（关闭时输出 `rk`，再按打开后得到 가）。修正 interim character 之前，日志显示每次 edit session 中组字都被应用结束。
+  - Word：同样输入正常，组字为块状光标，没有被应用结束的组字。
+
+### 未完成 / 已知限制
+
+- 汉字转换（한자 键）未做。
+- 没有写 `GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION`（韩文 / 英文模式只通过 OPENCLOSE 表示）；依赖转换模式的程序可能显示不一致。
+- Word 打开文档时把 OPENCLOSE 设为关闭，且会按文档语言自动切换键盘（中文文档切到微软拼音）：需按 Shift / 한/영 打开，或关闭 Word 的「自动切换键盘以匹配周围文字的语言」。
+- 只实测了 Notepad3 和 Word（x64）；32 位程序、浏览器、UWP 应用未测。实体 한/영 键（扫描码 0xF2）和右 Alt 是否产生 VK 0x15 取决于键盘驱动的类型设置，未在韩文键盘上测试。

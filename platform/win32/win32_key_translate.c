@@ -5,7 +5,7 @@
 enum {
     VK_BACK = 0x08, VK_TAB = 0x09, VK_RETURN = 0x0d,
     VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_PAUSE = 0x13, VK_CAPITAL = 0x14,
-    VK_KANA = 0x15, VK_KANJI = 0x19, VK_ESCAPE = 0x1b, VK_CONVERT = 0x1c, VK_NONCONVERT = 0x1d,
+    VK_KANA = 0x15 /* VK_HANGUL */, VK_KANJI = 0x19 /* VK_HANJA */, VK_ESCAPE = 0x1b, VK_CONVERT = 0x1c, VK_NONCONVERT = 0x1d,
     VK_SPACE = 0x20, VK_PRIOR = 0x21, VK_NEXT = 0x22, VK_END = 0x23, VK_HOME = 0x24,
     VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28,
     VK_SNAPSHOT = 0x2c, VK_INSERT = 0x2d, VK_DELETE = 0x2e,
@@ -148,8 +148,12 @@ bool prime_win32_translate_key(const prime_win32_key_t *k, prime_key_event_t *ev
 
     prime_key_t key = special_key(k->vk);
     uint32_t ch = 0;
+    if (k->korean && k->vk == VK_KANA)
+        key = PRIME_KEY_HANGUL;
+    else if (k->korean && k->vk == VK_KANJI)
+        key = PRIME_KEY_HANJA;
     if (key == PRIME_KEY_ZENKAKU_HANKAKU || key == PRIME_KEY_KATAKANA_HIRAGANA ||
-        key == PRIME_KEY_EISU) {
+        key == PRIME_KEY_EISU || key == PRIME_KEY_HANGUL || key == PRIME_KEY_HANJA) {
         /* Toggle keys: whatever modifier produced them (Alt+`). */
         mods &= PRIME_MOD_CAPS_LOCK | PRIME_MOD_NUM_LOCK | PRIME_MOD_SCROLL_LOCK;
     } else if (key == PRIME_KEY_SPACE) {

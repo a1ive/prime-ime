@@ -28,16 +28,19 @@ const GUID kAttrGuid[DA_COUNT] = {
 const Profile kProfiles[] = {
     { MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED),
       { 0xd8651622, 0x243f, 0x493a, { 0x8a, 0xe5, 0xcb, 0x39, 0xa1, 0xea, 0xda, 0x9b } },
-      L"PRIME 输入法", "zh_CN", "pinyin, wubi86" },
+      L"PRIME 输入法", "zh_CN", "pinyin, wubi86", L"中", L"英", L"英文" },
     { MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL),
       { 0x4d590aae, 0xadc9, 0x4448, { 0x91, 0x45, 0xb8, 0x4f, 0xe2, 0x27, 0x86, 0xd8 } },
-      L"PRIME 輸入法", "zh_TW", "bopomofo, cangjie5" },
+      L"PRIME 輸入法", "zh_TW", "bopomofo, cangjie5", L"中", L"英", L"英文" },
     { MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG),
       { 0xc9129062, 0x4664, 0x405b, { 0x8f, 0x12, 0xd1, 0xae, 0xb4, 0xc1, 0x75, 0x26 } },
-      L"PRIME 輸入法", "zh_HK", "jyutping, cangjie5, quick5" },
+      L"PRIME 輸入法", "zh_HK", "jyutping, cangjie5, quick5", L"中", L"英", L"英文" },
     { MAKELANGID(LANG_JAPANESE, SUBLANG_JAPANESE_JAPAN),
       { 0xf6c738b5, 0xc0a7, 0x4a12, { 0xb0, 0x77, 0x02, 0xa8, 0x3e, 0x62, 0x6a, 0x64 } },
-      L"PRIME 日本語入力", "ja_JP", "japanese" },
+      L"PRIME 日本語入力", "ja_JP", "japanese", L"あ", L"A", L"直接入力" },
+    { MAKELANGID(LANG_KOREAN, SUBLANG_KOREAN),
+      { 0xcdeadc3b, 0x2a6c, 0x478b, { 0xb7, 0xb1, 0x0b, 0xc9, 0x68, 0x06, 0x42, 0x21 } },
+      L"PRIME 한국어 입력기", "ko_KR", "hangul2", L"가", L"A", L"영문" },
 };
 const int kProfileCount = sizeof(kProfiles) / sizeof(kProfiles[0]);
 
