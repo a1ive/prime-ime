@@ -26,6 +26,10 @@ bool prime_uefi_has_files(void);
  */
 prime_status_t prime_uefi_read_file(const char *path, void **data, size_t *size);
 void prime_uefi_free_file(void *data);
+/* Random access (prime_platform_file_open): an open file and its size. */
+prime_status_t prime_uefi_open_file(const char *path, EFI_FILE_PROTOCOL **file, uint64_t *size);
+/* Exactly len bytes at offset; PRIME_E_IO on errors and short reads. */
+prime_status_t prime_uefi_read_at(EFI_FILE_PROTOCOL *file, uint64_t offset, void *buf, size_t len);
 /* Write in place, then set the size (the directory is created if needed). */
 prime_status_t prime_uefi_write_file(const char *path, const void *data, size_t size);
 /*

@@ -14,7 +14,7 @@
 - M5（EFI Protocol）：`EFI_PRIME_PROTOCOL`（`protocol/prime_protocol.h`）、驱动 PrimeDxe.efi（多个应用共享已加载的词典）、客户端（找到常驻驱动 → 从应用目录加载 PrimeDxe.efi → 进程内引擎，三种方式走同一套协议代码）；用户词典与学习（默认关闭，写临时文件再改名，由驱动节流保存）。
 - M6（Markdown 预览）：MD4C 解析为文档树，用原生 LVGL 控件渲染（spangroup 段落、网格表格、代码块、列表、引用、提示块、脚注），Notepad 中 Ctrl+P 在原文与预览之间切换；Unifont 样式变通（标题放大、伪粗体、斜体用颜色）。
 - M10 第一步（Windows 输入法）：`PrimeTsf.dll`，TSF 文本服务（Win32 + GDI，约 290 KB，不依赖 LVGL / SDL3），词典只读映射、多进程共享；简体、繁体、香港、日语四个 profile。
-- M7 输入法部分（繁体中文、粤语）：倉頡五代、速成、粵拼、注音（大千键盘），词典按需加载，预编辑按 `[preedit]` 显示字根或注音符号。地区字形（FreeType + Noto）尚未开始。
+- M7（繁体中文、粤语与地区字形）：倉頡五代、速成、粵拼、注音（大千键盘），词典按需加载，预编辑按 `[preedit]` 显示字根或注音符号；FreeType 渲染 Noto Sans CJK Super OTC（按需读取文件、字形缓存），按输入法语言选择 SC / TC / HK / JP / KR 字形，Unifont 兜底缺字。
 
 ## 目录
 
@@ -27,7 +27,8 @@ engines/japanese/ 日语罗马字组合、带词性连接代价的 Viterbi 解�
 methods/          输入法配置（methods/<id>.ini），如 pinyin/pinyin.ini、wubi/wubi86.ini、cangjie/cangjie5.ini
 libc/             UEFI 精简 libc shim（mem*/str*/qsort/strto*/snprintf/setjmp/malloc）
 platform/         平台抽象：common（LVGL indev、日志、主循环）、uefi、sdl；win32（VK 翻译）、tsf（Windows 输入法 DLL）
-widgets/font/     Unifont 加载器（lv_font_t，含伪粗体）及 unifont*.bin 格式定义
+widgets/font/     字体：Unifont 加载器（含伪粗体）及 unifont*.bin 格式；FreeType 字体（prime_ftfont）、
+                  字体文件块缓存与 TTC 字面列表（prime_fontfile）、按 [font] 配置和地区组装字体（prime_fontset）
 widgets/markdown/ Markdown：MD4C → 文档树（prime_md.c，不依赖 LVGL）→ LVGL 控件（prime_markdown.c）
 widgets/textedit/ 编辑控件：gap buffer、文件编码转换、LVGL 绘制
 widgets/ime/      IME 前端：preedit、候选窗口
@@ -59,7 +60,10 @@ git submodule update --init          # deps/（Mozc 等仓库较大，submodule 
 
 ```powershell
 scripts/fetch-deps.ps1               # ref/：EDK2 MdePkg/Include 和 Unifont 18.0.01（已有则跳过）
+scripts/fetch-deps.ps1 -NotoCJK      # 另外下载 Noto Sans CJK 2.004 Super OTC（117 MB，可选）
 ```
+
+没有 `ref/NotoSansCJK.ttc` 时只部署 Unifont，应用照常运行；也可以用 `-DPRIME_NOTO_CJK_FONT=<文件>` 指定字体位置。
 
 然后构建：
 
@@ -105,6 +109,7 @@ dict/jyutping.dict    (rime-cantonese + essay-cantonese，ODbL-1.0，署名 CC-B
 dict/bopomofo.dict    (rime-luna-pinyin + rime-essay，繁体，LGPL-3.0)
 dict/japanese.dict, japanese-lite.dict  (Mozc OSS，含 IPAdic 和 Okinawa Dictionary 数据)
 fonts/unifont.bin, unifont_jp.bin
+fonts/NotoSansCJK.ttc (有 ref/NotoSansCJK.ttc 时；SIL OFL-1.1)
 licenses/
 ```
 
@@ -180,7 +185,7 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhonggu
 | Ctrl+G | 跳到行 |
 | Ctrl+P | Markdown 预览（只读；方向键、PageUp / PageDown、Space、Home / End 滚动，Esc 或 Ctrl+P 返回原文） |
 | F12 / F11 | IME 开关 / 下一个输入法（全拼 → 五笔86 → 日语 → 倉頡 → 速成 → 粵拼 → 注音） |
-| F4 / F5 | Keyboard Inspector 行 / 切换字体（unifont / unifont_jp） |
+| F4 / F5 | Keyboard Inspector 行 / 字形地区（自动 → SC → TC → HK → JP → KR → Unifont） |
 | Ctrl+Q | 退出（有未保存修改时先确认） |
 
 编码（UTF-8、UTF-8 BOM、UTF-16LE/BE）和换行符（LF / CRLF）在打开时识别，保存时保持不变。
@@ -220,11 +225,13 @@ python tools/qemu/qemu_smoke.py --copy tests/markdown/sample.md --app "Notepad.e
 |---|---|
 | F12 | IME 开关 |
 | F11 | 下一个输入法（`prime.ini` 的 `[ime] methods`） |
-| F2 | 切换 `unifont.bin` / `unifont_jp.bin` |
+| F2 | 字形地区（自动 → SC → TC → HK → JP → KR → Unifont） |
 | Ctrl+Q | 退出 |
 
 按键先交给 IME（`prime_context_t`），未被消费的按键再交给底部的文本框；上屏文字插入文本框，下面一行显示 preedit 和当前候选页（正式的候选窗口在 M2 的 Notepad 中实现）。
 
 ## 许可证
 
-代码主体采用 [MPL-2.0](LICENSES/MPL-2.0.txt)；静态库的公开 API 头文件（`include/`）和 EFI Protocol 定义（M5 的 `protocol/prime_protocol.h`）采用 [BSD-2-Clause](LICENSES/BSD-2-Clause.txt)，以便任何许可证的代码（固件、GRUB、闭源应用）调用。划分见 [LICENSE](LICENSE)，每个文件以 SPDX 标识声明。词典、码表、字体等数据作为独立文件分发，各自保留上游许可证；`unifont*.bin` 以 SIL OFL-1.1 分发；`wubi86.dict` 由 rime-wubi 编译、`pinyin.dict` 由 rime-luna-pinyin 与 rime-essay 编译（经 OpenCC t2s 转换，Apache-2.0），按 LGPL-3.0 分发，对应源码为 `tools/dictgen`、`tools/dicttool` 及词典 INFO 段记录的上游版本（`dicttool info`）。许可证随部署目录 `licenses/` 提供。
+代码主体采用 [MPL-2.0](LICENSES/MPL-2.0.txt)；静态库的公开 API 头文件（`include/`）和 EFI Protocol 定义（M5 的 `protocol/prime_protocol.h`）采用 [BSD-2-Clause](LICENSES/BSD-2-Clause.txt)，以便任何许可证的代码（固件、GRUB、闭源应用）调用。划分见 [LICENSE](LICENSE)，每个文件以 SPDX 标识声明。词典、码表、字体等数据作为独立文件分发，各自保留上游许可证；`unifont*.bin` 和 `NotoSansCJK.ttc`（原样分发）以 SIL OFL-1.1 分发；`wubi86.dict` 由 rime-wubi 编译、`pinyin.dict` 由 rime-luna-pinyin 与 rime-essay 编译（经 OpenCC t2s 转换，Apache-2.0），按 LGPL-3.0 分发，对应源码为 `tools/dictgen`、`tools/dicttool` 及词典 INFO 段记录的上游版本（`dicttool info`）。许可证随部署目录 `licenses/` 提供。
+
+Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved. PRIME 的 UEFI 与桌面应用静态链接 FreeType，按 FreeType License（FTL）使用，见 `licenses/FreeType-FTL.txt`。

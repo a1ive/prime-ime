@@ -52,6 +52,18 @@ prime_status_t prime_platform_read_file(const char *path, void **data, size_t *s
 void prime_platform_free_file(void *data);
 
 /*
+ * Random access to a file that is too large to read whole (outline fonts,
+ * plan.md §9.2). Same paths as read_file. file_read fills exactly len bytes
+ * at offset or returns PRIME_E_IO (also past the end of the file).
+ */
+typedef struct prime_platform_file prime_platform_file_t;
+prime_status_t prime_platform_file_open(const char *path, prime_platform_file_t **file,
+                                        uint64_t *size);
+prime_status_t prime_platform_file_read(prime_platform_file_t *file, uint64_t offset, void *buf,
+                                        size_t len);
+void prime_platform_file_close(prime_platform_file_t *file);
+
+/*
  * Create or replace a file (same paths as read_file). The directory must
  * exist. Returns PRIME_E_IO on write errors (e.g. read-only media).
  */

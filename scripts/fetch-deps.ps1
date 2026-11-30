@@ -2,19 +2,24 @@
 <#
 .SYNOPSIS
   Fetch the upstream sources that are not git submodules into ref/:
-  the EDK2 headers (MdePkg/Include) and the GNU Unifont release.
+  the EDK2 headers (MdePkg/Include), the GNU Unifont release and, with
+  -NotoCJK, the Noto Sans CJK Super OTC (plan.md §9.2).
 
 .DESCRIPTION
   The git dependencies live in deps/ as submodules
   (git submodule update --init). This script only adds what is missing,
-  so an existing ref/ checkout is left alone; the Unifont files the build
-  reads are checked against pinned SHA-256 hashes.
+  so an existing ref/ checkout is left alone; the Unifont and Noto files
+  the build reads are checked against pinned SHA-256 hashes.
+
+  The Noto Sans CJK font (117 MB) is optional: without ref/NotoSansCJK.ttc
+  the build stages Unifont only, and the applications fall back to it.
 
 .EXAMPLE
-  scripts/fetch-deps.ps1
+  scripts/fetch-deps.ps1 -NotoCJK
 #>
 param(
-  [string]$RefDir
+  [string]$RefDir,
+  [switch]$NotoCJK
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +30,10 @@ New-Item -ItemType Directory -Force $RefDir | Out-Null
 
 $edk2Tag = 'edk2-stable202611'
 $unifontVersion = '18.0.01'
+# Noto Sans CJK Super OTC (CMakeLists.txt PRIME_NOTO_CJK_FONT) and its license.
+$notoTag = 'Sans2.004'
+$notoFontHash = '063cdb343dc88ecb20d4b3dfa047327441af7f7f327dcd5be56812521c83f554'
+$notoLicenseHash = '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2'
 # Files of the Unifont release used by CMakeLists.txt.
 $unifontHashes = [ordered]@{
   "font/precompiled/unifont-$unifontVersion.hex"           = '2ab7801c809b76541a10b25858c1a962bdb650eee56b4c7df1f325b56e3955ee'
@@ -93,3 +102,39 @@ foreach ($entry in $unifontHashes.GetEnumerator()) {
   if ($hash -ne $entry.Value) { throw "Unifont: unexpected SHA-256 of $($entry.Key): $hash" }
 }
 Write-Host 'Unifont: hashes OK'
+
+function Test-Hash([string]$File, [string]$Expected, [string]$What) {
+  $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash.ToLowerInvariant()
+  if ($hash -ne $Expected) { throw "${What}: unexpected SHA-256 of ${File}: $hash" }
+}
+
+# Noto Sans CJK: the Super OTC of the release (one file, every region and
+# weight) and the license from the same tag. The license is small and always
+# fetched; the font only with -NotoCJK (or checked when already present).
+$notoLicense = Join-Path $RefDir 'NotoSansCJK-LICENSE.txt'
+if (-not (Test-Path $notoLicense)) {
+  Invoke-Download @("https://raw.githubusercontent.com/notofonts/noto-cjk/$notoTag/LICENSE") $notoLicense
+}
+Test-Hash $notoLicense $notoLicenseHash 'Noto Sans CJK'
+$notoFont = Join-Path $RefDir 'NotoSansCJK.ttc'
+if (-not (Test-Path $notoFont) -and $NotoCJK) {
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ("prime-noto-" + [Guid]::NewGuid())
+  New-Item -ItemType Directory $tmp | Out-Null
+  try {
+    $zip = Join-Path $tmp 'NotoSansCJK.ttc.zip'
+    Invoke-Download @("https://github.com/notofonts/noto-cjk/releases/download/$notoTag/00_NotoSansCJK.ttc.zip") $zip
+    Expand-Archive -LiteralPath $zip -DestinationPath $tmp
+    $ttc = Get-ChildItem -LiteralPath $tmp -Recurse -Filter 'NotoSansCJK.ttc' | Select-Object -First 1
+    if (-not $ttc) { throw 'Noto Sans CJK: NotoSansCJK.ttc missing from the archive' }
+    Test-Hash $ttc.FullName $notoFontHash 'Noto Sans CJK'
+    Move-Item $ttc.FullName $notoFont
+  } finally {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  }
+}
+if (Test-Path $notoFont) {
+  Test-Hash $notoFont $notoFontHash 'Noto Sans CJK'
+  Write-Host 'Noto Sans CJK: hash OK'
+} else {
+  Write-Host 'Noto Sans CJK: not fetched (scripts/fetch-deps.ps1 -NotoCJK); the build stages Unifont only'
+}

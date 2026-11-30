@@ -10,8 +10,10 @@
  *                         the available width (text wraps inside cells)
  *   lists, quotes, admonitions, footnotes   nested flex containers
  *
- * Unifont workarounds: headings use the large (integer-scaled) fonts, bold
- * a fake-bold font (prime_unifont_create_ex), italics a color.
+ * Fonts: headings use the large fonts, code a monospace one when given.
+ * With Unifont, the large fonts are integer-scaled and bold is faked
+ * (prime_unifont_create_ex); italics are always a color (Unifont and Noto
+ * Sans CJK have no italics).
  *
  * Updates re-parse the whole source (no incremental parsing) but keep the
  * widgets of top-level blocks that did not change, so streaming with
@@ -28,10 +30,11 @@ extern "C" {
 #endif
 
 typedef struct prime_markdown_fonts {
-    const lv_font_t *regular; /* body text and code */
+    const lv_font_t *regular; /* body text */
     const lv_font_t *bold;    /* strong, h3-h6, table headers */
     const lv_font_t *h1;      /* large bold */
     const lv_font_t *h2;      /* large */
+    const lv_font_t *code;    /* code blocks and spans (monospace); NULL: regular */
 } prime_markdown_fonts_t;
 
 lv_obj_t *prime_markdown_create(lv_obj_t *parent);

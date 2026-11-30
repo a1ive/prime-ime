@@ -128,6 +128,43 @@ void prime_platform_free_file(void *data)
     SDL_free(data);
 }
 
+/* The handle is an SDL_IOStream. */
+prime_status_t prime_platform_file_open(const char *path, prime_platform_file_t **file,
+                                        uint64_t *size)
+{
+    char full[2048];
+
+    *file = NULL;
+    *size = 0;
+    full_path(path, full, sizeof(full));
+    SDL_IOStream *io = SDL_IOFromFile(full, "rb");
+    if (!io)
+        return path_missing(full) ? PRIME_E_NOT_FOUND : PRIME_E_IO;
+    Sint64 n = SDL_GetIOSize(io);
+    if (n < 0) {
+        SDL_CloseIO(io);
+        return PRIME_E_IO;
+    }
+    *file = (prime_platform_file_t *)io;
+    *size = (uint64_t)n;
+    return PRIME_OK;
+}
+
+prime_status_t prime_platform_file_read(prime_platform_file_t *file, uint64_t offset, void *buf,
+                                        size_t len)
+{
+    SDL_IOStream *io = (SDL_IOStream *)file;
+    if (offset > (uint64_t)INT64_MAX || SDL_SeekIO(io, (Sint64)offset, SDL_IO_SEEK_SET) < 0)
+        return PRIME_E_IO;
+    return SDL_ReadIO(io, buf, len) == len ? PRIME_OK : PRIME_E_IO;
+}
+
+void prime_platform_file_close(prime_platform_file_t *file)
+{
+    if (file)
+        SDL_CloseIO((SDL_IOStream *)file);
+}
+
 prime_status_t prime_platform_write_file(const char *path, const void *data, size_t size)
 {
     char full[2048];

@@ -75,6 +75,28 @@ void prime_platform_free_file(void *data)
     prime_uefi_free_file(data);
 }
 
+/* The handle is the firmware's EFI_FILE_PROTOCOL. */
+prime_status_t prime_platform_file_open(const char *path, prime_platform_file_t **file,
+                                        uint64_t *size)
+{
+    EFI_FILE_PROTOCOL *f;
+    prime_status_t st = prime_uefi_open_file(path, &f, size);
+    *file = (prime_platform_file_t *)f;
+    return st;
+}
+
+prime_status_t prime_platform_file_read(prime_platform_file_t *file, uint64_t offset, void *buf,
+                                        size_t len)
+{
+    return prime_uefi_read_at((EFI_FILE_PROTOCOL *)file, offset, buf, len);
+}
+
+void prime_platform_file_close(prime_platform_file_t *file)
+{
+    if (file)
+        ((EFI_FILE_PROTOCOL *)file)->Close((EFI_FILE_PROTOCOL *)file);
+}
+
 prime_status_t prime_platform_write_file(const char *path, const void *data, size_t size)
 {
     return prime_uefi_write_file(path, data, size);

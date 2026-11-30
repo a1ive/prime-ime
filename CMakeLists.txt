@@ -69,8 +69,10 @@ set(PRIME_LVGL_DIR "${PRIME_DEPS_DIR}/lvgl" CACHE PATH "LVGL source tree")
 set(PRIME_EDK2_DIR "${PRIME_REF_DIR}/edk2-stable202611" CACHE PATH "EDK2 tree (only MdePkg/Include is used)")
 set(PRIME_SDL_DIR "${PRIME_DEPS_DIR}/SDL" CACHE PATH "SDL3 source tree")
 set(PRIME_MD4C_DIR "${PRIME_DEPS_DIR}/md4c" CACHE PATH "MD4C source tree (Markdown parser)")
+set(PRIME_FREETYPE_DIR "${PRIME_DEPS_DIR}/freetype" CACHE PATH "FreeType source tree (outline fonts)")
 set(PRIME_UNIFONT_DIR "${PRIME_REF_DIR}/unifont-18.0.01" CACHE PATH "GNU Unifont source release")
 set(PRIME_UNIFONT_VERSION "18.0.01" CACHE STRING "GNU Unifont version")
+set(PRIME_NOTO_CJK_FONT "${PRIME_REF_DIR}/NotoSansCJK.ttc" CACHE FILEPATH "Noto Sans CJK Super OTC (optional; staged as fonts/NotoSansCJK.ttc)")
 set(PRIME_RIME_WUBI_DIR "${PRIME_DEPS_DIR}/rime-wubi" CACHE PATH "rime-wubi checkout (wubi86 table)")
 set(PRIME_RIME_LUNA_DIR "${PRIME_DEPS_DIR}/rime-luna-pinyin" CACHE PATH "rime-luna-pinyin checkout (Pinyin readings)")
 set(PRIME_RIME_ESSAY_DIR "${PRIME_DEPS_DIR}/rime-essay" CACHE PATH "rime-essay checkout (vocabulary, Traditional)")
@@ -211,6 +213,10 @@ endif()
 if(PRIME_APPS)
 include(cmake/lvgl.cmake)
 
+# ------------------------------------------------------------- FreeType
+
+include(cmake/freetype.cmake)
+
 # ----------------------------------------------------------------- MD4C
 
 # Markdown parser of the Notepad preview (plan.md §8.2). entity.c (from
@@ -237,6 +243,9 @@ prime_warnings(prime_md)
 add_library(prime_platform STATIC
   platform/common/prime_common.c
   platform/common/prime_indev.c
+  widgets/font/prime_fontfile.c
+  widgets/font/prime_fontset.c
+  widgets/font/prime_ftfont.c
   widgets/font/prime_unifont.c
   widgets/ime/prime_ime_ui.c
   widgets/markdown/prime_markdown.c
@@ -251,7 +260,7 @@ target_include_directories(prime_platform PUBLIC
   widgets/markdown
   widgets/textedit)
 target_compile_definitions(prime_platform PUBLIC PRIME_UNIFONT_LVGL)
-target_link_libraries(prime_platform PUBLIC prime prime_protocol prime_md lvgl)
+target_link_libraries(prime_platform PUBLIC prime prime_protocol prime_md lvgl freetype)
 prime_warnings(prime_platform)
 
 if(PRIME_UEFI)
@@ -404,7 +413,18 @@ set(_stage_files
   "licenses/Unifont-OFL-1.1.txt|${PRIME_UNIFONT_DIR}/OFL-1.1.txt"
   "licenses/LVGL-MIT.txt|${PRIME_LVGL_DIR}/LICENCE.txt")
 if(PRIME_APPS)
-  list(APPEND _stage_files "licenses/MD4C-MIT.txt|${PRIME_MD4C_DIR}/LICENSE.md")
+  list(APPEND _stage_files
+    "licenses/MD4C-MIT.txt|${PRIME_MD4C_DIR}/LICENSE.md"
+    "licenses/FreeType-FTL.txt|${PRIME_FREETYPE_DIR}/docs/FTL.TXT")
+endif()
+# Outline font for regional glyph shapes (plan.md §9.2), when fetched
+# (scripts/fetch-deps.ps1 -NotoCJK); prime.ini falls back to Unifont.
+if(PRIME_APPS AND EXISTS "${PRIME_NOTO_CJK_FONT}")
+  list(APPEND _stage_files
+    "fonts/NotoSansCJK.ttc|${PRIME_NOTO_CJK_FONT}"
+    "licenses/NotoSansCJK-OFL-1.1.txt|${PRIME_REF_DIR}/NotoSansCJK-LICENSE.txt")
+else()
+  message(STATUS "Noto Sans CJK: not staged (${PRIME_NOTO_CJK_FONT})")
 endif()
 if(PRIME_DESKTOP)
   list(APPEND _stage_files "licenses/SDL-zlib.txt|${PRIME_SDL_DIR}/LICENSE.txt")
@@ -575,6 +595,16 @@ if(PRIME_DESKTOP)
     add_test(NAME notepad COMMAND test_notepad --data "${PRIME_STAGE_DIR}")
     set_tests_properties(notepad PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy" TIMEOUT 30)
   endif()
+
+  # Outline fonts: block cache, face list, FreeType fonts, font sets.
+  add_executable(test_font tests/test_font.c)
+  target_link_libraries(test_font PRIVATE prime_platform SDL3::SDL3-static)
+  target_compile_definitions(test_font PRIVATE
+    PRIME_TEST_TTF="${PRIME_LVGL_DIR}/src/libs/freetype/LiberationSans-Regular.ttf")
+  prime_warnings(test_font)
+  add_dependencies(test_font prime_data)
+  add_test(NAME font COMMAND test_font --data "${PRIME_STAGE_DIR}")
+  set_tests_properties(font PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy" TIMEOUT 60)
 
   if(PRIME_HAVE_PINYIN AND CMAKE_GENERATOR STREQUAL "Ninja" AND
      EXISTS "${_t2s}/CJK_Compatibility_Ideographs.txt")

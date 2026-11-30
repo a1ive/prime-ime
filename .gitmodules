@@ -53,3 +53,8 @@
 	url = https://github.com/mity/md4c
 	branch = master
 	shallow = true
+[submodule "deps/freetype"]
+	path = deps/freetype
+	url = https://github.com/freetype/freetype
+	branch = master
+	shallow = true

@@ -7,7 +7,7 @@
  *   Ctrl+F / F2 find    F3 / Shift+F3 next / previous      Ctrl+G go to line
  *   Ctrl+Z / Ctrl+Y undo / redo     Ctrl+X/C/V cut / copy / paste   Ctrl+A all
  *   Ctrl+P Markdown preview (read-only; Esc or Ctrl+P back to raw)
- *   F1 help    F4 keyboard inspector    F5 switch font    Ctrl+Q quit
+ *   F1 help    F4 keyboard inspector    F5 font region    Ctrl+Q quit
  *   F12 IME on/off, F11 next input method (default keymap)
  *
  * Usage: Notepad.efi [FILE] (UEFI Shell), notepad [--size WxH] [FILE].
@@ -24,7 +24,7 @@
 #include "prime_platform_lv.h"
 #include "prime_textcodec.h"
 #include "prime_textedit.h"
-#include "prime_unifont.h"
+#include "prime_fontset.h"
 
 typedef enum {
     DLG_NONE,
@@ -44,15 +44,15 @@ static struct {
     prime_layout_t layout;
     char layout_file[64];
     char firmware_layout[16];
-    char font_file[64];
+    prime_font_config_t font_cfg;
     int32_t res_w, res_h;
     int scale;
     unsigned tab_width;
     bool line_numbers;
 
-    void *font_data;
-    lv_font_t *font;
-    lv_font_t *font_bold, *font_h1, *font_h2; /* Markdown preview */
+    prime_fontset_t *fonts;
+    const lv_font_t *font; /* PRIME_FONT_UI of fonts */
+    int font_choice;       /* PRIME_FONT_CHOICE_*, or a region (F5) */
 
     lv_obj_t *title;
     lv_obj_t *editor;
@@ -114,8 +114,9 @@ static bool config_cb(void *user, prime_span_t section, prime_span_t key, prime_
         long s = strtol(v, NULL, 10);
         if (s >= 0 && s <= 8)
             app.scale = (int)s;
-    } else if (prime_span_eq(section, "font") && prime_span_eq(key, "file") && n) {
-        snprintf(app.font_file, sizeof(app.font_file), "%s", v);
+    } else if (prime_span_eq(section, "font")) {
+        if (!prime_font_config_set(&app.font_cfg, key, value))
+            prime_platform_log("[font] %.*s: invalid setting", (int)key.len, key.ptr);
     } else if (prime_span_eq(section, "keyboard") && prime_span_eq(key, "layout") && n) {
         snprintf(app.layout_file, sizeof(app.layout_file), "layouts/%s.ini", v);
     } else if (prime_span_eq(section, "keyboard") && prime_span_eq(key, "firmware_layout")) {
@@ -145,7 +146,8 @@ static void read_ini(const char *file)
 static void load_config(void)
 {
     snprintf(app.layout_file, sizeof(app.layout_file), "layouts/ansi.ini");
-    snprintf(app.font_file, sizeof(app.font_file), "fonts/unifont.bin");
+    prime_font_config_init(&app.font_cfg);
+    app.font_choice = PRIME_FONT_CHOICE_AUTO;
     app.tab_width = 4;
     app.line_numbers = true;
     read_ini("prime.ini");
@@ -156,70 +158,66 @@ static void load_config(void)
 
 /* ----------------------------------------------------------------- font --- */
 
-static void destroy_preview_fonts(void)
-{
-    prime_unifont_destroy(app.font_bold);
-    prime_unifont_destroy(app.font_h1);
-    prime_unifont_destroy(app.font_h2);
-    app.font_bold = app.font_h1 = app.font_h2 = NULL;
-}
-
-/* Preview fonts from the same Unifont data: fake bold, and headings at
- * twice the scale (plan.md §8.2). Missing variants fall back to the text
- * font. */
-static void preview_fonts(const void *data, size_t size)
-{
-    unsigned s = (unsigned)app.scale, big = s * 2 <= 8 ? s * 2 : 8;
-    app.font_bold = prime_unifont_create_ex(data, size, s, PRIME_UNIFONT_BOLD, app.font->fallback);
-    app.font_h1 = prime_unifont_create_ex(data, size, big, PRIME_UNIFONT_BOLD, &lv_font_montserrat_32);
-    app.font_h2 = prime_unifont_create_ex(data, size, big, 0, &lv_font_montserrat_32);
-}
+/* Editor and UI, and the Markdown preview. */
+static const unsigned font_roles =
+    PRIME_FONT_ROLE_BIT(PRIME_FONT_UI) | PRIME_FONT_ROLE_BIT(PRIME_FONT_TEXT) |
+    PRIME_FONT_ROLE_BIT(PRIME_FONT_BOLD) | PRIME_FONT_ROLE_BIT(PRIME_FONT_H1) |
+    PRIME_FONT_ROLE_BIT(PRIME_FONT_H2);
 
 static void apply_preview_fonts(void)
 {
-    if (!app.preview)
+    if (!app.preview || !app.fonts)
         return;
-    prime_markdown_fonts_t f = { app.font, app.font_bold, app.font_h1, app.font_h2 };
+    const prime_fontset_t *s = app.fonts;
+    prime_markdown_fonts_t f = {
+        prime_fontset_get(s, PRIME_FONT_TEXT), prime_fontset_get(s, PRIME_FONT_BOLD),
+        prime_fontset_get(s, PRIME_FONT_H1),   prime_fontset_get(s, PRIME_FONT_H2),
+        prime_fontset_get(s, PRIME_FONT_UI),
+    };
     prime_markdown_set_fonts(app.preview, &f);
 }
 
-static bool load_font(const char *file)
+/* Language of the current input method: the "auto" font region (plan.md §9.2). */
+static const char *ime_language(void)
 {
-    void *data;
-    size_t size;
-
-    if (prime_platform_read_file(file, &data, &size) != PRIME_OK) {
-        prime_platform_log("%s: cannot read", file);
-        return false;
-    }
-    const lv_font_t *fb = app.scale >= 2 ? &lv_font_montserrat_32 : &lv_font_montserrat_16;
-    lv_font_t *f = prime_unifont_create(data, size, (unsigned)app.scale, fb);
-    if (!f) {
-        prime_platform_log("%s: invalid font file", file);
-        prime_platform_free_file(data);
-        return false;
-    }
-    lv_font_t *old = app.font;
-    lv_font_t *old_bold = app.font_bold, *old_h1 = app.font_h1, *old_h2 = app.font_h2;
-    void *old_data = app.font_data;
-    app.font = f;
-    app.font_data = data;
-    preview_fonts(data, size);
-    snprintf(app.font_file, sizeof(app.font_file), "%s", file);
-    lv_obj_set_style_text_font(lv_screen_active(), f, 0);
-    lv_obj_set_style_text_font(lv_layer_top(), f, 0);
+    prime_method_info_t info = { 0 };
     if (app.ime)
-        prime_ime_ui_set_font(app.ime, f);
+        prime_ime_ui_method_info(app.ime, &info);
+    return info.language;
+}
+
+/* (Re)create the fonts for app.font_choice; the old set is freed after the
+ * screen has been redrawn with the new one. */
+static void load_fonts(void)
+{
+    prime_fontset_t *s = prime_fontset_create_choice(&app.font_cfg, (unsigned)app.scale,
+                                                     app.font_choice, ime_language(), font_roles);
+    if (!s)
+        return;
+    prime_fontset_t *old = app.fonts;
+    app.fonts = s;
+    app.font = prime_fontset_get(s, PRIME_FONT_UI);
+    lv_obj_set_style_text_font(lv_screen_active(), app.font, 0);
+    lv_obj_set_style_text_font(lv_layer_top(), app.font, 0);
+    if (app.ime)
+        prime_ime_ui_set_font(app.ime, app.font);
     apply_preview_fonts();
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(NULL);
-    prime_unifont_destroy(old);
-    prime_unifont_destroy(old_bold);
-    prime_unifont_destroy(old_h1);
-    prime_unifont_destroy(old_h2);
-    if (old_data)
-        prime_platform_free_file(old_data);
-    return true;
+    prime_fontset_destroy(old);
+}
+
+static bool fonts_stale(void)
+{
+    return app.fonts &&
+           !prime_fontset_is_choice(app.fonts, &app.font_cfg, app.font_choice, ime_language());
+}
+
+static void reload_fonts_cb(void *user)
+{
+    (void)user;
+    if (fonts_stale())
+        load_fonts();
 }
 
 /* ------------------------------------------------------------ messages --- */
@@ -611,7 +609,7 @@ static void show_help(void)
              "Ctrl+Z  undo            Ctrl+Y  redo            Ctrl+A  select all\n"
              "Ctrl+X  cut             Ctrl+C  copy            Ctrl+V  paste\n"
              "Ctrl+F / F2  find       F3 / Shift+F3  next / previous match\n"
-             "Ctrl+G  go to line      F4  keyboard inspector  F5  switch font\n"
+             "Ctrl+G  go to line      F4  keyboard inspector  F5  font region\n"
              "Shift+arrows  select    Ctrl+Left/Right  word   Ctrl+Home/End  document\n"
              "Ctrl+P  Markdown preview (read-only): arrows, PageUp/Down, Space and\n"
              "        Home/End scroll; Esc or Ctrl+P returns to the text\n\n"
@@ -663,8 +661,13 @@ static bool shortcut(const prime_key_event_t *ev)
         lv_obj_set_hidden(app.inspector_bar, !app.inspector_on);
         lv_label_set_text(app.inspector, "Keyboard inspector: press a key");
     } else if (ev->key == PRIME_KEY_F5) {
-        load_font(strstr(app.font_file, "_jp") ? "fonts/unifont.bin" : "fonts/unifont_jp.bin");
-        message("Font: %s", app.font_file);
+        app.font_choice = prime_font_choice_next(&app.font_cfg, app.font_choice);
+        load_fonts();
+        message("Font (%s): %s, %u ms", app.font_choice == PRIME_FONT_CHOICE_AUTO ? "auto"
+                                 : app.font_choice == PRIME_FONT_CHOICE_UNIFONT
+                                     ? "Unifont"
+                                     : prime_font_region_name((prime_font_region_t)app.font_choice),
+                prime_fontset_describe(app.fonts), (unsigned)prime_fontset_load_ms(app.fonts));
     } else {
         return false;
     }
@@ -764,6 +767,10 @@ static void ime_state_cb(void *user)
 {
     (void)user;
     update_status();
+    /* A method of another language may want other glyph shapes; switch
+     * fonts outside the IME's key handling. */
+    if (fonts_stale())
+        lv_async_call(reload_fonts_cb, NULL);
 }
 
 static lv_obj_t *bar(lv_obj_t *parent)
@@ -894,13 +901,19 @@ int prime_app_main(void)
                                            lv_palette_main(LV_PALETTE_TEAL), true,
                                            &lv_font_montserrat_16);
     lv_display_set_theme(disp, th);
-    if (!load_font(app.font_file) && strcmp(app.font_file, "fonts/unifont.bin") != 0)
-        load_font("fonts/unifont.bin");
+    load_fonts();
+    if (!app.fonts) {
+        prime_platform_log("out of memory");
+        return 1;
+    }
 
     build_ui();
     app.ime = prime_ime_ui_create(app.font);
     if (app.ime)
         prime_ime_ui_set_state_cb(app.ime, ime_state_cb, NULL);
+    /* The first method's language decides the "auto" region. */
+    if (fonts_stale())
+        load_fonts();
     set_target(app.editor);
 
     if (prime_platform_arg_count() > 0)
@@ -917,9 +930,6 @@ int prime_app_main(void)
     prime_ime_ui_destroy(app.ime);
     lv_obj_delete(app.preview);
     app.preview = NULL;
-    destroy_preview_fonts();
-    prime_unifont_destroy(app.font);
-    if (app.font_data)
-        prime_platform_free_file(app.font_data);
+    prime_fontset_destroy(app.fonts);
     return 0;
 }

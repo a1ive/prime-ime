@@ -244,6 +244,47 @@ void prime_uefi_free_file(void *data)
     free(data);
 }
 
+prime_status_t prime_uefi_open_file(const char *path, EFI_FILE_PROTOCOL **file, uint64_t *size)
+{
+    CHAR16 name[512];
+    EFI_FILE_PROTOCOL *f = NULL;
+
+    *file = NULL;
+    *size = 0;
+    if (!g_root)
+        return PRIME_E_UNSUPPORTED;
+    if (!uefi_path(path, name, sizeof(name) / sizeof(name[0])))
+        return PRIME_E_INVALID;
+    EFI_STATUS opened = g_root->Open(g_root, &f, name, EFI_FILE_MODE_READ, 0);
+    if (opened != EFI_SUCCESS)
+        return status_of(opened);
+
+    UINT8 info_buf[SIZE_OF_EFI_FILE_INFO + 512];
+    UINTN info_size = sizeof(info_buf);
+    if (f->GetInfo(f, &guid_file_info, &info_size, info_buf) != EFI_SUCCESS ||
+        (((EFI_FILE_INFO *)info_buf)->Attribute & EFI_FILE_DIRECTORY)) {
+        f->Close(f);
+        return PRIME_E_IO;
+    }
+    *file = f;
+    *size = ((EFI_FILE_INFO *)info_buf)->FileSize;
+    return PRIME_OK;
+}
+
+prime_status_t prime_uefi_read_at(EFI_FILE_PROTOCOL *file, uint64_t offset, void *buf, size_t len)
+{
+    if (file->SetPosition(file, offset) != EFI_SUCCESS)
+        return PRIME_E_IO;
+    size_t done = 0;
+    while (done < len) {
+        UINTN chunk = len - done > (1u << 20) ? (1u << 20) : (UINTN)(len - done);
+        if (file->Read(file, &chunk, (UINT8 *)buf + done) != EFI_SUCCESS || chunk == 0)
+            return PRIME_E_IO;
+        done += chunk;
+    }
+    return PRIME_OK;
+}
+
 /* Create the directory that contains name (one level). */
 static bool make_parent(const CHAR16 *name)
 {

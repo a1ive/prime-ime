@@ -566,8 +566,8 @@ Notepad 是第一阶段的集成测试程序，也是未来 LLM Agent GUI 的原
 | SDL3 | Desktop Backend |
 | Windows SDK | TSF 前端（只用系统 API，§7.4） |
 | GNU Unifont | 默认位图字体（M0 起） |
-| FreeType（后期） | CFF/OTF 字体渲染 |
-| Noto Sans CJK Super OTC（后期） | 中日韩地区字形 |
+| FreeType | CFF/OTF 字体渲染（M7） |
+| Noto Sans CJK Super OTC | 中日韩地区字形（M7，可选部署） |
 | Mozc Data | 日语转换数据 |
 | Rime Data | 中文转换数据 |
 | libhangul（后期参考） | 韩文输入 |
@@ -597,12 +597,15 @@ Notepad 是第一阶段的集成测试程序，也是未来 LLM Agent GUI 的原
   - 补充平面覆盖不完整：CJK 扩展 B 约有 4.2 万字，Unifont 只覆盖 Plane 2 的 6586 个。
   - 没有粗体、斜体及多种字号。
 
-**阶段二：FreeType + Noto Sans CJK（随繁体/粤语里程碑引入）**
+**阶段二：FreeType + Noto Sans CJK（M7 引入）**
 
-- 使用 Super OTC（单个 TTC 文件，按 face index 选择地区），不分别部署 5 个地区的 OTF（合计约 80 MB）。
-- 实现基于 `EFI_FILE_PROTOCOL` 的 `FT_Stream`，按需读取字体文件。
-- Unifont 通过 `font->fallback` 作为缺字兜底保留。
-- 需要考虑普通字体与等宽字体的区别。
+- 使用 Super OTC（单个 TTC 文件，按 face index 选择地区），不分别部署 5 个地区的 OTF（合计约 80 MB）。2.004 版的 `NotoSansCJK.ttc` 共 45 个 face：Noto Sans CJK 七种字重 × JP / KR / SC / TC / HK，Noto Sans Mono CJK Regular / Bold × 五个地区。
+- 按需读取字体文件：平台层提供随机读取接口（UEFI 为 `EFI_FILE_PROTOCOL` 的 SetPosition + Read），`prime_fontfile_t` 在其上做 4 KiB 块缓存（默认 1 MiB，4 路组相联），FreeType 通过 `FT_OPEN_STREAM` 的读回调访问。大块读取（CFF 索引等）绕过缓存。
+- 选择 face 不靠固定序号：读取 TTC 各 face 的 `name` 表（排版家族名 / 子家族名），按"家族名最后一个词是地区代码、是否含 Mono、字重"打分。单 face 字体（如普通 TTF）所有角色都用 face 0，粗体用 `FT_GlyphSlot_Embolden`。
+- 字体角色：界面、编辑器、候选窗、代码用等宽的 Noto Sans Mono CJK（西文半角、汉字全角，与 Unifont 的 8 / 16 px 网格一致）；Markdown 正文用 Noto Sans CJK Regular，粗体和 h1 用 Bold（h1 为 2 倍，h2 为 1.5 倍）。同一 face 的不同字号共享 `FT_Face`，各自一个 `FT_Size` 和字形缓存（LRU，默认每个字体 1 MiB）。
+- 行高取 OS/2 typo 框（Noto 为 1 em）加 0.25 em 行距：16 px 字体行高 20 px。
+- 地区：`[font] region = auto` 时按当前输入法的语言选择（zh_CN → SC，zh_TW → TC，zh_HK / yue_HK → HK，ja → JP，ko → KR），切换输入法时重建字体；也可固定为某一地区。
+- Unifont 通过 `font->fallback` 作为缺字兜底保留（随后是 Montserrat 的 LV_SYMBOL 图标）；字体文件缺失或无法解析时整体回退到 Unifont。JP 地区的 Unifont 用 `unifont_jp.bin`。
 
 ### 9.3 UEFI 工具链
 
@@ -662,7 +665,7 @@ prime-ime/
 │   ├── ime/
 │   ├── textedit/
 │   ├── markdown/
-│   └── font/                 # Unifont 加载器，后期 FreeType
+│   └── font/                 # Unifont 加载器、FreeType 字体、字体组装
 ├── apps/
 │   └── notepad/
 ├── third_party/
@@ -698,7 +701,7 @@ EFI/
     ├── fonts/
     │   ├── unifont.bin            # unifont + unifont_upper
     │   ├── unifont_jp.bin         # unifont_jp + unifont_upper
-    │   └── cjk.ttc                # 阶段二：Noto Sans CJK Super OTC
+    │   └── NotoSansCJK.ttc        # 阶段二：Noto Sans CJK Super OTC（可选）
     │
     ├── layouts/                   # 布局（[keys]）及逻辑动作 keymap
     │   ├── ansi.ini
@@ -772,7 +775,7 @@ Hangul、自定义 USB HID 驱动、其他输入方案，向 LLM Agent 提供组
 | 词典格式 | Double-array Trie 的空间及查询性能 |
 | LVGL 自研 textedit | Preedit、文节下划线及候选窗口定位 |
 | LVGL Spangroup | CJK 混排与换行已验证（M6）；QEMU TCG 中 plan.md（168 块）建立预览约 250 ms，实机待测 |
-| 字体 | Unifont 放大效果；阶段二按需加载与地区字形选择 |
+| 字体 | Unifont 放大效果；阶段二已实现（M7），实机上 117 MB 字体文件的随机读取性能待测（QEMU 中每组字体 80–130 ms） |
 | EFI Protocol ABI | 已定（§6 接口约定与 ABI 细节，M5）；实机固件上的验证待 M8 |
 | Firmware 键盘 | F 键上报、`EFI_SHIFT_STATE_VALID` 支持情况、Ctrl 控制码、JIS 及不同厂商兼容性 |
 | 用户词典写入 | 策略已定（§6，M5）；实机 FAT 断电可靠性待 M8 测量 |

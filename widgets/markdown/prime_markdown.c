@@ -37,7 +37,7 @@ typedef struct {
 
 typedef struct {
     const prime_md_doc_t *doc;
-    const lv_font_t *regular, *bold, *h1, *h2;
+    const lv_font_t *regular, *bold, *h1, *h2, *code;
     int32_t u;   /* screen pixels per Unifont pixel */
     int32_t gap; /* space between blocks */
     lv_color_t page_bg;
@@ -118,6 +118,16 @@ static const lv_font_t *bolder(const ctx_t *c, const lv_font_t *f)
     return f;
 }
 
+/* Code spans in body text use the code font; strong runs the bold one. */
+static const lv_font_t *run_font(const ctx_t *c, const lv_font_t *base, uint32_t style)
+{
+    if ((style & PRIME_MD_S_CODE) && base == c->regular)
+        return c->code;
+    if (style & PRIME_MD_S_STRONG)
+        return bolder(c, base);
+    return base;
+}
+
 /* Spangroup with one span per run of a text block. */
 static lv_obj_t *spans(ctx_t *c, lv_obj_t *parent, const prime_md_node_t *n, const lv_font_t *base)
 {
@@ -135,11 +145,9 @@ static lv_obj_t *spans(ctx_t *c, lv_obj_t *parent, const prime_md_node_t *n, con
         lv_style_t *st = lv_span_get_style(span);
         uint32_t s = r->style;
 
-        if (s & PRIME_MD_S_STRONG) {
-            const lv_font_t *f = bolder(c, base);
-            if (f != base)
-                lv_style_set_text_font(st, f);
-        }
+        const lv_font_t *f = run_font(c, base, s);
+        if (f != base)
+            lv_style_set_text_font(st, f);
         int32_t color = -1;
         if (s & (PRIME_MD_S_LINK | PRIME_MD_S_NOTE))
             color = C_LINK;
@@ -173,7 +181,7 @@ static int32_t runs_width(ctx_t *c, const prime_md_node_t *n, const lv_font_t *b
     int32_t w = 0;
     for (uint32_t i = 0; i < n->nrun; i++) {
         const prime_md_run_t *r = &d->runs[n->run + i];
-        const lv_font_t *f = (r->style & PRIME_MD_S_STRONG) ? bolder(c, base) : base;
+        const lv_font_t *f = run_font(c, base, r->style);
         w += text_width(d->text + r->text, r->len, f);
     }
     return w;
@@ -220,7 +228,7 @@ static void build_code(ctx_t *c, lv_obj_t *parent, const prime_md_node_t *n)
         const prime_md_run_t *last = &d->runs[n->run + n->nrun - 1];
         len = last->text + last->len - start;
     }
-    lv_obj_t *l = label(b, cstr(c, d->text + start, len), c->regular);
+    lv_obj_t *l = label(b, cstr(c, d->text + start, len), c->code);
     lv_obj_set_width(l, LV_PCT(100));
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_text_color(l, lv_color_hex(C_CODE_TEXT), 0);
@@ -541,6 +549,7 @@ static void ctx_init(ctx_t *c, lv_obj_t *obj, md_t *md)
     c->bold = md->fonts.bold ? md->fonts.bold : c->regular;
     c->h2 = md->fonts.h2 ? md->fonts.h2 : c->bold;
     c->h1 = md->fonts.h1 ? md->fonts.h1 : c->h2;
+    c->code = md->fonts.code ? md->fonts.code : c->regular;
     c->u = LV_MAX(1, lv_font_get_line_height(c->regular) / 16);
     c->gap = 8 * c->u;
     c->page_bg = lv_obj_get_style_bg_color(obj, LV_PART_MAIN);

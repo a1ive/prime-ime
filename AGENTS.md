@@ -6,7 +6,7 @@
 
 ```powershell
 git submodule update --init           # deps/：构建用到的上游源码（固定 commit）
-scripts/fetch-deps.ps1                 # ref/：EDK2 头文件与 Unifont 发布包
+scripts/fetch-deps.ps1                 # ref/：EDK2 头文件与 Unifont 发布包（-NotoCJK：再加 Noto Sans CJK）
 scripts/build.ps1 sdl -Test            # 主机单元测试 + harness 回归用例（每次改动后运行）
 scripts/build.ps1 uefi-x64 -Deploy     # EFI 镜像 → qemu/uefi/EFI/PRIME
 scripts/build.ps1 uefi-aa64
@@ -26,6 +26,7 @@ UEFI 构建应当没有任何警告。修改平台层或 UI 后，要用 `qemu_s
 - **LVGL 是 master（v10 开发版）**：API 以 `deps/lvgl/include/lvgl` 为准，许多 v9 API 已删除或改名。
 - `data/layouts/ansi.ini` 必须与 `core/keymap.c` 中的内置默认值逐字一致（有测试检查）。
 - `tools/fontgen/fontgen.py` 与 `widgets/font/prime_unifont_format.h` 同步修改，格式变化时提升 `PRIME_UFNT_VERSION`。
+- **FreeType（`deps/freetype`）**：只编译 `cmake/freetype.cmake` 列出的模块，模块表 `widgets/font/freetype/prime_ftmodule.h` 与之同步；选项在 `prime_ftoption.h` 中对上游默认值做 `#undef`，不复制上游文件。`prime_ftsystem.c` 代替上游 ftsystem.c（不支持按路径打开）。字体文件只通过 `prime_fontfile_t`（块缓存）以流方式读取，不整体读入；字体文件内容不可信，`prime_fontfile.c` 的偏移都要检查（`tests/test_font.c` 有截断和随机损坏测试）。FreeType 内存走 LVGL 堆。改动字体代码后跑 `test_font`，并用 `qemu_smoke.py --copy tests/markdown/regions.md --app "Notepad.efi regions.md"` 按 F5 截图检查各地区字形。
 - 词典格式只在 `include/prime_dict_format.h` 定义，`tools/dicttool` 与运行时共用读取代码（`core/dictionary.c`、`core/trie.c`）；格式变化时提升 `PRIME_DICT_VERSION`。运行时不得信任词典内容：所有偏移和 Trie 访问都要做边界检查（`tests/test_ime.c` 有随机损坏测试）。
 - 修改 IME 行为时，同步更新 `tests/harness/*.txt` 回归用例。
 - 应用的按键由 indev hook 以 `prime_key_event_t` 依次交给 IME（`widgets/ime`）、快捷键和 `prime_textedit_handle_key()`，不使用 LVGL 的 `LV_EVENT_KEY`（没有修饰键）。`widgets/textedit/prime_textbuf.c`、`prime_textcodec.c` 不依赖 LVGL，改动时在 `tests/test_textbuf.c` 补充测试。

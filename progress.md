@@ -221,7 +221,7 @@ SDL 的 7 组 CTest 全部通过，其中日语 harness 包含 33 条按键回�
 
 ## M7（先行）：繁体中文与粤语输入法
 
-M7 的输入法部分先于 M5、M6 完成，地区字形（FreeType + Noto Sans CJK）尚未开始。新增 4 个输入法，引擎只加了通用能力，每个方案的差别都写在 `methods/<id>.ini` 和 dictgen 参数里。
+M7 的输入法部分先于 M5、M6 完成，地区字形（FreeType + Noto Sans CJK）见本文末尾的 M7 一节。新增 4 个输入法，引擎只加了通用能力，每个方案的差别都写在 `methods/<id>.ini` 和 dictgen 参数里。
 
 | 方案 | 引擎 | 数据 | 词条 | 大小（MiB） |
 |---|---|---|---:|---:|
@@ -240,7 +240,7 @@ M7 的输入法部分先于 M5、M6 完成，地区字形（FreeType + Noto Sans
 
 SDL 的 11 组 CTest 全部通过：44313 项主机检查，倉頡 13、速成 9、粵拼 13、注音 18 条 harness 用例。拼音整句评测仍为 97/98。UEFI x64 和 AArch64 构建均无警告。QEMU x64 中，Keyboard Inspector 和 Notepad 依次用倉頡、速成、粵拼、注音输入「我的你好你好」，预编辑的字根和注音符号显示正常。ESP 上的数据合计 193 MB。
 
-留待后续：倉頡词组（rime-cangjie 的 encoder 规则）、注音的台湾词汇（McBopomofo）与声调筛选、粵拼声调输入、CJK 扩展 B 的显示（Unifont Plane 2 只有 6586 个字形，需阶段二字体）、地区字形选择。
+留待后续：倉頡词组（rime-cangjie 的 encoder 规则）、注音的台湾词汇（McBopomofo）与声调筛选、粵拼声调输入、CJK 扩展 B 的显示（Unifont Plane 2 只有 6586 个字形；Noto Sans CJK 也只含各地区标准用到的扩展 B 字）。地区字形选择已在 M7 完成。
 
 ## M5 准备：接口约定
 
@@ -465,3 +465,37 @@ SDL 的 11 组 CTest 全部通过，共 46695 项主机检查；拼音整句评�
 - Markdown 按文档树遍历增量更新，保留未变化的首尾控件，省去顶层块索引数组。
 
 SDL 的 12 组 CTest 通过，拼音整句为 97/98。UEFI 和 Windows 的五个 Release preset 构建无警告。QEMU x64 验证注音 Shift+2、Markdown 示例预览和从 `.tmp` 恢复学习词典，`PrimeTest.efi learn` 通过 32 项。Windows TSF 在系统线程管理器中完成 DLL 激活和停用，COM 测试桩覆盖延迟焦点切换、会话取消和写入失败重试。安装和卸载的文件操作在隔离目录验证，Windows 记事本输入尚未实测。
+
+## M7：地区字形（FreeType + Noto Sans CJK）— 完成（2026-11-30）
+
+| plan.md 条目 | 实现 |
+|---|---|
+| 引入 FreeType | `deps/freetype` submodule（上游 master，固定 commit），`cmake/freetype.cmake` 只编译 base、sfnt、cff、psaux、pshinter、psnames、truetype、smooth；`widgets/font/freetype/`：`prime_ftoption.h`（在上游默认值上去掉 zlib / LZW、Mac 资源分支、环境变量、SVG、AGL）、`prime_ftmodule.h`、`prime_ftsystem.c`（不用 stdio，只支持流）。freestanding 编译无需新增 libc 函数 |
+| 按需读取 | 平台层新增 `prime_platform_file_open / read / close`（UEFI：SetPosition + Read；SDL：SDL_IOStream）；`widgets/font/prime_fontfile.c`：4 KiB 块缓存（1 MiB，4 路组相联，≥ 16 KiB 的读取直接读源），FreeType 经 `FT_OPEN_STREAM` 回调读取，每个 face 一个 `FT_StreamRec` |
+| Super OTC 与地区 | `prime_fontfile_faces()` 读出 TTC 每个 face 的 `name` 表（ID 16/17 优先，Windows 英文记录优先，UTF-16 代理对转 UTF-8）；`prime_font_select_face()` 按地区代码、Mono、字重打分，不依赖 face 序号 |
+| LVGL 字体 | `widgets/font/prime_ftfont.c`：库对象持有文件和 `FT_Library`（内存走 LVGL 堆），同一 face 由多个字号共享，每个字体一个 `FT_Size` 和 LRU 字形缓存（A8 位图 + 度量，按字节限额淘汰，缺字也缓存）；`get_glyph_bitmap` 复制到 LVGL 提供的 draw buffer，取 bitmap 前被淘汰的字形会重新渲染；无粗体 face 时用 `FT_GlyphSlot_Embolden` |
+| 字体组装 | `widgets/font/prime_fontset.c`：`[font] file / outline / region / size / cache`；角色 UI（Mono Regular）、TEXT（Sans Regular）、BOLD、H1（Bold 2x）、H2（Bold 1.5x）、LARGE（Mono 2x）；每个 FreeType 字体以同尺寸的 Unifont 为 fallback，再到 Montserrat；字体文件缺失或无法解析时整组回退到 Unifont（JP 地区用 unifont_jp.bin） |
+| 地区字形选择 | `region = auto` 时取当前输入法的 `language`（zh_CN→SC，zh_TW→TC，zh_HK / yue_HK→HK，ja→JP，ko→KR，其他语言保持当前地区）；Notepad 在 IME 状态回调中、Keyboard Inspector 在按键处理后检测方法切换，用 `lv_async_call` / 直接重建字体。F5（Notepad）/ F2（Keyboard Inspector）在 自动 → SC → TC → HK → JP → KR → Unifont 间循环 |
+| Markdown | `prime_markdown_fonts_t` 末尾加 `code`：代码块和行内代码用等宽字体；正文用比例字体，粗体为真正的 Bold 字重 |
+| 部署 | `scripts/fetch-deps.ps1 -NotoCJK` 下载 2.004 Super OTC（校验 SHA-256），许可证文件总是下载；`ref/NotoSansCJK.ttc` 存在时部署为 `fonts/NotoSansCJK.ttc`（`PRIME_NOTO_CJK_FONT` 可改），连同 `licenses/NotoSansCJK-OFL-1.1.txt` 和 `licenses/FreeType-FTL.txt`；`prime.ini` 默认 `outline = fonts/NotoSansCJK.ttc` |
+
+### 验证
+
+- 新增 `test_font`（SDL dummy，`--data stage`），4079 项：块缓存与直接读取逐字节一致（3000 次随机读取、末尾不完整块、越界、读源失败不缓存）；合成 TTC 的名字解析（记录优先级、Mac Roman、代理对、单字体文件、非字体）；逐字节截断和 3000 次随机损坏不越界、名字始终是合法 UTF-8；地区解析与语言映射；45 个 face 的选择；Liberation Sans（TrueType）的度量、位图、粗体、缺字回退、控制字符、1 字节缓存的淘汰与重新渲染；300 次截断 / 损坏的 TTF 交给 FreeType 不崩溃；Noto 存在时核对 45 个 face 的名字、Mono 的半角 / 全角宽度（8 / 16 px）、行高 20 / 基线 4、SC 与 JP 的「直」位图不同、64 个汉字只读源不到 200 次；字体组合的配置解析、选择循环、各种回退。
+- SDL 的 13 组 CTest 全部通过；`uefi-x64`、`uefi-aa64`、`win-x64`、`win-x86` 构建无警告。
+- QEMU x64：Keyboard Inspector 状态栏显示 `Noto Sans Mono CJK SC 16px`。Notepad 打开 `tests/markdown/regions.md`，F5 依次切换五个地区和 Unifont，第 5 行 20 个地区差异字的截图两两逐像素比较，六种结果互不相同（TC 与 HK 最接近，JP 与 KR 次之）；每组字体加载 127–129 ms，Unifont 15 ms。F12 打开 IME 后 F11 切到日语，字体自动变为 JP（与手动 JP 截图逐像素一致），日语候选窗正常；再切到倉頡，变为 HK。Ctrl+P 预览中标题和粗体为 Noto Sans CJK Bold，代码块为等宽字体。
+- QEMU AArch64：同一文件切换到 HK，每组 78 ms，显示正常。
+
+### 与 plan.md 的差异 / 实现决定
+
+- 字体文件名沿用上游 `NotoSansCJK.ttc`（plan.md 原写 `cjk.ttc`），便于对应许可证；字体可选，CI 不下载（`test_font` 跳过 Noto 部分）。
+- 不用 LVGL 自带的 `lv_freetype`：它按路径打开（需要 lv_fs 驱动），不支持自定义流和按名字选 face，也不能共享我们的块缓存。
+- 编辑器和界面用 Noto Sans Mono CJK 而非比例字体：保持列对齐，与 Unifont 的宽度规则一致。
+- 一个 CJK face 打开后约占 2.1 MiB LVGL 堆（CFF 的 charset / FDSelect 等），Notepad 的一组字体用 3 个 face，加上字形缓存（每个字体最多 1 MiB）不超过约 12 MiB；切换地区时新旧两组短暂并存。
+
+### 未完成 / 已知限制
+
+- 没有字距调整和 OpenType 特性（GSUB 的 `locl` 等）：地区差异完全靠选择 face；竖排、比例假名、合字都没有。
+- 只在 QEMU 上测过：实机 FAT 驱动上 117 MB 文件的随机读取性能、首屏渲染耗时未测。界面缩放为 2 时字号为 32 px，未单独检查。
+- 切换地区会重新打开 face 并清空字形缓存，没有保留最近用过的 face。
+- 字形缓存按字体计算，字体多时总量可能超过预期；`cache` 只控制单个字体。
