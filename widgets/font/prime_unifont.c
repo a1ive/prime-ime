@@ -91,6 +91,7 @@ bool prime_unifont_find(const prime_unifont_data_t *f, uint32_t cp, prime_unifon
 typedef struct {
     prime_unifont_data_t data;
     unsigned scale;
+    unsigned bold;    /* 1: extra column of the emboldened glyph */
     uint8_t *scratch; /* raw-bitmap requests */
     size_t scratch_size;
 } unifont_dsc_t;
@@ -118,8 +119,9 @@ static bool get_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *dsc, uint3
     if (!prime_unifont_find(&d->data, letter, &g))
         return false;
 
-    dsc->adv_w = (uint16_t)(g.combining ? 0 : g.width * s);
-    dsc->box_w = (uint16_t)(g.width * s);
+    int32_t w = (int32_t)(g.width + d->bold);
+    dsc->adv_w = (uint16_t)(g.combining ? 0 : w * s);
+    dsc->box_w = (uint16_t)(w * s);
     dsc->box_h = (uint16_t)(d->data.hdr->height * s);
     dsc->ofs_x = (int16_t)(g.x_offset * s);
     dsc->ofs_y = (int16_t)(-(int32_t)d->data.hdr->descent * s);
@@ -130,21 +132,28 @@ static bool get_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *dsc, uint3
     return true;
 }
 
+static bool glyph_pixel(const uint8_t *row, unsigned width, unsigned x)
+{
+    return x < width && (row[x >> 3] & (0x80u >> (x & 7)));
+}
+
 static void render_a8(const unifont_dsc_t *d, const prime_unifont_glyph_t *g, uint8_t *out,
                       uint32_t stride)
 {
     unsigned s = d->scale, h = d->data.hdr->height, bpr = g->width / 8u;
+    unsigned w = g->width + d->bold;
 
     for (unsigned y = 0; y < h; y++) {
         const uint8_t *row = g->bitmap + y * bpr;
         uint8_t *dst = out + (size_t)y * s * stride;
-        for (unsigned x = 0; x < g->width; x++) {
-            uint8_t v = (row[x >> 3] & (0x80u >> (x & 7))) ? 0xff : 0x00;
+        for (unsigned x = 0; x < w; x++) {
+            bool on = glyph_pixel(row, g->width, x) || (d->bold && x && glyph_pixel(row, g->width, x - 1));
+            uint8_t v = on ? 0xff : 0x00;
             for (unsigned k = 0; k < s; k++)
                 dst[x * s + k] = v;
         }
         for (unsigned k = 1; k < s; k++)
-            memcpy(dst + (size_t)k * stride, dst, (size_t)g->width * s);
+            memcpy(dst + (size_t)k * stride, dst, (size_t)w * s);
     }
 }
 
@@ -157,7 +166,7 @@ static const void *get_glyph_bitmap(lv_font_glyph_dsc_t *gd, lv_draw_buf_t *draw
     if (gd->gid.index == 0 || !prime_unifont_find(&d->data, gd->gid.index, &g))
         return NULL;
 
-    uint32_t w = (uint32_t)g.width * d->scale, h = (uint32_t)d->data.hdr->height * d->scale;
+    uint32_t w = (uint32_t)(g.width + d->bold) * d->scale, h = (uint32_t)d->data.hdr->height * d->scale;
     if (gd->req_raw_bitmap) {
         /* Packed A8, stride == box_w. Valid until the next request. */
         if (d->scratch_size < (size_t)w * h)
@@ -176,6 +185,12 @@ static const void *get_glyph_bitmap(lv_font_glyph_dsc_t *gd, lv_draw_buf_t *draw
 lv_font_t *prime_unifont_create(const void *data, size_t size, unsigned scale,
                                 const lv_font_t *fallback)
 {
+    return prime_unifont_create_ex(data, size, scale, 0, fallback);
+}
+
+lv_font_t *prime_unifont_create_ex(const void *data, size_t size, unsigned scale, unsigned flags,
+                                   const lv_font_t *fallback)
+{
     unifont_dsc_t *d;
     lv_font_t *font;
 
@@ -190,7 +205,8 @@ lv_font_t *prime_unifont_create(const void *data, size_t size, unsigned scale,
         goto fail;
     }
     d->scale = scale;
-    d->scratch_size = (size_t)32 * scale * d->data.hdr->height * scale;
+    d->bold = (flags & PRIME_UNIFONT_BOLD) ? 1 : 0;
+    d->scratch_size = (size_t)(32 + d->bold) * scale * d->data.hdr->height * scale;
     d->scratch = lv_malloc(d->scratch_size);
     if (!d->scratch)
         goto fail;

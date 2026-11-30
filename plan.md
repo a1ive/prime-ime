@@ -214,7 +214,7 @@ dictgen 分别导入两份规则。用同一 Mozc 修订生成参照数据，对
 | FreeType | 阶段二字体渲染 | FTL / GPL-2.0 二选一，选用 FTL |
 | EDK2 stable202611 | UEFI 头文件（只用 `MdePkg/Include`，位于 `ref/edk2-stable202611`） | BSD-2-Clause-Patent |
 
-构建用到的 git 仓库（LVGL、SDL3、Mozc、OpenCC、rime-luna-pinyin、rime-essay、rime-wubi、rime-cangjie、rime-quick、rime-cantonese）是 `deps/` 下的 git submodule，固定 commit，由 Dependabot 每周提更新 PR。EDK2 和 Unifont 按版本号获取到 `ref/`（`scripts/fetch-deps.ps1`）；其余只作参考的项目克隆到 `ref/` 目录下（被 .gitignore 忽略，不入库）。
+构建用到的 git 仓库（LVGL、SDL3、MD4C、Mozc、OpenCC、rime-luna-pinyin、rime-essay、rime-wubi、rime-cangjie、rime-quick、rime-cantonese）是 `deps/` 下的 git submodule，固定 commit，由 Dependabot 每周提更新 PR。EDK2 和 Unifont 按版本号获取到 `ref/`（`scripts/fetch-deps.ps1`）；其余只作参考的项目克隆到 `ref/` 目录下（被 .gitignore 忽略，不入库）。
 
 ### 5.4 本地测试环境
 
@@ -549,7 +549,7 @@ Notepad 是第一阶段的集成测试程序，也是未来 LLM Agent GUI 的原
 | 图片、LaTeX、Mermaid | 不实现 |
 | HTML/CSS | 不支持 |
 
-- Raw 和 Preview 共用同一份源文本。
+- Raw 和 Preview 共用同一份源文本。Notepad 用 Ctrl+P 切换（F1–F5 已分配），预览只读。
 - GFM Table 使用 grid 布局加 spangroup 实现，因为 `lv_table` 的单元格不支持行内样式。
 - 使用 Unifont 期间的样式变通：标题用整数倍放大，粗体通过横向偏移 1px 重绘伪造，斜体暂以颜色区分。
 - Markdown Renderer 封装为独立的 LVGL 组件，预留 `set_text()`、`append_text()` 和 `clear()` 接口，供未来 Agent 的流式输出使用。
@@ -771,7 +771,7 @@ Hangul、自定义 USB HID 驱动、其他输入方案，向 LLM Agent 提供组
 | 词典加载性能 | 实机上从 ESP 读取 20–40 MB 词典的耗时；lite 版裁剪策略 |
 | 词典格式 | Double-array Trie 的空间及查询性能 |
 | LVGL 自研 textedit | Preedit、文节下划线及候选窗口定位 |
-| LVGL Spangroup | CJK 混排、换行及富文本性能 |
+| LVGL Spangroup | CJK 混排与换行已验证（M6）；QEMU TCG 中 plan.md（168 块）建立预览约 250 ms，实机待测 |
 | 字体 | Unifont 放大效果；阶段二按需加载与地区字形选择 |
 | EFI Protocol ABI | 已定（§6 接口约定与 ABI 细节，M5）；实机固件上的验证待 M8 |
 | Firmware 键盘 | F 键上报、`EFI_SHIFT_STATE_VALID` 支持情况、Ctrl 控制码、JIS 及不同厂商兼容性 |

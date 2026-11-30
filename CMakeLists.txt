@@ -68,6 +68,7 @@ set(PRIME_REF_DIR "${CMAKE_SOURCE_DIR}/ref" CACHE PATH "Directory with the upstr
 set(PRIME_LVGL_DIR "${PRIME_DEPS_DIR}/lvgl" CACHE PATH "LVGL source tree")
 set(PRIME_EDK2_DIR "${PRIME_REF_DIR}/edk2-stable202611" CACHE PATH "EDK2 tree (only MdePkg/Include is used)")
 set(PRIME_SDL_DIR "${PRIME_DEPS_DIR}/SDL" CACHE PATH "SDL3 source tree")
+set(PRIME_MD4C_DIR "${PRIME_DEPS_DIR}/md4c" CACHE PATH "MD4C source tree (Markdown parser)")
 set(PRIME_UNIFONT_DIR "${PRIME_REF_DIR}/unifont-18.0.01" CACHE PATH "GNU Unifont source release")
 set(PRIME_UNIFONT_VERSION "18.0.01" CACHE STRING "GNU Unifont version")
 set(PRIME_RIME_WUBI_DIR "${PRIME_DEPS_DIR}/rime-wubi" CACHE PATH "rime-wubi checkout (wubi86 table)")
@@ -209,6 +210,27 @@ endif()
 if(PRIME_APPS)
 include(cmake/lvgl.cmake)
 
+# ----------------------------------------------------------------- MD4C
+
+# Markdown parser of the Notepad preview (plan.md §8.2). entity.c (from
+# md4c-html) decodes named entities.
+if(NOT EXISTS "${PRIME_MD4C_DIR}/src/md4c.c")
+  message(FATAL_ERROR "MD4C sources not found in ${PRIME_MD4C_DIR} (set PRIME_MD4C_DIR)")
+endif()
+add_library(md4c STATIC "${PRIME_MD4C_DIR}/src/md4c.c" "${PRIME_MD4C_DIR}/src/entity.c")
+target_include_directories(md4c SYSTEM PUBLIC "${PRIME_MD4C_DIR}/src")
+target_compile_definitions(md4c PUBLIC MD4C_USE_UTF8)
+target_compile_options(md4c PRIVATE -w)
+if(PRIME_UEFI)
+  target_link_libraries(md4c PRIVATE prime_libc)
+endif()
+
+# Markdown document model (no LVGL; also linked into test_core).
+add_library(prime_md STATIC widgets/markdown/prime_md.c)
+target_include_directories(prime_md PUBLIC widgets/markdown)
+target_link_libraries(prime_md PUBLIC prime md4c)
+prime_warnings(prime_md)
+
 # ------------------------------------------------------------- platform
 
 add_library(prime_platform STATIC
@@ -216,6 +238,7 @@ add_library(prime_platform STATIC
   platform/common/prime_indev.c
   widgets/font/prime_unifont.c
   widgets/ime/prime_ime_ui.c
+  widgets/markdown/prime_markdown.c
   widgets/textedit/prime_textbuf.c
   widgets/textedit/prime_textcodec.c
   widgets/textedit/prime_textedit.c)
@@ -224,9 +247,10 @@ target_include_directories(prime_platform PUBLIC
   platform/common
   widgets/font
   widgets/ime
+  widgets/markdown
   widgets/textedit)
 target_compile_definitions(prime_platform PUBLIC PRIME_UNIFONT_LVGL)
-target_link_libraries(prime_platform PUBLIC prime prime_protocol lvgl)
+target_link_libraries(prime_platform PUBLIC prime prime_protocol prime_md lvgl)
 prime_warnings(prime_platform)
 
 if(PRIME_UEFI)
@@ -377,6 +401,9 @@ set(_stage_files
   "licenses/PRIME-BSD-2-Clause.txt|${CMAKE_SOURCE_DIR}/LICENSES/BSD-2-Clause.txt"
   "licenses/Unifont-OFL-1.1.txt|${PRIME_UNIFONT_DIR}/OFL-1.1.txt"
   "licenses/LVGL-MIT.txt|${PRIME_LVGL_DIR}/LICENCE.txt")
+if(PRIME_APPS)
+  list(APPEND _stage_files "licenses/MD4C-MIT.txt|${PRIME_MD4C_DIR}/LICENSE.md")
+endif()
 if(PRIME_DESKTOP)
   list(APPEND _stage_files "licenses/SDL-zlib.txt|${PRIME_SDL_DIR}/LICENSE.txt")
 endif()
@@ -473,6 +500,7 @@ if(PRIME_DESKTOP)
     tests/test_core.c
     tests/test_ime.c
     tests/test_protocol.c
+    tests/test_markdown.c
     tests/test_textbuf.c
     tests/textbuf_alloc.c
     widgets/textedit/prime_textcodec.c
@@ -486,7 +514,7 @@ if(PRIME_DESKTOP)
     PRIME_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     PRIME_STAGE_DIR="${PRIME_STAGE_DIR}")
   target_sources(test_core PRIVATE widgets/font/prime_unifont.c)
-  target_link_libraries(test_core PRIVATE prime prime_protocol prime_dictbuild)
+  target_link_libraries(test_core PRIVATE prime prime_protocol prime_dictbuild prime_md)
   # setjmp/longjmp use the MS x64 ABI, which a Windows x64 host shares.
   if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
     target_sources(test_core PRIVATE libc/src/setjmp.c)

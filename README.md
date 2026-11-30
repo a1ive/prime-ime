@@ -12,6 +12,7 @@
 - M3（中文全拼）：音节 ID 词典（luna_pinyin 读音 + rime-essay 词频，OpenCC t2s 转为简体）、Phonetic Engine（音节图、Lattice、Viterbi、简拼、末音节补全、隔音符、纠错拼写）、整句与部分选择。
 - M4（日文输入）：Mozc OSS 词典、罗马字转假名、整句假名汉字转换、文节候选与边界调整、F6–F10 字形转换。
 - M5（EFI Protocol）：`EFI_PRIME_PROTOCOL`（`protocol/prime_protocol.h`）、驱动 PrimeDxe.efi（多个应用共享已加载的词典）、客户端（找到常驻驱动 → 从应用目录加载 PrimeDxe.efi → 进程内引擎，三种方式走同一套协议代码）；用户词典与学习（默认关闭，写临时文件再改名，由驱动节流保存）。
+- M6（Markdown 预览）：MD4C 解析为文档树，用原生 LVGL 控件渲染（spangroup 段落、网格表格、代码块、列表、引用、提示块、脚注），Notepad 中 Ctrl+P 在原文与预览之间切换；Unifont 样式变通（标题放大、伪粗体、斜体用颜色）。
 - M10 第一步（Windows 输入法）：`PrimeTsf.dll`，TSF 文本服务（Win32 + GDI，约 290 KB，不依赖 LVGL / SDL3），词典只读映射、多进程共享；简体、繁体、香港、日语四个 profile。
 - M7 输入法部分（繁体中文、粤语）：倉頡五代、速成、粵拼、注音（大千键盘），词典按需加载，预编辑按 `[preedit]` 显示字根或注音符号。地区字形（FreeType + Noto）尚未开始。
 
@@ -26,7 +27,8 @@ engines/japanese/ 日语罗马字组合、带词性连接代价的 Viterbi 解�
 methods/          输入法配置（methods/<id>.ini），如 pinyin/pinyin.ini、wubi/wubi86.ini、cangjie/cangjie5.ini
 libc/             UEFI 精简 libc shim（mem*/str*/qsort/strto*/snprintf/setjmp/malloc）
 platform/         平台抽象：common（LVGL indev、日志、主循环）、uefi、sdl；win32（VK 翻译）、tsf（Windows 输入法 DLL）
-widgets/font/     Unifont 加载器（lv_font_t）及 unifont*.bin 格式定义
+widgets/font/     Unifont 加载器（lv_font_t，含伪粗体）及 unifont*.bin 格式定义
+widgets/markdown/ Markdown：MD4C → 文档树（prime_md.c，不依赖 LVGL）→ LVGL 控件（prime_markdown.c）
 widgets/textedit/ 编辑控件：gap buffer、文件编码转换、LVGL 绘制
 widgets/ime/      IME 前端：preedit、候选窗口
 protocol/         EFI_PRIME_PROTOCOL 定义（BSD-2-Clause）、协议实现（service）、PrimeDxe 驱动、应用侧客户端
@@ -168,7 +170,7 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhonggu
 
 ## Notepad
 
-纯文本编辑器（Markdown 预览在 M6），用于集成测试 IME。F1 显示全部快捷键。
+纯文本编辑器，带 Markdown 预览，用于集成测试 IME。F1 显示全部快捷键。
 
 | 按键 | 功能 |
 |---|---|
@@ -176,11 +178,18 @@ build/sdl/prime_harness.exe --data build/sdl/stage --method pinyin "woshizhonggu
 | Ctrl+Z / Y，Ctrl+X / C / V，Ctrl+A | 撤销、重做、剪切、复制、粘贴、全选 |
 | Ctrl+F 或 F2，F3 / Shift+F3 | 查找，下一个 / 上一个 |
 | Ctrl+G | 跳到行 |
+| Ctrl+P | Markdown 预览（只读；方向键、PageUp / PageDown、Space、Home / End 滚动，Esc 或 Ctrl+P 返回原文） |
 | F12 / F11 | IME 开关 / 下一个输入法（全拼 → 五笔86 → 日语 → 倉頡 → 速成 → 粵拼 → 注音） |
 | F4 / F5 | Keyboard Inspector 行 / 切换字体（unifont / unifont_jp） |
 | Ctrl+Q | 退出（有未保存修改时先确认） |
 
 编码（UTF-8、UTF-8 BOM、UTF-16LE/BE）和换行符（LF / CRLF）在打开时识别，保存时保持不变。
+
+预览支持 CommonMark 与 GitHub 扩展（表格、删除线、任务列表、自动链接、`> [!NOTE]` 提示块、脚注）。图片只显示替代文字，HTML 按原文显示，不支持 LaTeX 和语法高亮。进入预览时滚动到光标所在的块。`tests/markdown/sample.md` 是各种元素的示例：
+
+```powershell
+python tools/qemu/qemu_smoke.py --copy tests/markdown/sample.md --app "Notepad.efi sample.md" --steps "wait:25;key:ctrl-p;wait:3;shot:preview;key:ctrl-q;wait:3"
+```
 
 全拼输入：字母组成拼音，preedit 按最优切分显示音节（`wo shi zhong guo ren`），第一个候选是整句，其后是从当前位置开始的词（长的在前）。
 

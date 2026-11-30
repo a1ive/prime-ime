@@ -52,6 +52,15 @@ bool prime_unifont_find(const prime_unifont_data_t *f, uint32_t cp, prime_unifon
  */
 lv_font_t *prime_unifont_create(const void *data, size_t size, unsigned scale,
                                 const lv_font_t *fallback);
+
+/*
+ * Style flags of prime_unifont_create_ex(). Unifont has a single weight:
+ * BOLD draws each glyph twice, the second time one font pixel to the right,
+ * and widens the advance by that pixel (plan.md §8.2).
+ */
+#define PRIME_UNIFONT_BOLD 0x1u
+lv_font_t *prime_unifont_create_ex(const void *data, size_t size, unsigned scale, unsigned flags,
+                                   const lv_font_t *fallback);
 void prime_unifont_destroy(lv_font_t *font);
 
 /* Information text stored in the file (source, version, license). */

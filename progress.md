@@ -367,3 +367,38 @@ SDL 的 11 组 CTest 全部通过，共 46695 项主机检查；拼音整句评�
 - `layout = ansi`（默认）而固件已本地化时，字符会被补偿回 US；这种情况需设 `firmware_layout = off`。
 - 韩文 한/영、한자 键同样被丢弃，尚无韩文布局文件；用 F12 开关。
 - 只在 QEMU 中验证，尚未在实机和厂商固件上测试。
+
+## M6：Markdown Renderer — 完成（2026-11-30）
+
+| plan.md 条目 | 实现 |
+|---|---|
+| MD4C | `deps/md4c`（submodule，`f9e5eb2`），编译 `md4c.c` 和 md4c-html 的 `entity.c`（命名实体表），`MD4C_USE_UTF8`；UEFI 下只用 libc shim 已有的函数，未新增 shim |
+| 文档树 | `widgets/markdown/prime_md.c`（不依赖 LVGL）：MD4C 回调 → 块节点树 + 带样式的文本段；实体解码、NUL → U+FFFD、软换行在两个宽字符之间去掉空格（中日文段落折行不插空格）、代码块 Tab 展开为 4 列、紧凑列表的行内文本补成段落、容器嵌套超过 16 层时并入最深一层；`prime_md_dump()` 输出文本形式供测试 |
+| 原生 LVGL 渲染 | `widgets/markdown/prime_markdown.c`：段落、标题用 spangroup（每个文本段一个 span），代码块为底色框内自动换行的 label，列表 / 引用 / 提示块 / 脚注为嵌套 flex 容器，表格为 grid（列宽按内容并压缩到可用宽度，单元格内换行，同一行等高，1 px 间隙作表格线），水平线为色条 |
+| 方言 | CommonMark + GitHub 扩展（表格、删除线、任务列表、宽松自动链接、`> [!NOTE]` 等提示块、脚注）；不支持 HTML（`MD_FLAG_NOHTML`，按原文显示）；图片显示为 `[替代文字]` |
+| Unifont 样式变通 | 标题：H1 两倍伪粗体、H2 两倍、H3–H6 伪粗体加颜色，H1/H2 下有横线；粗体：`prime_unifont_create_ex(..., PRIME_UNIFONT_BOLD)` 在加载器中把字形与右移一个字体像素的自身叠加，宽度加 1；斜体以颜色区分；行内代码、链接（下划线）、删除线（删除线装饰）各有颜色 |
+| 组件接口 | `prime_markdown_set_text()`、`append_text()`、`clear()`、`set_fonts()`、`scroll_to_source()`、`handle_key()`。每次更新整篇重新解析，但保留首尾未变化的顶层块的控件，只重建中间变化的块（流式追加时通常只重建最后一块）；含表格时宽度变化后异步重建 |
+| Raw / Preview | Notepad 的 Ctrl+P 切换（F1–F5 已占用），预览只读：方向键、PageUp/Down、Space / Shift+Space、Home/End 滚动，Esc 或 Ctrl+P 回到原文；进入预览前提交组字并滚动到光标所在的块；查找、跳到行先回到原文；新建、打开、切换字体时刷新预览；标题栏和状态栏显示预览模式 |
+
+### 验证
+
+- 主机单元测试新增 `test_markdown`：行内样式与组合、Setext 标题、软 / 硬换行（含中日文）、实体（命名、两码点、十进制 / 十六进制、0、代理、越界、未知）、NUL、图片、HTML 原样显示、脚注编号与顺序、自动链接、代码块（语言、Tab 展开、宽字符、空块、缩进代码）、列表（嵌套层级、起始编号、松紧、任务）、引用嵌套、提示块、表格（对齐、补齐缺失单元格）、嵌套深度上限、块比较与源位置、3000 个随机输入的索引检查、dump 截断。共 54693 项通过。
+- `test_notepad` 新增：Ctrl+P 进入预览、只读、滚动键、流式追加只重建一块且保留未变化控件、中间修改只重建一块、清空、F2 回到原文、组字中按 Ctrl+P 先提交、F5 换字体后重建、长单元格表格压缩到预览宽度并换行且同一行等高。SDL 的 11 组 CTest 全部通过。
+- `uefi-x64`、`uefi-aa64`、`win-x64` 构建无警告；Notepad.efi（x64）约 1.5 MB。
+- QEMU x64 / AArch64（`qemu_smoke.py --copy tests/markdown/sample.md --app "Notepad.efi sample.md"`）截图检查 `tests/markdown/sample.md` 的全部元素。QEMU x64 中预览 plan.md（41 KB，168 个顶层块）：建立控件约 250 ms（TCG），PageDown 和 End 滚动正常，长段落、宽表格在 1280 像素宽度内换行。
+
+### 与 plan.md 的差异 / 实现决定
+
+- 预览切换键为 Ctrl+P（plan.md §8.2 未指定；F1–F5 均已分配给帮助、查找、Keyboard Inspector 和字体）。
+- 解析与渲染分为两层：MD4C 回调先整理成文档树（可在主机测试、可比较），再生成控件；而不是在回调中直接创建 LVGL 对象。
+- 代码块自动换行而不是横向滚动：只用键盘时无法单独滚动某个代码块。
+- 表格没有用 `LV_GRID_ALIGN_STRETCH`：LVGL 按子对象的内容高度计算拉伸行的高度，不含 padding；改为自行计算每行的高度。
+- `tools/qemu/qemu_smoke.py` 新增 `--copy FILE`，把额外文件放进临时 ESP 的 `EFI\PRIME`。
+
+### 未完成 / 已知限制
+
+- P1：链接跳转、复制代码块未实现（链接只显示样式）。不支持鼠标滚轮（与编辑器相同），可用鼠标 / 触摸板拖动。
+- 每次更新都完整解析；控件数随文档长度增长，超大文件未设上限。
+- 斜体只用颜色表示；粗体是伪粗体，字符宽 1 像素，等宽对齐在粗体处会错开。
+- 表格最多 64 列，过宽时各列至少保留 4 个字符宽，可能超出可视宽度（被裁掉）。
+- 尚未在实机固件上测量建立预览的耗时。

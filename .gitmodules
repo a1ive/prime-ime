@@ -48,3 +48,8 @@
 	url = https://github.com/rime/rime-wubi
 	branch = master
 	shallow = true
+[submodule "deps/md4c"]
+	path = deps/md4c
+	url = https://github.com/mity/md4c
+	branch = master
+	shallow = true

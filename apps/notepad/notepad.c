@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * PRIME Notepad, raw mode (plan.md §8.1, M2): a plain-text editor that
- * integrates the IME. Markdown preview comes with M6.
+ * PRIME Notepad (plan.md §8): a plain-text editor that integrates the IME
+ * (raw mode, M2) and renders the same text as Markdown (preview, M6).
  *
  *   Ctrl+N new          Ctrl+O open         Ctrl+S save    Ctrl+Shift+S save as
  *   Ctrl+F / F2 find    F3 / Shift+F3 next / previous      Ctrl+G go to line
  *   Ctrl+Z / Ctrl+Y undo / redo     Ctrl+X/C/V cut / copy / paste   Ctrl+A all
+ *   Ctrl+P Markdown preview (read-only; Esc or Ctrl+P back to raw)
  *   F1 help    F4 keyboard inspector    F5 switch font    Ctrl+Q quit
  *   F12 IME on/off, F11 next input method (default keymap)
  *
@@ -19,6 +20,7 @@
 
 #include "prime.h"
 #include "prime_ime_ui.h"
+#include "prime_markdown.h"
 #include "prime_platform_lv.h"
 #include "prime_textcodec.h"
 #include "prime_textedit.h"
@@ -50,9 +52,11 @@ static struct {
 
     void *font_data;
     lv_font_t *font;
+    lv_font_t *font_bold, *font_h1, *font_h2; /* Markdown preview */
 
     lv_obj_t *title;
     lv_obj_t *editor;
+    lv_obj_t *preview;
     lv_obj_t *inspector;
     lv_obj_t *inspector_bar;
     lv_obj_t *status_left;
@@ -64,6 +68,7 @@ static struct {
     char find[256];
     char message[256];
     bool inspector_on;
+    bool preview_on;
 
     dialog_t dlg;
     after_t after;
@@ -151,6 +156,33 @@ static void load_config(void)
 
 /* ----------------------------------------------------------------- font --- */
 
+static void destroy_preview_fonts(void)
+{
+    prime_unifont_destroy(app.font_bold);
+    prime_unifont_destroy(app.font_h1);
+    prime_unifont_destroy(app.font_h2);
+    app.font_bold = app.font_h1 = app.font_h2 = NULL;
+}
+
+/* Preview fonts from the same Unifont data: fake bold, and headings at
+ * twice the scale (plan.md §8.2). Missing variants fall back to the text
+ * font. */
+static void preview_fonts(const void *data, size_t size)
+{
+    unsigned s = (unsigned)app.scale, big = s * 2 <= 8 ? s * 2 : 8;
+    app.font_bold = prime_unifont_create_ex(data, size, s, PRIME_UNIFONT_BOLD, app.font->fallback);
+    app.font_h1 = prime_unifont_create_ex(data, size, big, PRIME_UNIFONT_BOLD, &lv_font_montserrat_32);
+    app.font_h2 = prime_unifont_create_ex(data, size, big, 0, &lv_font_montserrat_32);
+}
+
+static void apply_preview_fonts(void)
+{
+    if (!app.preview)
+        return;
+    prime_markdown_fonts_t f = { app.font, app.font_bold, app.font_h1, app.font_h2 };
+    prime_markdown_set_fonts(app.preview, &f);
+}
+
 static bool load_font(const char *file)
 {
     void *data;
@@ -168,17 +200,23 @@ static bool load_font(const char *file)
         return false;
     }
     lv_font_t *old = app.font;
+    lv_font_t *old_bold = app.font_bold, *old_h1 = app.font_h1, *old_h2 = app.font_h2;
     void *old_data = app.font_data;
     app.font = f;
     app.font_data = data;
+    preview_fonts(data, size);
     snprintf(app.font_file, sizeof(app.font_file), "%s", file);
     lv_obj_set_style_text_font(lv_screen_active(), f, 0);
     lv_obj_set_style_text_font(lv_layer_top(), f, 0);
     if (app.ime)
         prime_ime_ui_set_font(app.ime, f);
+    apply_preview_fonts();
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(NULL);
     prime_unifont_destroy(old);
+    prime_unifont_destroy(old_bold);
+    prime_unifont_destroy(old_h1);
+    prime_unifont_destroy(old_h2);
     if (old_data)
         prime_platform_free_file(old_data);
     return true;
@@ -211,8 +249,8 @@ static const char *base_name(const char *path)
 static void update_title(void)
 {
     bool mod = prime_textedit_modified(app.editor);
-    lv_label_set_text_fmt(app.title, "PRIME Notepad  —  %s%s", app.path[0] ? app.path : "untitled",
-                          mod ? " *" : "");
+    lv_label_set_text_fmt(app.title, "PRIME Notepad  —  %s%s%s", app.path[0] ? app.path : "untitled",
+                          mod ? " *" : "", app.preview_on ? "   [Markdown preview]" : "");
 }
 
 static void update_status(void)
@@ -224,9 +262,14 @@ static void update_status(void)
         return;
     prime_textedit_get_line_col(app.editor, &line, &col);
     bool msg = app.message[0] != '\0';
-    lv_label_set_text_fmt(app.status_left, "Ln %u, Col %u   %s %s   %s", (unsigned)line + 1,
-                          (unsigned)col + 1, prime_text_encoding_name(app.fmt.encoding),
-                          app.fmt.crlf ? "CRLF" : "LF", msg ? app.message : "F1: help");
+    if (app.preview_on)
+        lv_label_set_text_fmt(app.status_left, "Preview   %s %s   %s",
+                              prime_text_encoding_name(app.fmt.encoding), app.fmt.crlf ? "CRLF" : "LF",
+                              msg ? app.message : "Ctrl+P / Esc: edit   F1: help");
+    else
+        lv_label_set_text_fmt(app.status_left, "Ln %u, Col %u   %s %s   %s", (unsigned)line + 1,
+                              (unsigned)col + 1, prime_text_encoding_name(app.fmt.encoding),
+                              app.fmt.crlf ? "CRLF" : "LF", msg ? app.message : "F1: help");
 
     prime_keymap_describe(&app.keymap, PRIME_ACTION_IME_TOGGLE, toggle, sizeof(toggle));
     prime_keymap_describe(&app.keymap, PRIME_ACTION_METHOD_NEXT, next, sizeof(next));
@@ -269,6 +312,58 @@ static void update_inspector(const prime_key_event_t *ev)
                           (unsigned)ev->raw_toggle);
 }
 
+/* -------------------------------------------------------------- preview --- */
+
+/* Render the editor's text; scroll to the block at the caret. */
+static bool refresh_preview(void)
+{
+    size_t len;
+    char *text = prime_textedit_get_text(app.editor, &len);
+    if (!text) {
+        message("Out of memory");
+        return false;
+    }
+    prime_status_t st = prime_markdown_set_text(app.preview, text, len);
+    free(text);
+    if (st != PRIME_OK) {
+        message("Cannot render the preview (error %d)", st);
+        return false;
+    }
+    prime_markdown_scroll_to_source(app.preview, prime_textedit_get_cursor(app.editor));
+    return true;
+}
+
+static bool set_target(lv_obj_t *te);
+
+static bool set_preview(bool on)
+{
+    if (on == app.preview_on)
+        return true;
+    if (on) {
+        /* A composition is committed into the document first. */
+        if (!set_target(NULL))
+            return false;
+        lv_obj_set_hidden(app.editor, true);
+        lv_obj_set_hidden(app.preview, false);
+        app.preview_on = true;
+        uint32_t t0 = prime_platform_ticks_ms();
+        if (!refresh_preview()) {
+            set_preview(false);
+            return false;
+        }
+        message("Markdown preview: %u blocks, %u ms",
+                (unsigned)prime_markdown_block_count(app.preview),
+                (unsigned)(prime_platform_ticks_ms() - t0));
+    } else {
+        lv_obj_set_hidden(app.preview, true);
+        lv_obj_set_hidden(app.editor, false);
+        app.preview_on = false;
+        set_target(app.editor);
+        update_status();
+    }
+    return true;
+}
+
 /* ----------------------------------------------------------------- files --- */
 
 static bool valid_path(const char *path)
@@ -292,6 +387,8 @@ static bool load_file(const char *path)
         snprintf(app.path, sizeof(app.path), "%s", path);
         app.fmt.encoding = PRIME_ENC_UTF8;
         app.fmt.crlf = false;
+        if (app.preview_on)
+            refresh_preview();
         message("New file: %s", path);
         return true;
     }
@@ -316,6 +413,8 @@ static bool load_file(const char *path)
     }
     app.fmt = fmt;
     snprintf(app.path, sizeof(app.path), "%s", path);
+    if (app.preview_on)
+        refresh_preview();
     message("Opened %s (%u bytes, %u lines, %u ms)", base_name(path), (unsigned)size,
             (unsigned)prime_textbuf_line_count(prime_textedit_buffer(app.editor)),
             (unsigned)(prime_platform_ticks_ms() - t0));
@@ -357,6 +456,8 @@ static void new_file(void)
     app.path[0] = '\0';
     app.fmt.encoding = PRIME_ENC_UTF8;
     app.fmt.crlf = false;
+    if (app.preview_on)
+        refresh_preview();
     message("New document");
 }
 
@@ -376,7 +477,7 @@ static bool set_target(lv_obj_t *te)
 
 static bool close_dialog(void)
 {
-    if (!set_target(app.editor))
+    if (!set_target(app.preview_on ? NULL : app.editor))
         return false;
     app.dlg = DLG_NONE;
     lv_obj_set_hidden(app.dlg_overlay, true);
@@ -500,7 +601,7 @@ static void dialog_ready_cb(lv_event_t *e)
 
 static void show_help(void)
 {
-    char toggle[48], next[48], buf[1400];
+    char toggle[48], next[48], buf[1600];
     prime_keymap_describe(&app.keymap, PRIME_ACTION_IME_TOGGLE, toggle, sizeof(toggle));
     prime_keymap_describe(&app.keymap, PRIME_ACTION_METHOD_NEXT, next, sizeof(next));
     snprintf(buf, sizeof(buf),
@@ -511,7 +612,9 @@ static void show_help(void)
              "Ctrl+X  cut             Ctrl+C  copy            Ctrl+V  paste\n"
              "Ctrl+F / F2  find       F3 / Shift+F3  next / previous match\n"
              "Ctrl+G  go to line      F4  keyboard inspector  F5  switch font\n"
-             "Shift+arrows  select    Ctrl+Left/Right  word   Ctrl+Home/End  document\n\n"
+             "Shift+arrows  select    Ctrl+Left/Right  word   Ctrl+Home/End  document\n"
+             "Ctrl+P  Markdown preview (read-only): arrows, PageUp/Down, Space and\n"
+             "        Home/End scroll; Esc or Ctrl+P returns to the text\n\n"
              "IME:  %s  on / off      %s  next input method\n"
              "      Space  convert / first candidate    1-9  choose    Enter  raw input\n"
              "      PageUp / PageDown  page             Esc  cancel\n"
@@ -590,6 +693,34 @@ static bool key_hook(void *user, const prime_key_event_t *ev)
         } else if (c == 'n' || ev->key == PRIME_KEY_ESCAPE) {
             close_dialog();
         }
+        return true;
+    }
+
+    /* Before the IME: showing the preview commits the composition. */
+    if (app.dlg == DLG_NONE && !ev->action && is_ctrl_char(ev, 'p')) {
+        set_preview(!app.preview_on);
+        update_status();
+        return true;
+    }
+    if (app.preview_on && app.dlg == DLG_NONE) {
+        bool edit_cmd = is_ctrl_char(ev, 'f') || is_ctrl_char(ev, 'g') ||
+                        ev->key == PRIME_KEY_F2 || ev->key == PRIME_KEY_F3;
+        if (ev->action == PRIME_ACTION_IME_TOGGLE || ev->action == PRIME_ACTION_METHOD_NEXT) {
+            if (app.ime)
+                prime_ime_ui_key(app.ime, ev);
+        } else if (ev->key == PRIME_KEY_ESCAPE) {
+            set_preview(false);
+        } else if (prime_markdown_handle_key(app.preview, ev)) {
+            /* scrolled */
+        } else if (edit_cmd) {
+            /* Find and go to line work on the text. */
+            if (set_preview(false))
+                shortcut(ev);
+        } else if (!shortcut(ev) && (ev->text || ev->key == PRIME_KEY_ENTER ||
+                                     ev->key == PRIME_KEY_BACKSPACE || ev->key == PRIME_KEY_DELETE)) {
+            message("The preview is read-only. Ctrl+P / Esc: edit");
+        }
+        update_status();
         return true;
     }
 
@@ -704,6 +835,18 @@ static void build_ui(void)
     prime_textedit_set_tab_width(app.editor, app.tab_width);
     lv_obj_add_event_cb(app.editor, editor_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
+    app.preview = prime_markdown_create(scr);
+    lv_obj_set_width(app.preview, LV_PCT(100));
+    lv_obj_set_flex_grow(app.preview, 1);
+    lv_obj_set_style_radius(app.preview, 0, 0);
+    lv_obj_set_style_border_width(app.preview, 0, 0);
+    lv_obj_set_style_pad_hor(app.preview, 12 * app.scale, 0);
+    lv_obj_set_style_pad_ver(app.preview, 8 * app.scale, 0);
+    lv_obj_set_style_bg_color(app.preview, lv_color_hex(0x111318), 0);
+    lv_obj_set_style_text_color(app.preview, lv_color_hex(0xe6e6e6), 0);
+    lv_obj_set_hidden(app.preview, true);
+    apply_preview_fonts();
+
     app.inspector_bar = bar(scr);
     app.inspector = lv_label_create(app.inspector_bar);
     lv_obj_set_style_text_color(app.inspector, lv_palette_lighten(LV_PALETTE_CYAN, 2), 0);
@@ -772,6 +915,9 @@ int prime_app_main(void)
     prime_platform_set_close_handler(NULL);
 
     prime_ime_ui_destroy(app.ime);
+    lv_obj_delete(app.preview);
+    app.preview = NULL;
+    destroy_preview_fonts();
     prime_unifont_destroy(app.font);
     if (app.font_data)
         prime_platform_free_file(app.font_data);

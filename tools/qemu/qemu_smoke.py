@@ -13,7 +13,9 @@ to <out>/serial.log.
 Shell: startup.nsh changes to fs0:\EFI\PRIME and runs each --run line in
 order (default: the --app image), e.g. --run "load PrimeDxe.efi" --run
 Notepad.efi --run KeyInspector.efi. --set SECTION.KEY=VALUE overrides a
-prime.ini entry in the staged copy (--set ime.learning=true).
+prime.ini entry in the staged copy (--set ime.learning=true). --copy FILE
+puts an extra file into EFI\PRIME (--copy tests/markdown/sample.md
+--app "Notepad.efi sample.md").
 
 Steps (separated by ';'):
     wait:SECONDS    sleep
@@ -100,7 +102,7 @@ def override_ini(path, settings):
         f.write("\n".join(lines) + "\n")
 
 
-def make_esp(work, arch, stage, runs, settings):
+def make_esp(work, arch, stage, runs, settings, copies=()):
     esp = os.path.join(work, "esp-" + arch)
     shutil.rmtree(esp, ignore_errors=True)
     boot = "BOOTX64.EFI" if arch == "x64" else "BOOTAA64.EFI"
@@ -116,6 +118,8 @@ def make_esp(work, arch, stage, runs, settings):
     shutil.copytree(stage, os.path.join(esp, "EFI", "PRIME"))
     if settings:
         override_ini(os.path.join(esp, "EFI", "PRIME", "prime.ini"), settings)
+    for path in copies:
+        shutil.copy(path, os.path.join(esp, "EFI", "PRIME", os.path.basename(path)))
     with open(os.path.join(esp, "startup.nsh"), "w", newline="") as f:
         f.write("fs0:\r\ncd \\EFI\\PRIME\r\n")
         for line in runs:
@@ -155,6 +159,8 @@ def main():
                     help="UEFI Shell line for startup.nsh (repeatable; default: --app)")
     ap.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE",
                     help="override a prime.ini entry in the staged copy (repeatable)")
+    ap.add_argument("--copy", action="append", default=[], metavar="FILE",
+                    help="copy a file into EFI/PRIME of the ESP (repeatable)")
     ap.add_argument("--qemu-dir", default=os.path.join(ROOT, "qemu"))
     ap.add_argument("--work", default=os.path.join(ROOT, "build", "qemu-smoke"))
     ap.add_argument("--out", help="screenshots and serial log (default <work>/out-<arch>)")
@@ -165,7 +171,8 @@ def main():
     stage = args.stage or os.path.join(ROOT, "build", "uefi-" + args.arch, "stage")
     out = args.out or os.path.join(args.work, "out-" + args.arch)
     os.makedirs(out, exist_ok=True)
-    esp = make_esp(args.work, args.arch, stage, args.run or [args.app], args.set)
+    esp = make_esp(args.work, args.arch, stage, args.run or [args.app], args.set,
+                   args.copy)
 
     proc = subprocess.Popen(qemu_cmd(args.arch, args.qemu_dir, esp, out, args.port),
                             cwd=args.qemu_dir)
