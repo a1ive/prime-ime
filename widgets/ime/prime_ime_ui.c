@@ -65,6 +65,12 @@ static prime_status_t host_write(void *user, const char *path, const void *data,
     return prime_platform_replace_file(path, data, size);
 }
 
+static prime_status_t host_write_restore(void *user, const char *path)
+{
+    (void)user;
+    return prime_platform_restore_file(path);
+}
+
 /* ---------------------------------------------------- candidate window */
 
 static int32_t unit(const prime_ime_ui_t *ui)
@@ -218,7 +224,9 @@ static void refresh(prime_ime_ui_t *ui)
 static bool deliver_commit(prime_ime_ui_t *ui)
 {
     size_t n;
-    const char *text = prime_client_peek_commit(ui->client, &n);
+    const char *text;
+    if (prime_client_read_commit(ui->client, &text, &n) != PRIME_OK)
+        return false;
     if (!n)
         return true;
     if (ui->target && !prime_textedit_insert(ui->target, text, n))
@@ -265,7 +273,7 @@ prime_ime_ui_t *prime_ime_ui_create(const lv_font_t *font)
     if (prime_platform_read_file("prime.ini", &data, &size) != PRIME_OK)
         data = NULL;
     prime_client_config_t cfg = {
-        .host = { NULL, host_alloc, host_free, host_read, host_free_file, host_log, host_write },
+        .host = { NULL, host_alloc, host_free, host_read, host_free_file, host_log, host_write, host_write_restore },
         .ini = data,
         .ini_len = size,
         .ticks_ms = prime_platform_ticks_ms,
@@ -349,8 +357,7 @@ bool prime_ime_ui_key(prime_ime_ui_t *ui, const prime_key_event_t *ev)
         prime_platform_log("ime: method %s ready in %u ms", info.id ? info.id : "-",
                            (unsigned)(prime_platform_ticks_ms() - t0));
     }
-    apply(ui, r);
-    return (r & PRIME_RESULT_CONSUMED) != 0;
+    return !apply(ui, r) || (r & PRIME_RESULT_CONSUMED) != 0;
 }
 
 bool prime_ime_ui_commit(prime_ime_ui_t *ui)

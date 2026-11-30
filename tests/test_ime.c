@@ -1472,6 +1472,15 @@ void test_phonetic(void)
     prime_context_destroy(ctx);
     CHECK(prime_engine_destroy(e) == PRIME_OK);
     CHECK(allocs == 0);
+    /* A Zhuyin-like display crosses the allocation boundary before the
+     * input limit. Fail each growth of both the sentence and preedit. */
+    static const char display_ini[] =
+        "[method]\nid=display\nengine=phonetic\n[preedit]\nn=ㄋ\ni=ㄧ\n";
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S(display_ini), pdict, psize) == PRIME_OK);
+    check_atomic(e, &km, "nininininininininininininini{Enter}");
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    CHECK(allocs == 0);
     free(pdict);
     free(tdict);
 }
@@ -1539,6 +1548,22 @@ static void fs_put(const char *path, const void *data, size_t size)
     fs_write(NULL, path, data, size);
     g_fs_write_error = saved;
     g_fs_writes--;
+}
+
+static prime_status_t fs_restore(void *u, const char *path)
+{
+    char temp[64];
+    snprintf(temp, sizeof(temp), "%s%s", path, PRIME_TEMP_SUFFIX);
+    int i = fs_find(temp);
+    if (i < 0)
+        return PRIME_E_NOT_FOUND;
+    prime_status_t st = fs_write(u, path, g_fs[i].data, g_fs[i].size);
+    if (st == PRIME_OK) {
+        g_fs_writes--;
+        free(g_fs[i].data);
+        g_fs[i] = g_fs[--g_fs_count];
+    }
+    return st;
 }
 
 static void fs_clear(void)
@@ -1694,7 +1719,7 @@ void test_learning(void)
     test_user_format();
 
     int allocs = 0;
-    prime_host_t host = { &allocs, t_alloc, t_free, fs_read, t_free_file, t_log, fs_write };
+    prime_host_t host = { &allocs, t_alloc, t_free, fs_read, t_free_file, t_log, fs_write, fs_restore };
     prime_engine_t *e;
     prime_context_t *ctx, *other;
     prime_keymap_t km;
@@ -1876,6 +1901,15 @@ void test_learning(void)
         int writes = g_fs_writes;
         g_fs_read_error = PRIME_OK;
         prime_context_destroy(ctx);
+        if (round == 0) {
+            g_fs_write_error = PRIME_E_IO;
+            CHECK(prime_engine_save_user(e, 0, true) == PRIME_E_IO);
+            CHECK(prime_engine_user_dirty(e) && g_fs_writes == writes);
+            int tmp = fs_find("user/t.dict" PRIME_TEMP_SUFFIX);
+            CHECK(tmp >= 0 && g_fs[tmp].size == good_size &&
+                  memcmp(g_fs[tmp].data, good, good_size) == 0);
+            g_fs_write_error = PRIME_OK;
+        }
         CHECK(prime_engine_save_user(e, 0, true) == PRIME_OK);
         CHECK(g_fs_writes == writes + (round != 2));
         CHECK(prime_engine_destroy(e) == PRIME_OK);

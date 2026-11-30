@@ -94,6 +94,7 @@ typedef struct prime_user_dict {
     uint32_t clock;
     uint8_t state;     /* BLOCKED: the file could not be read; never overwrite it */
     bool dirty;
+    bool recovered;    /* loaded from the temporary copy */
 } prime_user_dict_t;
 
 /* A learned text (pointers valid until the user dictionary changes). */

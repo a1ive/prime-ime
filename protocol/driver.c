@@ -76,6 +76,12 @@ static prime_status_t h_write(void *user, const char *path, const void *data, si
     return prime_uefi_replace_file(path, data, size);
 }
 
+static prime_status_t h_write_restore(void *user, const char *path)
+{
+    (void)user;
+    return prime_uefi_restore_file(path);
+}
+
 /* Later messages would draw over an application's screen: dropped. */
 static void h_log(void *user, const char *msg)
 {
@@ -135,7 +141,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     static const prime_host_t host = {
         .alloc = h_alloc, .free = h_free, .read_file = h_read, .free_file = h_free_file,
-        .log = h_log, .write_file = h_write,
+        .log = h_log, .write_file = h_write, .restore_file = h_write_restore,
     };
     static const prime_service_host_t service_host = {
         .alloc = h_alloc, .free = h_free, .ticks_ms = h_ticks,

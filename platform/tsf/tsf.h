@@ -116,6 +116,7 @@ struct CandidateList {
 };
 
 class TextService;
+class FinishSession;
 
 class CandidateWindow final {
 public:
@@ -240,7 +241,7 @@ public:
     STDMETHODIMP OnKillThreadFocus() override;
 
     /* Edit session body: bring the document in line with the core. */
-    HRESULT Sync(TfEditCookie ec, ITfContext *pic);
+    HRESULT Sync(TfEditCookie ec, FinishSession *target);
 
     /* From the candidate window and the language bar. */
     void SelectCandidate(uint32_t index);
@@ -253,8 +254,11 @@ private:
 
     bool ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp);
     bool ProcessKeyUp(ITfContext *pic, WPARAM wp, LPARAM lp);
-    void Apply(ITfContext *pic, uint32_t result);
-    void RequestSync(ITfContext *pic);
+    void Apply(uint32_t result);
+    void RequestSync();
+    bool BindTarget(ITfContext *pic);
+    bool RetryFinishes(ITfContext *pic);
+    void ReleaseFinishes();
     bool FocusContext(Ref<ITfContext> &out);
     bool KeyboardDisabled(ITfContext *pic);
     void SwitchProfile(int profile);
@@ -265,9 +269,10 @@ private:
 
     /* Commit (or drop) the composition and detach it at once; an edit
      * session of its own ends it in its document later. */
-    void FinishComposition(bool commit);
+    bool FinishComposition(bool keep_context);
     HRESULT StartComposition(TfEditCookie ec, ITfContext *pic);
-    void EndComposition(TfEditCookie ec, ITfContext *pic, const wchar_t *text, size_t len);
+    HRESULT EndComposition(TfEditCookie ec);
+    HRESULT SyncDocument(TfEditCookie ec, ITfContext *pic);
     void ReleaseComposition();
     void SetAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *range, int attr);
     bool CompositionRect(TfEditCookie ec, ITfContext *pic, RECT *rc);
@@ -283,7 +288,13 @@ private:
     TfGuidAtom attr_atom_[DA_COUNT] = {};
 
     ITfComposition *composition_ = nullptr;
-    ITfContext *comp_context_ = nullptr;
+    FinishSession *target_ = nullptr;
+    FinishSession *finishes_ = nullptr;
+    bool composition_written_ = false;
+    bool syncing_ = false;
+    bool retrying_ = false;
+    bool deactivating_ = false;
+    bool deactivate_pending_ = false;
 
     int profile_ = -1;
     Engine *engine_ = nullptr;

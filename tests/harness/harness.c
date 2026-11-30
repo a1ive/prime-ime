@@ -197,7 +197,7 @@ static bool next_key(const char *seq, size_t len, size_t *pos, prime_key_event_t
             if ((b.mods & PRIME_MOD_SHIFT) && b.code >= 'a' && b.code <= 'z')
                 ev->text = b.code - 32;
             else if ((b.mods & PRIME_MOD_SHIFT) && b.code && at)
-                ev->text = (uint8_t)shifted[at - plain];
+                ev->code = ev->text = (uint8_t)shifted[at - plain];
         } else if (b.key == PRIME_KEY_SPACE) {
             ev->text = ' ';
         }

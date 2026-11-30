@@ -85,6 +85,11 @@ prime_status_t prime_platform_replace_file(const char *path, const void *data, s
     return prime_uefi_replace_file(path, data, size);
 }
 
+prime_status_t prime_platform_restore_file(const char *path)
+{
+    return prime_uefi_restore_file(path);
+}
+
 void *prime_platform_efi_image(void)
 {
     return g_image;

@@ -646,7 +646,7 @@ uint32_t prime_client_get_candidates(prime_client_t *c, uint32_t first, prime_ca
 }
 
 /* Move the context's commit text behind what the client already holds. */
-static void take_commit(prime_client_t *c)
+static prime_status_t take_commit(prime_client_t *c)
 {
     for (int tries = 0; tries < 4; tries++) {
         UINTN size = c->commit.cap - c->commit_len;
@@ -654,13 +654,22 @@ static void take_commit(prime_client_t *c)
         EFI_STATUS s = c->p->TakeCommit(c->p, c->ctx, &size, (CHAR8 *)at);
         if (s == EFI_BUFFER_TOO_SMALL) {
             if (!grow(c, &c->commit, c->commit_len + size, c->commit_len))
-                return; /* stays in the context */
+                return PRIME_E_NOMEM; /* stays in the context */
             continue;
         }
         if (!EFI_ERROR(s))
             c->commit_len += size;
-        return;
+        return from_efi(s);
     }
+    return PRIME_E_BUFFER_TOO_SMALL;
+}
+
+prime_status_t prime_client_read_commit(prime_client_t *c, const char **text, size_t *len)
+{
+    prime_status_t st = take_commit(c);
+    *len = st == PRIME_OK ? c->commit_len : 0;
+    *text = *len ? c->commit.p : "";
+    return st;
 }
 
 const char *prime_client_peek_commit(prime_client_t *c, size_t *len)

@@ -94,7 +94,9 @@ prime_status_t prime_client_get_reading_ranges(prime_client_t *client, prime_rea
 uint32_t prime_client_get_candidates(prime_client_t *client, uint32_t first,
                                      prime_candidate_t *out, uint32_t max);
 
-/* All committed text not yet consumed. */
+/* All committed text not yet consumed. On error, nothing is consumed. */
+prime_status_t prime_client_read_commit(prime_client_t *client, const char **text, size_t *len);
+/* Peek at the locally available prefix if fetching the rest fails. */
 const char *prime_client_peek_commit(prime_client_t *client, size_t *len);
 void prime_client_consume_commit(prime_client_t *client, size_t len);
 

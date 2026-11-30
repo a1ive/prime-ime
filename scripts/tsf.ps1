@@ -13,8 +13,8 @@
 
   Unchanged files are skipped. A file that running programs use (the DLL
   is loaded, dictionaries are mapped) cannot be overwritten or deleted: it
-  is renamed to *.old, which Windows deletes at the next restart (or a
-  later install, once nothing uses it). Programs started after the install
+  is renamed to *.old for Windows to delete at the next restart. The
+  install records its files for uninstall. Programs started after the install
   use the new files; programs already running keep the old ones.
 
 .EXAMPLE
@@ -35,16 +35,89 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
   throw 'Registering a TSF input method needs an elevated PowerShell (Run as administrator).'
 }
 
+# Restrict operations to ordinary files within the install tree.
+$Target = [IO.Path]::GetFullPath($Target)
+$manifest = Join-Path $Target '.prime-tsf-files'
+function Assert-OrdinaryPath([string]$path) {
+  $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+  if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "PRIME cannot use a junction or symbolic link: $path"
+  }
+}
+Assert-OrdinaryPath $Target
+Assert-OrdinaryPath $manifest
+
+$stage = Join-Path $root 'build\win-x64\stage'
+function Get-StagedFiles {
+  if (-not (Test-Path -LiteralPath $stage -PathType Container)) { return }
+  $stageFull = (Resolve-Path -LiteralPath $stage).Path.TrimEnd('\')
+  Get-ChildItem -LiteralPath $stageFull -Recurse -File |
+    Where-Object { $_.Extension -ne '.exe' } |
+    ForEach-Object { $_.FullName.Substring($stageFull.Length + 1) }
+}
+
+function Get-InstallPath([string]$relative) {
+  # An entry must be one of PRIME's package paths with no traversal.
+  if ($relative -notmatch '^(PrimeTsf\.dll|prime\.ini|notepad\.ini|x86\\PrimeTsf\.dll|(dict|fonts|layouts|licenses|methods)\\[a-z0-9_][a-z0-9_.-]*\.(dict|bin|ini|txt))$') {
+    throw "Invalid PRIME install manifest entry: $relative"
+  }
+  $path = Join-Path $Target $relative
+  Assert-OrdinaryPath (Split-Path -Parent $path)
+  Assert-OrdinaryPath $path
+  $path
+}
+
+function Test-RegisteredDll([string]$path, [Microsoft.Win32.RegistryView]$view) {
+  $classes = [Microsoft.Win32.RegistryKey]::OpenBaseKey('ClassesRoot', $view)
+  try {
+    # kClsid in platform/tsf/dll.cpp.
+    $server = $classes.OpenSubKey('CLSID\{D7582517-4891-442E-80CA-28DF84AE9F3B}\InprocServer32')
+    if (-not $server) { return $false }
+    try { return $server.GetValue('') -eq $path }
+    finally { $server.Dispose() }
+  } finally { $classes.Dispose() }
+}
+
+$owned = @{}
+if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+  foreach ($relative in Get-Content -LiteralPath $manifest) {
+    $owned[$relative] = Get-InstallPath $relative
+  }
+} else {
+  # Legacy installs have no manifest. Adopt registered DLLs and files that match the package.
+  $legacyFiles = @(Get-StagedFiles) + @('PrimeTsf.dll', 'x86\PrimeTsf.dll') | Sort-Object -Unique
+  foreach ($relative in $legacyFiles) {
+    $path = Get-InstallPath $relative
+    $src = if ($relative -eq 'x86\PrimeTsf.dll') {
+      Join-Path $root 'build\win-x86\stage\PrimeTsf.dll'
+    } elseif ($relative -eq 'PrimeTsf.dll' -and $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+      Join-Path $root 'build\win-arm64\stage\PrimeTsf.dll'
+    } else {
+      Join-Path $stage $relative
+    }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+    $registered = if ($relative -eq 'PrimeTsf.dll') {
+      Test-RegisteredDll $path Default
+    } elseif ($relative -eq 'x86\PrimeTsf.dll') {
+      Test-RegisteredDll $path Registry32
+    } else { $false }
+    if ($registered -or ((Test-Path -LiteralPath $src -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $src).Hash -eq (Get-FileHash -LiteralPath $path).Hash)) {
+      $owned[$relative] = $path
+    }
+  }
+}
+
 $regsvr = Join-Path $env:SystemRoot 'System32\regsvr32.exe'
 $regsvr32 = Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe'
 $native = Join-Path $Target 'PrimeTsf.dll'
 $x86 = Join-Path $Target 'x86\PrimeTsf.dll'
 
 function Invoke-Regsvr([string]$exe, [string]$dll, [switch]$Unregister) {
-  if (-not (Test-Path $dll) -or -not (Test-Path $exe)) { return }
+  if (-not (Test-Path -LiteralPath $dll -PathType Leaf) -or -not (Test-Path -LiteralPath $exe)) { return }
   $argv = @('/s')
   if ($Unregister) { $argv += '/u' }
-  $p = Start-Process -FilePath $exe -ArgumentList ($argv + "`"$dll`"") -Wait -PassThru
+  $p = Start-Process -FilePath $exe -ArgumentList ($argv + "`"$dll`"") -Wait -PassThru -WindowStyle Hidden
   if ($p.ExitCode -and -not $Unregister) { throw "regsvr32 $dll failed ($($p.ExitCode))" }
 }
 
@@ -52,7 +125,7 @@ Add-Type -Namespace PrimeSetup -Name Native -MemberDefinition @'
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 public static extern bool MoveFileEx(string existing, string replacement, int flags);
 '@
-$stamp = (Get-Date).ToString('yyyyMMddHHmmss')
+$stamp = (Get-Date).ToString('yyyyMMddHHmmss') + '-' + [guid]::NewGuid().ToString('N')
 $script:inUse = 0
 
 # Running programs keep the DLL loaded and the dictionaries mapped: such a
@@ -64,17 +137,11 @@ function Remove-OrRename([string]$path) {
   } catch {
     $old = "$path.$stamp.old"
     Rename-Item -LiteralPath $path -NewName (Split-Path -Leaf $old) -ErrorAction Stop
-    [void][PrimeSetup.Native]::MoveFileEx($old, $null, 4) # MOVEFILE_DELAY_UNTIL_REBOOT
-    $script:inUse++
-  }
-}
-
-# *.old files of earlier installs that nothing uses any more.
-function Remove-OldFiles([string]$dir) {
-  if (-not (Test-Path -LiteralPath $dir)) { return }
-  Get-ChildItem -LiteralPath $dir -Recurse -File -Filter '*.old' | ForEach-Object {
-    $path = $_.FullName
-    Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if ([PrimeSetup.Native]::MoveFileEx($old, $null, 4)) { # MOVEFILE_DELAY_UNTIL_REBOOT
+      $script:inUse++
+    } else {
+      Write-Warning "Could not schedule deletion of $old"
+    }
   }
 }
 
@@ -91,29 +158,28 @@ function Install-File([string]$src, [string]$dst) {
 }
 
 if ($Action -eq 'uninstall') {
-  Invoke-Regsvr $regsvr $native -Unregister
-  Invoke-Regsvr $regsvr32 $x86 -Unregister
-  if (Test-Path -LiteralPath $Target) {
-    $files = @(Get-ChildItem -LiteralPath $Target -Recurse -File | ForEach-Object { $_.FullName })
-    foreach ($f in $files) {
-      if ($f.EndsWith('.old')) {
-        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $f) { [void][PrimeSetup.Native]::MoveFileEx($f, $null, 4); $script:inUse++ }
-      } else {
-        Remove-OrRename $f
-      }
-    }
-    Remove-Item -LiteralPath $Target -Recurse -Force -ErrorAction SilentlyContinue
-    if ($script:inUse) {
-      [void][PrimeSetup.Native]::MoveFileEx($Target, $null, 4)
-      Write-Host "$($script:inUse) file(s) are still in use by running programs; Windows deletes them at the next restart."
+  if ($owned.ContainsKey('PrimeTsf.dll')) { Invoke-Regsvr $regsvr $native -Unregister }
+  if ($owned.ContainsKey('x86\PrimeTsf.dll')) { Invoke-Regsvr $regsvr32 $x86 -Unregister }
+  foreach ($f in $owned.Values) {
+    if (Test-Path -LiteralPath $f -PathType Leaf) { Remove-OrRename $f }
+  }
+  if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+    Remove-Item -LiteralPath $manifest -Force
+  }
+  if ($owned.Count) {
+    $dirs = $owned.Values | ForEach-Object { Split-Path -Parent $_ } | Sort-Object -Unique -Descending
+    foreach ($dir in @($dirs) + @($Target)) {
+      try { [IO.Directory]::Delete($dir, $false) } catch [IO.IOException] {}
     }
   }
-  Write-Host 'PRIME removed.'
+  if ($script:inUse) {
+    Write-Host "$($script:inUse) file(s) are still in use by running programs; Windows deletes them at the next restart."
+  }
+  if ($owned.Count) { Write-Host 'PRIME package files removed.' }
+  else { Write-Host 'No tracked or matching PRIME package files found.' }
   return
 }
 
-$stage = Join-Path $root 'build\win-x64\stage'
 if (-not (Test-Path (Join-Path $stage 'PrimeTsf.dll'))) { throw "Build first: scripts/build.ps1 win-x64 ($stage)" }
 $arm = $env:PROCESSOR_ARCHITECTURE -eq 'ARM64'
 $nativeSrc = Join-Path $stage 'PrimeTsf.dll'
@@ -123,29 +189,36 @@ if ($arm) {
 }
 
 New-Item -ItemType Directory -Force $Target | Out-Null
-Remove-OldFiles $Target
-
-# Data files: everything in the stage except the DLL and executables.
-$stageFull = (Resolve-Path -LiteralPath $stage).Path.TrimEnd('\')
-$files = @(Get-ChildItem -LiteralPath $stageFull -Recurse -File |
-  Where-Object { $_.Extension -ne '.exe' -and $_.FullName -ne (Join-Path $stageFull 'PrimeTsf.dll') } |
-  ForEach-Object { $_.FullName })
-foreach ($f in $files) {
-  Install-File $f (Join-Path $Target $f.Substring($stageFull.Length + 1))
+# Record each file before copying it so that a partial install can be removed.
+function Install-TrackedFile([string]$src, [string]$relative) {
+  $dst = Get-InstallPath $relative
+  if (-not $owned.ContainsKey($relative)) {
+    Add-Content -LiteralPath $manifest -Value $relative -Encoding ascii
+    $owned[$relative] = $dst
+  }
+  Install-File $src $dst
+}
+if (-not (Test-Path -LiteralPath $manifest)) {
+  [IO.File]::WriteAllLines($manifest, [string[]]@($owned.Keys))
+}
+foreach ($relative in Get-StagedFiles) {
+  if ($relative -ne 'PrimeTsf.dll') {
+    Install-TrackedFile (Join-Path $stage $relative) $relative
+  }
 }
 
-Install-File $nativeSrc $native
+Install-TrackedFile $nativeSrc 'PrimeTsf.dll'
 Invoke-Regsvr $regsvr $native
 $x86Src = Join-Path $root 'build\win-x86\stage\PrimeTsf.dll'
 if ((Test-Path $x86Src) -and (Test-Path $regsvr32)) {
-  Install-File $x86Src $x86
+  Install-TrackedFile $x86Src 'x86\PrimeTsf.dll'
   Invoke-Regsvr $regsvr32 $x86
 } else {
   Write-Host 'No x86 DLL (scripts/build.ps1 win-x86): 32-bit programs will not see PRIME.'
 }
 if ($script:inUse) {
   Write-Host "$($script:inUse) file(s) in use were renamed to *.old: programs started from now on use the"
-  Write-Host 'new files; the old ones are deleted at the next restart or install.'
+  Write-Host 'new files; Windows deletes the old ones at the next restart.'
 }
 Write-Host "PRIME installed in $Target. Add it under Settings > Time & language > Language & region"
 Write-Host '(language options > keyboards) if it is not listed, then switch with Win+Space.'

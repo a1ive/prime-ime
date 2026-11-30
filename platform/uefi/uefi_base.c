@@ -323,49 +323,41 @@ prime_status_t prime_uefi_write_file(const char *path, const void *data, size_t 
     return write_all(f, data, size);
 }
 
-prime_status_t prime_uefi_replace_file(const char *path, const void *data, size_t size)
+static void temp_name(const CHAR16 *name, CHAR16 *temp)
 {
-    CHAR16 name[512], temp[520];
-    EFI_FILE_PROTOCOL *f = NULL;
-
-    if (!g_root)
-        return PRIME_E_UNSUPPORTED;
-    if (!uefi_path(path, name, sizeof(name) / sizeof(name[0])))
-        return PRIME_E_INVALID;
-    size_t n = str16len(name), k = 0;
+    size_t n = str16len(name);
     memcpy(temp, name, n * sizeof(CHAR16));
     for (const char *s = PRIME_TEMP_SUFFIX; *s; s++)
-        temp[n + k++] = (CHAR16)*s;
-    temp[n + k] = 0;
+        temp[n++] = (CHAR16)*s;
+    temp[n] = 0;
+}
 
-    /* 1. The complete new file under the temporary name. */
-    EFI_STATUS s = open_rw(temp, &f, true);
+/* Publish a complete temporary file. Open it before removing the old name. */
+static prime_status_t publish(const CHAR16 *name, const CHAR16 *temp)
+{
+    EFI_FILE_PROTOCOL *f = NULL, *old = NULL;
+    EFI_STATUS s = open_rw(temp, &f, false);
     if (s != EFI_SUCCESS)
         return status_of(s);
-    prime_status_t st = write_all(f, data, size);
-    if (st != PRIME_OK)
-        return st;
-
-    /* 2. Remove the old file (Delete closes the handle). */
-    s = open_rw(name, &f, false);
+    s = open_rw(name, &old, false);
     if (s == EFI_SUCCESS) {
-        if (f->Delete(f) != EFI_SUCCESS)
+        if (old->Delete(old) != EFI_SUCCESS) {
+            f->Close(f);
             return PRIME_E_IO;
+        }
     } else if (s != EFI_NOT_FOUND) {
+        f->Close(f);
         return status_of(s);
     }
 
-    /* 3. Rename the temporary file (a bare name renames in place). */
-    s = open_rw(temp, &f, false);
-    if (s != EFI_SUCCESS)
-        return status_of(s);
-    const CHAR16 *base = name + n;
+    /* A bare name renames in place. */
+    const CHAR16 *base = name + str16len(name);
     while (base > name && base[-1] != L'\\')
         base--;
     size_t blen = str16len(base);
     UINT8 info_buf[SIZE_OF_EFI_FILE_INFO + 1024];
     UINTN info_size = sizeof(info_buf);
-    st = PRIME_E_IO;
+    prime_status_t st = PRIME_E_IO;
     if (f->GetInfo(f, &guid_file_info, &info_size, info_buf) == EFI_SUCCESS &&
         SIZE_OF_EFI_FILE_INFO + (blen + 1) * sizeof(CHAR16) <= sizeof(info_buf)) {
         EFI_FILE_INFO *info = (EFI_FILE_INFO *)info_buf;
@@ -377,6 +369,58 @@ prime_status_t prime_uefi_replace_file(const char *path, const void *data, size_
     }
     f->Close(f);
     return st;
+}
+
+prime_status_t prime_uefi_restore_file(const char *path)
+{
+    CHAR16 name[512], temp[520];
+    if (!g_root)
+        return PRIME_E_UNSUPPORTED;
+    if (!uefi_path(path, name, sizeof(name) / sizeof(name[0])))
+        return PRIME_E_INVALID;
+    temp_name(name, temp);
+    prime_status_t st = publish(name, temp);
+    if (st != PRIME_E_NOT_FOUND)
+        return st;
+
+    /* SetInfo can succeed before Flush fails. A retry flushes the new name. */
+    EFI_FILE_PROTOCOL *f = NULL;
+    EFI_STATUS s = open_rw(name, &f, false);
+    if (s != EFI_SUCCESS)
+        return status_of(s);
+    s = f->Flush(f);
+    f->Close(f);
+    return status_of(s);
+}
+
+prime_status_t prime_uefi_replace_file(const char *path, const void *data, size_t size)
+{
+    CHAR16 name[512], temp[520];
+    EFI_FILE_PROTOCOL *f = NULL;
+    if (!g_root)
+        return PRIME_E_UNSUPPORTED;
+    if (!uefi_path(path, name, sizeof(name) / sizeof(name[0])))
+        return PRIME_E_INVALID;
+    temp_name(name, temp);
+
+    /* If a previous publish removed the old name but failed to rename,
+     * recover the surviving copy before opening the temporary path. */
+    EFI_STATUS s = open_rw(name, &f, false);
+    if (s == EFI_SUCCESS) {
+        f->Close(f);
+    } else if (s == EFI_NOT_FOUND) {
+        prime_status_t st = publish(name, temp);
+        if (st != PRIME_OK && st != PRIME_E_NOT_FOUND)
+            return st;
+    } else {
+        return status_of(s);
+    }
+
+    s = open_rw(temp, &f, true);
+    if (s != EFI_SUCCESS)
+        return status_of(s);
+    prime_status_t st = write_all(f, data, size);
+    return st == PRIME_OK ? publish(name, temp) : st;
 }
 
 /* -------------------------------------------------------------------------- */

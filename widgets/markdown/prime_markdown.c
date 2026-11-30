@@ -546,18 +546,6 @@ static void ctx_init(ctx_t *c, lv_obj_t *obj, md_t *md)
     c->page_bg = lv_obj_get_style_bg_color(obj, LV_PART_MAIN);
 }
 
-static uint32_t *top_blocks(const prime_md_doc_t *d, uint32_t *count)
-{
-    uint32_t n = prime_md_block_count(d), k = 0;
-    uint32_t *a = malloc(sizeof(uint32_t) * (n ? n : 1));
-    if (a && n) {
-        for (uint32_t i = d->nodes[0].first_child; i != PRIME_MD_NONE; i = d->nodes[i].next)
-            a[k++] = i;
-    }
-    *count = n;
-    return a;
-}
-
 static bool doc_has_table(const prime_md_doc_t *d)
 {
     for (uint32_t i = 0; i < d->nnode; i++) {
@@ -575,19 +563,33 @@ static void show(lv_obj_t *obj, md_t *md, prime_md_doc_t *nd, bool full)
 {
     lv_obj_update_layout(obj);
     int32_t width = lv_obj_get_content_width(obj);
-    uint32_t oldn, newn, pre = 0, suf = 0;
-    uint32_t *olda = top_blocks(&md->doc, &oldn), *newa = top_blocks(nd, &newn);
+    const prime_md_doc_t *old = &md->doc;
+    uint32_t oldn = prime_md_block_count(old), newn = prime_md_block_count(nd);
+    uint32_t pre = 0, suf = 0;
+    uint32_t first = newn ? nd->nodes[0].first_child : PRIME_MD_NONE;
 
-    if (!olda || !newa || full || width != md->width || lv_obj_get_child_count(obj) != oldn) {
+    if (full || width != md->width || lv_obj_get_child_count(obj) != oldn) {
         lv_obj_clean(obj);
-        oldn = 0;
     } else {
-        uint32_t m = LV_MIN(oldn, newn);
-        while (pre < m && prime_md_equal(&md->doc, olda[pre], nd, newa[pre]))
+        uint32_t a = oldn ? old->nodes[0].first_child : PRIME_MD_NONE;
+        while (a != PRIME_MD_NONE && first != PRIME_MD_NONE && prime_md_equal(old, a, nd, first)) {
+            a = old->nodes[a].next;
+            first = nd->nodes[first].next;
             pre++;
-        while (suf < m - pre &&
-               prime_md_equal(&md->doc, olda[oldn - 1 - suf], nd, newa[newn - 1 - suf]))
-            suf++;
+        }
+
+        /* Align the remaining blocks at the end. Only the final run of
+         * equal blocks can keep its widgets. */
+        uint32_t b = first;
+        for (uint32_t i = newn; i < oldn; i++)
+            a = old->nodes[a].next;
+        for (uint32_t i = oldn; i < newn; i++)
+            b = nd->nodes[b].next;
+        while (a != PRIME_MD_NONE && b != PRIME_MD_NONE) {
+            suf = prime_md_equal(old, a, nd, b) ? suf + 1 : 0;
+            a = old->nodes[a].next;
+            b = nd->nodes[b].next;
+        }
         for (uint32_t i = oldn - suf; i-- > pre;)
             lv_obj_delete(lv_obj_get_child(obj, (int32_t)i));
     }
@@ -599,15 +601,12 @@ static void show(lv_obj_t *obj, md_t *md, prime_md_doc_t *nd, bool full)
     ctx_init(&c, obj, md);
     lv_obj_set_style_pad_row(obj, c.gap, 0);
     lv_obj_set_style_text_line_space(obj, 2 * c.u, 0);
-    if (newa) {
-        for (uint32_t i = pre; i < newn - suf; i++) {
-            build(&c, obj, newa[i], width);
-            lv_obj_move_to_index(lv_obj_get_child(obj, -1), (int32_t)i);
-        }
+    for (uint32_t i = pre; i < newn - suf; i++) {
+        build(&c, obj, first, width);
+        lv_obj_move_to_index(lv_obj_get_child(obj, -1), (int32_t)i);
+        first = md->doc.nodes[first].next;
     }
     free(c.tmp);
-    free(olda);
-    free(newa);
     md->rebuilt = newn - suf - pre;
     md->width = width;
     md->has_table = doc_has_table(&md->doc);

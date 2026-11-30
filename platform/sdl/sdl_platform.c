@@ -13,7 +13,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <errno.h>
+#include <sys/stat.h>
+#endif
 
+#include "prime_ime.h"
 #include "prime_platform_lv.h"
 #include "prime_platform_internal.h"
 #include "sdl_key_translate.h"
@@ -84,6 +91,24 @@ static void full_path(const char *path, char *full, size_t size)
     snprintf(full, size, "%s%s", absolute ? "" : g_data_dir, path);
 }
 
+/* SDL_LoadFile reports open, read and allocation errors the same way. */
+static bool path_missing(const char *path)
+{
+#ifdef _WIN32
+    wchar_t wide[2048];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
+                            sizeof(wide) / sizeof(*wide)))
+        return false;
+    if (GetFileAttributesW(wide) != INVALID_FILE_ATTRIBUTES)
+        return false;
+    DWORD err = GetLastError();
+    return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+#else
+    struct stat info;
+    return stat(path, &info) < 0 && (errno == ENOENT || errno == ENOTDIR);
+#endif
+}
+
 prime_status_t prime_platform_read_file(const char *path, void **data, size_t *size)
 {
     char full[2048];
@@ -93,7 +118,7 @@ prime_status_t prime_platform_read_file(const char *path, void **data, size_t *s
     full_path(path, full, sizeof(full));
     void *p = SDL_LoadFile(full, size); /* NUL-terminated, SDL_malloc'd */
     if (!p)
-        return PRIME_E_NOT_FOUND;
+        return path_missing(full) ? PRIME_E_NOT_FOUND : PRIME_E_IO;
     *data = p;
     return PRIME_OK;
 }
@@ -114,7 +139,10 @@ prime_status_t prime_platform_replace_file(const char *path, const void *data, s
 {
     char full[2048], temp[2048 + 8], dir[2048];
     full_path(path, full, sizeof(full));
-    snprintf(temp, sizeof(temp), "%s.tmp", full);
+    snprintf(temp, sizeof(temp), "%s%s", full, PRIME_TEMP_SUFFIX);
+    /* A failed publish may have left only the temporary file. */
+    if (path_missing(full) && !path_missing(temp) && !SDL_RenamePath(temp, full))
+        return PRIME_E_IO;
     snprintf(dir, sizeof(dir), "%s", full);
     char *slash = strrchr(dir, '/'), *back = strrchr(dir, '\\');
     if (back > slash)
@@ -126,6 +154,14 @@ prime_status_t prime_platform_replace_file(const char *path, const void *data, s
     if (!SDL_SaveFile(temp, data, size))
         return PRIME_E_IO;
     /* Replaces an existing file (MoveFileEx / rename). */
+    return SDL_RenamePath(temp, full) ? PRIME_OK : PRIME_E_IO;
+}
+
+prime_status_t prime_platform_restore_file(const char *path)
+{
+    char full[2048], temp[2048 + 8];
+    full_path(path, full, sizeof(full));
+    snprintf(temp, sizeof(temp), "%s%s", full, PRIME_TEMP_SUFFIX);
     return SDL_RenamePath(temp, full) ? PRIME_OK : PRIME_E_IO;
 }
 

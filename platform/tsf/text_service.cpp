@@ -15,6 +15,7 @@ TextService::TextService()
 
 TextService::~TextService()
 {
+    ReleaseFinishes();
     DllRelease();
 }
 
@@ -180,8 +181,17 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *tm, TfClientId tid, DWORD)
 
 STDMETHODIMP TextService::Deactivate()
 {
-    FinishComposition(true);
+    if (!thread_mgr_ || deactivating_)
+        return S_OK;
+    if (syncing_ || retrying_) {
+        deactivate_pending_ = true;
+        return S_OK;
+    }
+    deactivating_ = true;
+    deactivate_pending_ = false;
+    FinishComposition(false);
     DestroyContext();
+    ReleaseFinishes();
     delete cand_;
     cand_ = nullptr;
     if (langbar_) {
@@ -208,6 +218,7 @@ STDMETHODIMP TextService::Deactivate()
     thread_mgr_ = nullptr;
     client_id_ = TF_CLIENTID_NULL;
     profile_ = -1;
+    deactivating_ = false;
     return S_OK;
 }
 
@@ -226,7 +237,8 @@ void TextService::SwitchProfile(int profile)
         profile = 0;
     if (profile == profile_ && ctx_)
         return;
-    FinishComposition(true);
+    if (!FinishComposition(false) || !thread_mgr_)
+        return;
     {
         CoreGuard g;
         if (ctx_)
@@ -286,14 +298,7 @@ void TextService::SetEnabled(bool enabled)
         if (prime_context_set_enabled(ctx_, enabled, &r) != PRIME_OK)
             return;
     }
-    Ref<ITfContext> pic;
-    if (composition_) {
-        comp_context_->AddRef();
-        *pic.put() = comp_context_;
-    } else {
-        FocusContext(pic);
-    }
-    Apply(pic.get(), r | PRIME_RESULT_STATE);
+    Apply(r | PRIME_RESULT_STATE);
 }
 
 void TextService::ToggleEnabled()
@@ -371,11 +376,7 @@ void TextService::ShowMethodMenu(POINT pt)
                 Log("cannot open method %d", cmd - 100);
         }
         SetEnabled(true);
-        Ref<ITfContext> pic;
-        if (FocusContext(pic))
-            Apply(pic.get(), PRIME_RESULT_UPDATE | PRIME_RESULT_STATE);
-        else
-            StateChanged();
+        Apply(PRIME_RESULT_UPDATE | PRIME_RESULT_STATE);
     }
 }
 
@@ -400,8 +401,10 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr *, ITfDocumentMgr *)
 
 STDMETHODIMP TextService::OnSetThreadFocus()
 {
-    if (composition_)
-        RequestSync(comp_context_);
+    Ref<ITfContext> pic;
+    if (FocusContext(pic))
+        RetryFinishes(pic.get());
+    RequestSync();
     return S_OK;
 }
 
@@ -472,6 +475,8 @@ bool TextService::ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp)
         return false;
     prime_keymap_apply(&engine_->keymap, &ev);
 
+    if (!BindTarget(pic))
+        return false;
     uint32_t r = 0;
     {
         CoreGuard g;
@@ -488,7 +493,7 @@ bool TextService::ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp)
     }
     if (ev.action == PRIME_ACTION_IME_TOGGLE || ev.action == PRIME_ACTION_METHOD_NEXT)
         r |= PRIME_RESULT_STATE;
-    Apply(pic, r);
+    Apply(r);
     return (r & PRIME_RESULT_CONSUMED) != 0;
 }
 
@@ -597,8 +602,7 @@ void TextService::SelectCandidate(uint32_t index)
         if (prime_context_select_candidate(ctx_, index, &r) != PRIME_OK)
             return;
     }
-    if (composition_)
-        Apply(comp_context_, r);
+    Apply(r);
 }
 
 /* ------------------------------------------------------- display attributes */

@@ -88,6 +88,7 @@ typedef struct ph_opts {
 
     bool delimiter[128];  /* typed keys that separate syllables, as ' does */
     bool space_delimiter; /* Space right after a syllable separates it */
+    bool shifted_select;  /* Shift+1..9 on the Dachen (US) key layout */
     bool abbreviation, completion, correction;
     char initials[PH_MAX_INITIALS][4];
     uint32_t ninitials;
@@ -319,6 +320,8 @@ static bool ph_method_option(prime_method_t *m, prime_span_t key, prime_span_t v
     }
     if (prime_span_eq(key, "space_delimiter"))
         return prime_span_bool(value, &o->space_delimiter);
+    if (prime_span_eq(key, "shifted_select"))
+        return prime_span_bool(value, &o->shifted_select);
     if (prime_span_eq(key, "page_prev_keys") || prime_span_eq(key, "page_next_keys")) {
         char *dst = key.ptr[5] == 'p' ? o->page_prev_keys : o->page_next_keys;
         if (value.len >= sizeof(o->page_prev_keys))
@@ -658,8 +661,8 @@ static void build_lattice(prime_context_t *c)
             uint32_t j = stack[--n];
             const ph_edge_t *g = &s->edge[s->from[j]][j];
             if (!prime_buf_append(c->engine, &s->sentence, g->text, g->text_len)) {
-                s->sentence.len = 0; /* Never offer an incomplete sentence as a full conversion. */
-                break;
+                c->oom = true;
+                return;
             }
             s->path_bounds |= g->bounds;
         }
@@ -756,16 +759,17 @@ static void update_preedit(prime_context_t *c)
     uint32_t sel = (uint32_t)s->selected.len;
 
     p->len = 0;
-    prime_buf_append(c->engine, p, s->selected.data, s->selected.len);
+    if (!prime_buf_append(c->engine, p, s->selected.data, s->selected.len))
+        goto nomem;
     for (uint32_t i = s->consumed; i < s->len; i++) {
         bool boundary = i > s->consumed && i < 64 && (s->path_bounds >> i & 1) &&
                         s->input[i] != PH_DELIMITER && s->input[i - 1] != PH_DELIMITER;
-        if (boundary)
-            prime_buf_append(c->engine, p, " ", 1);
+        if (boundary && !prime_buf_append(c->engine, p, " ", 1))
+            goto nomem;
         char shown[PRIME_DISPLAY_MAX];
-        prime_buf_append(c->engine, p, shown,
-                         prime_display_map(&c->method->display, s->typed + i, 1, shown,
-                                           sizeof(shown)));
+        size_t n = prime_display_map(&c->method->display, s->typed + i, 1, shown, sizeof(shown));
+        if (!prime_buf_append(c->engine, p, shown, n))
+            goto nomem;
     }
     prime_ctx_set_preedit(c, p->data, p->len);
     c->seg_count = 0;
@@ -781,6 +785,9 @@ static void update_preedit(prime_context_t *c)
         c->seg[c->seg_count].status = PRIME_SEGMENT_INPUT;
         c->seg_count++;
     }
+    return;
+nomem:
+    c->oom = true;
 }
 
 static void update(prime_context_t *c)
@@ -789,13 +796,16 @@ static void update(prime_context_t *c)
     if (s->consumed < s->len) {
         build_graph(opts(c), s);
         build_lattice(c);
+        if (c->oom)
+            return;
     } else {
         s->sentence.len = 0;
         s->npool = 0;
         s->path_bounds = 0;
     }
     build_candidates(c);
-    update_preedit(c);
+    if (!c->oom)
+        update_preedit(c);
 }
 
 /* ------------------------------------------------------------ state */
@@ -951,7 +961,7 @@ static uint32_t commit_current(prime_context_t *c)
             return PRIME_RESULT_CONSUMED | PRIME_RESULT_NOMEM;
     }
     uint32_t r = ph_select(c, c->highlight);
-    if ((r & PRIME_RESULT_NOMEM) || !composing(c))
+    if (c->oom || (r & PRIME_RESULT_NOMEM) || !composing(c))
         return r;
     return c->cand_count ? ph_select(c, 0) : ph_commit(c);
 }
@@ -1049,6 +1059,13 @@ static uint32_t ph_process_key(prime_context_t *c, const prime_key_event_t *ev, 
         if (after_syllable && append(s, ch == ' ' ? PH_DELIMITER : (char)ch, true))
             update(c);
         return done;
+    }
+    if (o->shifted_select && ch && ch < 128 && !act) {
+        /* Firmware may report the shifted symbol without the Shift bit. */
+        static const char keys[] = "!@#$%^&*(";
+        const char *pos = strchr(keys, (int)ch);
+        if (pos)
+            act = PRIME_ACTION_SELECT_1 + (uint32_t)(pos - keys);
     }
     switch (act) {
     case PRIME_ACTION_CONVERT:
@@ -1148,6 +1165,7 @@ static uint32_t ph_checked(prime_context_t *c, const ph_saved_t *v, uint32_t r)
     ph_state_t *s = S(c);
     if (!c->oom && !(r & PRIME_RESULT_NOMEM))
         return r;
+    c->oom = false;
     memcpy(c->punct_alt, v->punct_alt, sizeof(v->punct_alt));
     if (s) {
         memcpy(s->input, v->input, sizeof(v->input));

@@ -2,8 +2,8 @@
 /*
  * Edit sessions: the document is brought in line with the core state
  * (commit text, preedit, display attributes, caret, candidate window).
- * Sessions may run later (TF_ES_ASYNCDONTCARE); they always read the
- * current core state, and commit text stays in the core until inserted.
+ * Deferred sessions may read the current core only for their own target.
+ * Commit text stays in the core until the application accepts the write.
  */
 #include "tsf.h"
 
@@ -13,56 +13,140 @@ extern "C" {
 
 namespace prime_tsf {
 
-class EditSession final : public ITfEditSession {
-public:
-    EditSession(TextService *svc, ITfContext *pic) : svc_(svc), pic_(pic)
-    {
-        svc_->AddRef();
-        pic_->AddRef();
-    }
-    STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override
-    {
-        if (!ppv)
-            return E_INVALIDARG;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
-            *ppv = static_cast<ITfEditSession *>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return (ULONG)InterlockedIncrement(&refs_); }
-    STDMETHODIMP_(ULONG) Release() override
-    {
-        LONG n = InterlockedDecrement(&refs_);
-        if (n == 0)
-            delete this;
-        return (ULONG)n;
-    }
-    STDMETHODIMP DoEditSession(TfEditCookie ec) override { return svc_->Sync(ec, pic_); }
+static void SetCaret(TfEditCookie ec, ITfContext *pic, ITfRange *range, bool interim = false);
 
-private:
-    ~EditSession()
-    {
-        pic_->Release();
-        svc_->Release();
+static HRESULT WriteText(TfEditCookie ec, ITfContext *pic, ITfComposition *comp,
+                         const wchar_t *text, size_t len)
+{
+    Ref<ITfRange> range;
+    HRESULT hr;
+    if (comp) {
+        hr = comp->GetRange(range.put());
+        if (FAILED(hr))
+            return hr;
+        hr = range->SetText(ec, 0, text, (LONG)len);
+        if (FAILED(hr))
+            return hr;
+        Ref<ITfProperty> prop;
+        if (SUCCEEDED(pic->GetProperty(GUID_PROP_ATTRIBUTE, prop.put())))
+            prop->Clear(ec, range.get());
+    } else {
+        Ref<ITfInsertAtSelection> ias;
+        hr = pic->QueryInterface(IID_ITfInsertAtSelection, ias.put_void());
+        if (FAILED(hr))
+            return hr;
+        hr = ias->InsertTextAtSelection(ec, 0, text, (LONG)len, range.put());
+        if (FAILED(hr))
+            return hr;
     }
-    LONG refs_ = 1;
-    TextService *svc_;
-    ITfContext *pic_;
-};
+    if (range && SUCCEEDED(range->Collapse(ec, TF_ANCHOR_END)))
+        SetCaret(ec, pic, range.get());
+    return S_OK;
+}
 
-/* Ends a detached composition with its final text. */
-class FinishSession final : public ITfEditSession {
+/* Allocated before the first key. On focus or profile changes it takes
+ * ownership of the old core and can finish even after the service detaches. */
+class FinishSession {
 public:
-    FinishSession(ITfComposition *comp, ITfContext *pic) : comp_(comp), pic_(pic)
+    explicit FinishSession(ITfContext *context) : pic(context)
     {
-        comp_->AddRef();
-        pic_->AddRef();
+        pic->AddRef();
         DllAddRef();
     }
-    WBuf text;
+    void AddRef() { InterlockedIncrement(&refs_); }
+    void Release()
+    {
+        if (!InterlockedDecrement(&refs_))
+            delete this;
+    }
+    ITfContext *const pic;
+    ITfComposition *comp = nullptr;
+    prime_context_t *core = nullptr;
+    FinishSession *next = nullptr;
+    bool closing = false;
+    bool done = false;
+
+    bool queued = false;
+    void ReleaseComposition()
+    {
+        ITfComposition *old = comp;
+        comp = nullptr;
+        closing = false;
+        if (old)
+            old->Release();
+    }
+
+    void Request(TfClientId id);
+    HRESULT Finish(TfEditCookie ec)
+    {
+        HRESULT hr = Write(ec);
+        done = SUCCEEDED(hr);
+        return hr;
+    }
+
+private:
+    HRESULT Write(TfEditCookie ec)
+    {
+        if (closing) {
+            HRESULT hr = Close(ec);
+            if (FAILED(hr))
+                return hr;
+        }
+        WBuf text;
+        size_t n;
+        {
+            CoreGuard g;
+            if (prime_context_commit(core, nullptr) != PRIME_OK)
+                return E_OUTOFMEMORY;
+            const char *p = prime_context_peek_commit(core, &n);
+            if (n && !text.assign_utf8(p, n))
+                return E_OUTOFMEMORY;
+        }
+        if (comp || n) {
+            HRESULT hr = WriteText(ec, pic, comp, n ? text.data : L"", text.len);
+            if (FAILED(hr))
+                return hr;
+        }
+        {
+            CoreGuard g;
+            prime_context_consume_commit(core, n);
+        }
+        return comp ? Close(ec) : S_OK;
+    }
+
+    HRESULT Close(TfEditCookie ec)
+    {
+        closing = true;
+        Ref<ITfComposition> current;
+        comp->AddRef();
+        *current.put() = comp;
+        HRESULT hr = current->EndComposition(ec);
+        if (SUCCEEDED(hr))
+            ReleaseComposition();
+        return hr;
+    }
+
+    ~FinishSession()
+    {
+        ReleaseComposition();
+        pic->Release();
+        if (core) {
+            CoreGuard g;
+            prime_context_destroy(core);
+        }
+        DllRelease();
+    }
+    LONG refs_ = 1;
+};
+
+class EditSession final : public ITfEditSession {
+public:
+    EditSession(TextService *svc, FinishSession *target) : svc_(svc), target_(target)
+    {
+        if (svc_)
+            svc_->AddRef();
+        target_->AddRef();
+    }
     STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override
     {
         if (!ppv)
@@ -85,101 +169,174 @@ public:
     }
     STDMETHODIMP DoEditSession(TfEditCookie ec) override
     {
-        Ref<ITfRange> range;
-        if (SUCCEEDED(comp_->GetRange(range.put()))) {
-            Ref<ITfProperty> prop;
-            if (SUCCEEDED(pic_->GetProperty(GUID_PROP_ATTRIBUTE, prop.put())))
-                prop->Clear(ec, range.get());
-            range->SetText(ec, 0, text.data ? text.data : L"", (LONG)text.len);
-        }
-        comp_->EndComposition(ec);
-        return S_OK;
+        return svc_ ? svc_->Sync(ec, target_) : target_->Finish(ec);
     }
 
 private:
-    ~FinishSession()
+    ~EditSession()
     {
-        comp_->Release();
-        pic_->Release();
-        DllRelease();
+        if (!svc_)
+            target_->queued = false; /* TSF can cancel without calling DoEditSession. */
+        target_->Release();
+        if (svc_)
+            svc_->Release();
     }
     LONG refs_ = 1;
-    ITfComposition *comp_;
-    ITfContext *pic_;
+    TextService *svc_;
+    FinishSession *target_;
 };
 
-void TextService::FinishComposition(bool commit)
+void FinishSession::Request(TfClientId id)
 {
-    if (!composition_)
+    if (queued || done || id == TF_CLIENTID_NULL)
         return;
-    FinishSession *fs = new (std::nothrow) FinishSession(composition_, comp_context_);
-    if (ctx_) {
-        CoreGuard g;
-        uint32_t r;
-        if (commit && prime_context_commit(ctx_, &r) == PRIME_OK) {
-            size_t n;
-            const char *c = prime_context_peek_commit(ctx_, &n);
-            if (fs && fs->text.assign_utf8(c, n))
-                prime_context_consume_commit(ctx_, n);
-        } else {
-            prime_context_reset(ctx_, &r);
-        }
-    }
-    if (fs) {
-        HRESULT hr;
-        if (client_id_ != TF_CLIENTID_NULL)
-            comp_context_->RequestEditSession(client_id_, fs, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
-                                              &hr);
-        fs->Release();
-    }
-    ReleaseComposition();
-    if (cand_)
-        cand_->Hide();
-}
-
-void TextService::RequestSync(ITfContext *pic)
-{
-    if (!pic || client_id_ == TF_CLIENTID_NULL)
-        return;
-    EditSession *es = new (std::nothrow) EditSession(this, pic);
+    EditSession *es = new (std::nothrow) EditSession(nullptr, this);
     if (!es)
         return;
-    HRESULT hr;
-    pic->RequestEditSession(client_id_, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
+    queued = true;
+    HRESULT result;
+    pic->RequestEditSession(id, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
     es->Release();
 }
 
-void TextService::Apply(ITfContext *pic, uint32_t r)
+bool TextService::RetryFinishes(ITfContext *pic)
 {
-    if (r & (PRIME_RESULT_COMMIT | PRIME_RESULT_UPDATE | PRIME_RESULT_STATE)) {
-        /* A composition lives in one document. */
-        RequestSync(composition_ ? comp_context_ : pic);
+    if (retrying_)
+        return false;
+    retrying_ = true;
+    bool ready = true;
+    for (FinishSession **link = &finishes_; *link;) {
+        FinishSession *f = *link;
+        if (!f->done && f->pic == pic)
+            f->Request(client_id_);
+        if (f->done) {
+            *link = f->next;
+            f->Release();
+        } else {
+            ready &= f->pic != pic;
+            link = &f->next;
+        }
     }
+    retrying_ = false;
+    if (deactivate_pending_)
+        Deactivate();
+    return ready;
+}
+
+void TextService::ReleaseFinishes()
+{
+    FinishSession *target = target_;
+    target_ = nullptr;
+    if (target)
+        target->Release();
+    ReleaseComposition();
+    while (finishes_) {
+        FinishSession *f = finishes_;
+        finishes_ = f->next;
+        f->Release();
+    }
+}
+
+bool TextService::FinishComposition(bool keep_context)
+{
+    if (!target_)
+        return true;
+    if (syncing_ || retrying_)
+        return false;
+    FinishSession *f = target_;
+    {
+        CoreGuard g;
+        prime_state_t state;
+        prime_context_get_state(ctx_, &state);
+        if (composition_ || state.composing || state.commit_pending) {
+            prime_context_t *replacement = nullptr;
+            if (keep_context) {
+                if (prime_context_create(engine_->engine, &replacement) != PRIME_OK)
+                    return false;
+                if (state.method != PRIME_METHOD_NONE)
+                    prime_context_set_method(replacement, state.method);
+                prime_context_set_enabled(replacement, state.enabled, nullptr);
+            }
+            f->core = ctx_;
+            ctx_ = replacement;
+        }
+    }
+    target_ = nullptr;
+    if (f->core) {
+        f->comp = composition_;
+        f->closing = composition_written_;
+        composition_ = nullptr;
+        composition_written_ = false;
+        f->next = finishes_;
+        finishes_ = f;
+        RetryFinishes(f->pic);
+    } else {
+        f->Release();
+    }
+    if (cand_)
+        cand_->Hide();
+    return true;
+}
+
+bool TextService::BindTarget(ITfContext *pic)
+{
+    if (syncing_ || retrying_ || deactivating_)
+        return false;
+    if (target_ && target_->pic != pic && !FinishComposition(true))
+        return false;
+    if (!RetryFinishes(pic) || !ctx_ || client_id_ == TF_CLIENTID_NULL)
+        return false;
+    if (!target_)
+        target_ = new (std::nothrow) FinishSession(pic);
+    return target_ != nullptr;
+}
+
+void TextService::RequestSync()
+{
+    if (!target_ || client_id_ == TF_CLIENTID_NULL || syncing_)
+        return;
+    EditSession *es = new (std::nothrow) EditSession(this, target_);
+    if (!es)
+        return;
+    HRESULT hr;
+    target_->pic->RequestEditSession(client_id_, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
+    es->Release();
+}
+
+void TextService::Apply(uint32_t r)
+{
+    if (r & (PRIME_RESULT_COMMIT | PRIME_RESULT_UPDATE | PRIME_RESULT_STATE))
+        RequestSync();
     if (r & PRIME_RESULT_STATE)
         StateChanged();
 }
 
 void TextService::ReleaseComposition()
 {
-    if (composition_)
-        composition_->Release();
-    if (comp_context_)
-        comp_context_->Release();
+    ITfComposition *comp = composition_;
     composition_ = nullptr;
-    comp_context_ = nullptr;
+    composition_written_ = false;
+    if (comp)
+        comp->Release();
 }
 
 STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition *comp)
 {
     /* The application ended it (click, focus change): the document keeps
      * the text it shows; the core forgets the composition. */
-    if (comp != composition_)
+    if (comp != composition_) {
+        for (FinishSession *f = finishes_; f; f = f->next) {
+            if (comp == f->comp) {
+                f->ReleaseComposition();
+                break;
+            }
+        }
         return S_OK;
+    }
     ReleaseComposition();
-    if (ctx_) {
+    if (ctx_ && !syncing_) {
         CoreGuard g;
-        uint32_t r;
-        prime_context_reset(ctx_, &r);
+        prime_context_reset(ctx_, nullptr);
     }
     if (cand_)
         cand_->Hide();
@@ -203,8 +360,6 @@ HRESULT TextService::StartComposition(TfEditCookie ec, ITfContext *pic)
         return E_FAIL; /* the application refused it */
     }
     composition_ = comp;
-    comp_context_ = pic;
-    pic->AddRef();
     return S_OK;
 }
 
@@ -224,7 +379,7 @@ void TextService::SetAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *range
     prop->SetValue(ec, range, &v);
 }
 
-static void SetCaret(TfEditCookie ec, ITfContext *pic, ITfRange *range, bool interim = false)
+static void SetCaret(TfEditCookie ec, ITfContext *pic, ITfRange *range, bool interim)
 {
     TF_SELECTION sel;
     sel.range = range;
@@ -233,18 +388,15 @@ static void SetCaret(TfEditCookie ec, ITfContext *pic, ITfRange *range, bool int
     pic->SetSelection(ec, 1, &sel);
 }
 
-/* Replace the composition with text (the commit) and end it. */
-void TextService::EndComposition(TfEditCookie ec, ITfContext *pic, const wchar_t *text, size_t len)
+HRESULT TextService::EndComposition(TfEditCookie ec)
 {
-    Ref<ITfRange> range;
-    if (SUCCEEDED(composition_->GetRange(range.put()))) {
-        SetAttribute(ec, pic, range.get(), -1);
-        range->SetText(ec, 0, text, (LONG)len);
-        range->Collapse(ec, TF_ANCHOR_END);
-        SetCaret(ec, pic, range.get());
-    }
-    composition_->EndComposition(ec);
-    ReleaseComposition();
+    Ref<ITfComposition> comp;
+    composition_->AddRef();
+    *comp.put() = composition_;
+    HRESULT hr = comp->EndComposition(ec);
+    if (SUCCEEDED(hr))
+        ReleaseComposition();
+    return hr;
 }
 
 bool TextService::CompositionRect(TfEditCookie ec, ITfContext *pic, RECT *rc)
@@ -270,12 +422,25 @@ bool TextService::CompositionRect(TfEditCookie ec, ITfContext *pic, RECT *rc)
     return false;
 }
 
-HRESULT TextService::Sync(TfEditCookie ec, ITfContext *pic)
+HRESULT TextService::Sync(TfEditCookie ec, FinishSession *target)
 {
-    /* A composition in another document (focus moved without the
-     * application terminating it) is left as it is. */
-    if (composition_ && comp_context_ != pic)
-        ReleaseComposition();
+    if (target_ != target || !ctx_ || syncing_ || retrying_)
+        return S_OK;
+    syncing_ = true;
+    HRESULT hr = SyncDocument(ec, target->pic);
+    syncing_ = false;
+    if (deactivate_pending_)
+        Deactivate();
+    return hr;
+}
+
+HRESULT TextService::SyncDocument(TfEditCookie ec, ITfContext *pic)
+{
+    if (composition_written_) {
+        HRESULT hr = EndComposition(ec);
+        if (FAILED(hr))
+            return hr;
+    }
 
     /* Snapshot the core. */
     WBuf commit, preedit;
@@ -291,10 +456,12 @@ HRESULT TextService::Sync(TfEditCookie ec, ITfContext *pic)
         CoreGuard g;
         const char *c = prime_context_peek_commit(ctx_, &commit_bytes);
         if (commit_bytes && !commit.assign_utf8(c, commit_bytes))
-            commit_bytes = 0;
+            commit_bytes = SIZE_MAX;
         size_t plen;
         const char *p = prime_context_preedit(ctx_, &plen);
-        if (plen && preedit.assign_utf8(p, plen)) {
+        if (plen && !preedit.assign_utf8(p, plen))
+            commit_bytes = SIZE_MAX;
+        if (preedit.len) {
             prime_segment_t segs[PRIME_MAX_SEGMENTS];
             uint32_t n = PRIME_MAX_SEGMENTS;
             if (prime_context_get_segments(ctx_, segs, &n) == PRIME_OK) {
@@ -337,25 +504,25 @@ HRESULT TextService::Sync(TfEditCookie ec, ITfContext *pic)
 
     bool korean = profile_ >= 0 && PRIMARYLANGID(kProfiles[profile_].lang) == LANG_KOREAN;
     /* 1. Commit text, in place of the composition or at the selection. */
-    if (commit_bytes) {
-        bool ok = false;
-        if (composition_) {
-            EndComposition(ec, pic, commit.data, commit.len);
-            ok = true;
-        } else {
-            Ref<ITfInsertAtSelection> ias;
-            Ref<ITfRange> range;
-            if (SUCCEEDED(pic->QueryInterface(IID_ITfInsertAtSelection, ias.put_void())) &&
-                SUCCEEDED(ias->InsertTextAtSelection(ec, 0, commit.data, (LONG)commit.len,
-                                                     range.put()))) {
-                range->Collapse(ec, TF_ANCHOR_END);
-                SetCaret(ec, pic, range.get());
-                ok = true;
+    if (commit_bytes == SIZE_MAX) {
+        HeapFree(GetProcessHeap(), 0, cands);
+        return E_OUTOFMEMORY;
+    }
+    if (commit_bytes || (!preedit.len && composition_)) {
+        HRESULT hr = WriteText(ec, pic, composition_, commit_bytes ? commit.data : L"", commit.len);
+        if (SUCCEEDED(hr)) {
+            {
+                CoreGuard g;
+                prime_context_consume_commit(ctx_, commit_bytes);
+            }
+            if (composition_) {
+                composition_written_ = true;
+                hr = EndComposition(ec);
             }
         }
-        if (ok && ctx_) {
-            CoreGuard g;
-            prime_context_consume_commit(ctx_, commit_bytes);
+        if (FAILED(hr)) {
+            HeapFree(GetProcessHeap(), 0, cands);
+            return hr;
         }
     }
 
@@ -399,8 +566,6 @@ HRESULT TextService::Sync(TfEditCookie ec, ITfContext *pic)
                 SetCaret(ec, pic, caret.get());
             }
         }
-    } else if (composition_) {
-        EndComposition(ec, pic, L"", 0);
     }
 
     /* 3. Candidates under the composition. */

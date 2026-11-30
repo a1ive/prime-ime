@@ -92,6 +92,12 @@ static void check_preview(void)
     CHECK(prime_markdown_set_text(app.preview, md2, strlen(md2)) == PRIME_OK);
     CHECK(prime_markdown_block_count(app.preview) == 3 && prime_markdown_rebuilt_count(app.preview) == 1);
     CHECK(lv_obj_get_child(app.preview, 0) == first);
+    lv_obj_t *last = lv_obj_get_child(app.preview, -1);
+    static const char md3[] = "# Title\n\npara two\n\nextra\n\n| a | b |\n|:-|-:|\n| 1 | 2 |\n";
+    CHECK(prime_markdown_set_text(app.preview, md3, strlen(md3)) == PRIME_OK);
+    CHECK(prime_markdown_rebuilt_count(app.preview) == 1 && lv_obj_get_child(app.preview, 3) == last);
+    CHECK(prime_markdown_set_text(app.preview, md2, strlen(md2)) == PRIME_OK);
+    CHECK(prime_markdown_rebuilt_count(app.preview) == 0 && lv_obj_get_child(app.preview, 2) == last);
     prime_markdown_clear(app.preview);
     CHECK(prime_markdown_block_count(app.preview) == 0 && lv_obj_get_child_count(app.preview) == 0);
 
@@ -147,6 +153,9 @@ static void run_checks(lv_timer_t *timer)
 {
     lv_timer_delete(timer);
     check_preview();
+    void *directory;
+    size_t directory_size;
+    CHECK(prime_platform_read_file(PRIME_TEST_DIR, &directory, &directory_size) == PRIME_E_IO);
     CHECK(prime_platform_write_file(DOC, "", 0) == PRIME_OK);
     CHECK(load_file(DOC));
     key(PRIME_KEY_F12, 0, 0);

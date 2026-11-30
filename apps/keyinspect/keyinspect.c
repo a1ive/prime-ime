@@ -161,6 +161,12 @@ static prime_status_t ime_write(void *user, const char *path, const void *data, 
     return prime_platform_replace_file(path, data, size);
 }
 
+static prime_status_t ime_write_restore(void *user, const char *path)
+{
+    (void)user;
+    return prime_platform_restore_file(path);
+}
+
 static void load_ime(void)
 {
     void *data = NULL;
@@ -170,7 +176,7 @@ static void load_ime(void)
     if (prime_platform_read_file("prime.ini", &data, &size) != PRIME_OK)
         data = NULL;
     prime_client_config_t cfg = {
-        .host = { NULL, ime_alloc, ime_free, ime_read, ime_free_file, ime_log, ime_write },
+        .host = { NULL, ime_alloc, ime_free, ime_read, ime_free_file, ime_log, ime_write, ime_write_restore },
         .ini = data,
         .ini_len = size,
         .ticks_ms = prime_platform_ticks_ms,

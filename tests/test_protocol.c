@@ -270,6 +270,10 @@ static void test_contract(prime_engine_t *e, const prime_keymap_t *km)
     CHECK(p->DestroyContext(p, c2) == EFI_SUCCESS);
     CHECK(p->DestroyContext(p, c2) == EFI_INVALID_PARAMETER);
     CHECK(p->GetState(p, c2, &st) == EFI_INVALID_PARAMETER);
+    EFI_PRIME_CONTEXT replacement = NULL;
+    CHECK(p->CreateContext(p, &replacement) == EFI_SUCCESS);
+    CHECK(replacement != c2 && p->DestroyContext(p, c2) == EFI_INVALID_PARAMETER);
+    CHECK(p->DestroyContext(p, replacement) == EFI_SUCCESS);
     CHECK(prime_service_destroy(svc) == PRIME_E_BUSY); /* unload refused */
 
     /* Out of memory: the error, the context unchanged, then a retry. */
@@ -534,7 +538,8 @@ static void test_client(const prime_keymap_t *km)
     }
     size_t n;
     g_fail_after = 0;
-    prime_client_peek_commit(cl, &n);
+    const char *pending;
+    CHECK(prime_client_read_commit(cl, &pending, &n) == PRIME_E_NOMEM);
     g_fail_after = -1;
     CHECK(n == 0);
     prime_state_t st;

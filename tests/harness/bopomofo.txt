@@ -18,6 +18,9 @@ w8{Space}{Space} -> 他
 1 -> | ㄅ | 不 吧 把
 ji3{Shift+2} -> 喔
 ji3{Shift+1} -> 我
+# Some UEFI keyboards report only the shifted symbol.
+ji3@ -> 喔
+! -> ！
 # Enter commits the Zhuyin as shown; Esc discards.
 ji3{Enter} -> ㄨㄛˇ
 ji3{Esc} -> |

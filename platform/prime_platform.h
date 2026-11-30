@@ -63,6 +63,7 @@ prime_status_t prime_platform_write_file(const char *path, const void *data, siz
  * directory is created if needed.
  */
 prime_status_t prime_platform_replace_file(const char *path, const void *data, size_t size);
+prime_status_t prime_platform_restore_file(const char *path);
 
 /* UEFI: the application's image handle and system table (to connect to
  * PrimeDxe, prime_client.h); NULL on other platforms. */

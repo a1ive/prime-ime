@@ -83,11 +83,17 @@ static prime_status_t h_write(void *u, const char *path, const void *data, size_
     return prime_uefi_replace_file(path, data, size);
 }
 
+static prime_status_t h_write_restore(void *u, const char *path)
+{
+    (void)u;
+    return prime_uefi_restore_file(path);
+}
+
 /* Connect as an application would; the client's context is closed again. */
 static prime_client_mode_t connect(void)
 {
     prime_client_config_t cfg = {
-        .host = { NULL, h_alloc, h_free, h_read, h_free_file, h_log, h_write },
+        .host = { NULL, h_alloc, h_free, h_read, h_free_file, h_log, h_write, h_write_restore },
         .ini = g_ini,
         .ini_len = g_ini_size,
         .ticks_ms = prime_uefi_ticks_ms,

@@ -47,6 +47,9 @@ typedef struct prime_host {
      * learning stays in memory.
      */
     prime_status_t (*write_file)(void *user, const char *path, const void *data, size_t size);
+    /* Promote a validated path.tmp to path before the next save. If this
+     * is absent or fails, the core leaves the recovery copy untouched. */
+    prime_status_t (*restore_file)(void *user, const char *path);
 } prime_host_t;
 
 #define PRIME_TEMP_SUFFIX ".tmp"

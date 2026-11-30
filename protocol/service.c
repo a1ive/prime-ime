@@ -7,7 +7,8 @@
 #include "prime_service.h"
 
 #define SERVICE_SIGNATURE 0x5652534d495250ull /* "PRIMSRV" */
-#define CONTEXT_SIGNATURE 0x5854434d495250ull /* "PRIMCTX" */
+/* Opaque handles are never recycled, even across service instances. */
+static UINTN next_context_id;
 
 /* The protocol values are the core's values; keep them in step. */
 #define SAME(a, b) _Static_assert((a) == (b), #a " != " #b)
@@ -97,7 +98,7 @@ SAME(sizeof(EFI_PRIME_CANDIDATE), 16);
 
 typedef struct svc_context svc_context_t;
 struct svc_context {
-    UINT64 signature;
+    EFI_PRIME_CONTEXT handle;
     svc_context_t *next;
     prime_context_t *ctx;
 };
@@ -150,7 +151,7 @@ static EFI_STATUS get_service(EFI_PRIME_PROTOCOL *This, prime_service_t **out)
     return EFI_SUCCESS;
 }
 
-/* Handles are compared, never dereferenced, until found in the list. */
+/* Handles are tokens, independent of the allocation backing the context. */
 static EFI_STATUS get_context(EFI_PRIME_PROTOCOL *This, EFI_PRIME_CONTEXT Context,
                               prime_service_t **service, prime_context_t **ctx)
 {
@@ -159,7 +160,7 @@ static EFI_STATUS get_context(EFI_PRIME_PROTOCOL *This, EFI_PRIME_CONTEXT Contex
     if (EFI_ERROR(st))
         return st;
     for (svc_context_t *c = s->contexts; c; c = c->next) {
-        if (c == (svc_context_t *)Context && c->signature == CONTEXT_SIGNATURE) {
+        if (c->handle == Context) {
             *service = s;
             *ctx = c->ctx;
             return EFI_SUCCESS;
@@ -284,6 +285,8 @@ static EFI_STATUS EFIAPI create_context(EFI_PRIME_PROTOCOL *This, EFI_PRIME_CONT
         return st;
     if (!Context)
         return EFI_INVALID_PARAMETER;
+    if (next_context_id == (UINTN)-1)
+        return EFI_OUT_OF_RESOURCES;
     svc_context_t *c = s->host.alloc(s->host.user, sizeof(*c));
     if (!c)
         return EFI_OUT_OF_RESOURCES;
@@ -292,11 +295,11 @@ static EFI_STATUS EFIAPI create_context(EFI_PRIME_PROTOCOL *This, EFI_PRIME_CONT
         s->host.free(s->host.user, c);
         return prime_service_efi_status(ps);
     }
-    c->signature = CONTEXT_SIGNATURE;
+    c->handle = (EFI_PRIME_CONTEXT)++next_context_id;
     c->next = s->contexts;
     s->contexts = c;
     s->context_count++;
-    *Context = c;
+    *Context = c->handle;
     return EFI_SUCCESS;
 }
 
@@ -308,10 +311,9 @@ static EFI_STATUS EFIAPI destroy_context(EFI_PRIME_PROTOCOL *This, EFI_PRIME_CON
     if (EFI_ERROR(st))
         return st;
     for (svc_context_t **p = &s->contexts; *p; p = &(*p)->next) {
-        if (*p == (svc_context_t *)Context) {
+        if ((*p)->handle == Context) {
             svc_context_t *c = *p;
             *p = c->next;
-            c->signature = 0;
             prime_context_destroy(c->ctx);
             s->host.free(s->host.user, c);
             s->context_count--;

@@ -408,6 +408,8 @@ void prime_user_load(prime_method_t *m)
     prime_status_t st = load_file(m, false);
     if (st == PRIME_E_NOT_FOUND || st == PRIME_E_FORMAT) {
         prime_status_t tst = load_file(m, true);
+        if (tst == PRIME_OK)
+            u->recovered = true;
         if (tst == PRIME_OK || tst == PRIME_E_NOMEM || tst == PRIME_E_IO)
             st = tst;
         else if (st == PRIME_E_FORMAT)
@@ -470,9 +472,17 @@ prime_status_t prime_engine_save_user(prime_engine_t *e, uint32_t now, bool forc
         void *data;
         size_t size;
         char path[USER_PATH_MAX];
-        prime_status_t st = prime_user_serialize(e, &m->user, &data, &size);
+        user_path(m, path, false);
+        prime_status_t st = PRIME_OK;
+        if (m->user.recovered) {
+            st = e->host.restore_file ? e->host.restore_file(e->host.user, path)
+                                      : PRIME_E_UNSUPPORTED;
+            if (st == PRIME_OK)
+                m->user.recovered = false;
+        }
+        if (st == PRIME_OK)
+            st = prime_user_serialize(e, &m->user, &data, &size);
         if (st == PRIME_OK) {
-            user_path(m, path, false);
             st = e->host.write_file(e->host.user, path, data, size);
             prime_free(e, data);
         }

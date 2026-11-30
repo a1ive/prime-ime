@@ -34,6 +34,7 @@ prime_status_t prime_uefi_write_file(const char *path, const void *data, size_t 
  * missing with path.tmp complete (readers fall back to it; PRIME_TEMP_SUFFIX).
  */
 prime_status_t prime_uefi_replace_file(const char *path, const void *data, size_t size);
+prime_status_t prime_uefi_restore_file(const char *path);
 
 /*
  * The file path of an image ("\EFI\PRIME\Notepad.efi") from its
