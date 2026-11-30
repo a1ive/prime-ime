@@ -533,6 +533,7 @@ if(PRIME_DESKTOP)
     widgets/textedit/prime_textcodec.c
     platform/uefi/uefi_key_translate.c
     platform/win32/win32_key_translate.c
+    platform/win32/win32_setup.c
     platform/win32/win32_utf16.c
     $<TARGET_OBJECTS:prime_libc_host>)
   target_include_directories(test_core PRIVATE platform/uefi platform/win32 widgets/font

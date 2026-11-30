@@ -1,0 +1,851 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * PrimeSetup.exe: install, update or remove PrimeTsf.dll (plan.md §7.4).
+ * Plain Win32, so that it runs where PowerShell is old or missing
+ * (Windows 7, WinPE, embedded editions).
+ *
+ * The package is the directory of the program (or its parent, for the
+ * copies in x86\ and arm64\): the x64 stage with the x86 and ARM64 stages
+ * in x86\ and arm64\ (scripts/tsf.ps1 package). The install directory has
+ * the same layout; the DLL of the native architecture is registered with
+ * the native regsvr32, the x86 one with the 32-bit regsvr32 for 32-bit
+ * programs (win32_setup.h).
+ *
+ * Unchanged files are skipped. A file that running programs use (the DLL
+ * is loaded, dictionaries are mapped) cannot be overwritten or deleted: it
+ * is renamed to *.old and Windows deletes it at the next restart. The
+ * install records its files in .prime-tsf-files; only those are replaced
+ * or removed later.
+ */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <wchar.h>
+
+#include "win32_setup.h"
+
+#define PATH_CAP 1024
+#define REL_CAP 128
+#define MAX_ENTRIES 1024
+
+/* kClsid in platform/tsf/dll.cpp. */
+static const wchar_t kServerKey[] =
+    L"CLSID\\{D7582517-4891-442E-80CA-28DF84AE9F3B}\\InprocServer32";
+
+typedef struct {
+    char rel[MAX_ENTRIES][REL_CAP];
+    int count;
+} PathSet;
+
+static wchar_t g_package[PATH_CAP];
+static wchar_t g_target[PATH_CAP];
+static wchar_t g_manifest[PATH_CAP];
+static wchar_t g_regsvr[PATH_CAP];     /* native regsvr32 */
+static wchar_t g_regsvr_wow[PATH_CAP]; /* 32-bit regsvr32 of 64-bit Windows, or "" */
+static prime_setup_arch_t g_arch;
+static PathSet g_owned;   /* files the install directory has from us */
+static PathSet g_data;    /* data files of the package */
+static PathSet g_install; /* what this install puts in place */
+static int g_in_use;
+static unsigned g_renames;
+/* PRIME_SETUP_TEST set: no administrator check, regsvr32 is only printed
+ * (tests of the file handling in a scratch directory). */
+static bool g_test;
+
+/* ------------------------------------------------------------- output */
+
+static void Write(HANDLE h, const wchar_t *text)
+{
+    DWORD n = (DWORD)wcslen(text), written, mode;
+    if (GetConsoleMode(h, &mode)) {
+        WriteConsoleW(h, text, n, &written, NULL);
+        return;
+    }
+    char buf[8192];
+    int len = WideCharToMultiByte(CP_UTF8, 0, text, (int)n, buf, sizeof(buf), NULL, NULL);
+    if (len > 0)
+        WriteFile(h, buf, (DWORD)len, &written, NULL);
+}
+
+static void VPrint(HANDLE h, const wchar_t *prefix, const wchar_t *fmt, va_list ap)
+{
+    wchar_t buf[2048];
+    size_t n = 0;
+    if (prefix) {
+        wcscpy_s(buf, 2048, prefix);
+        n = wcslen(buf);
+    }
+    _vsnwprintf_s(buf + n, 2048 - n, _TRUNCATE, fmt, ap);
+    n = wcslen(buf);
+    if (n + 3 < 2048) {
+        buf[n++] = L'\r';
+        buf[n++] = L'\n';
+        buf[n] = 0;
+    }
+    Write(h, buf);
+}
+
+static void Print(const wchar_t *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    VPrint(GetStdHandle(STD_OUTPUT_HANDLE), NULL, fmt, ap);
+    va_end(ap);
+}
+
+static void Warn(const wchar_t *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    VPrint(GetStdHandle(STD_ERROR_HANDLE), L"Warning: ", fmt, ap);
+    va_end(ap);
+}
+
+static bool Fail(const wchar_t *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    VPrint(GetStdHandle(STD_ERROR_HANDLE), L"Error: ", fmt, ap);
+    va_end(ap);
+    return false;
+}
+
+/* The system's text for a Win32 error code. */
+static const wchar_t *ErrorText(DWORD code)
+{
+    static wchar_t buf[512];
+    DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
+                             code, 0, buf, 512, NULL);
+    while (n && (buf[n - 1] == L'\r' || buf[n - 1] == L'\n' || buf[n - 1] == L' '))
+        buf[--n] = 0;
+    if (!n)
+        _snwprintf_s(buf, 512, _TRUNCATE, L"error %lu", code);
+    return buf;
+}
+
+/* -------------------------------------------------------------- paths */
+
+static bool Join(wchar_t *out, const wchar_t *dir, const char *rel)
+{
+    size_t n = wcslen(dir);
+    size_t m = strlen(rel);
+    if (n + 1 + m + 1 > PATH_CAP)
+        return false;
+    wcscpy_s(out, PATH_CAP, dir);
+    out[n++] = L'\\';
+    for (size_t i = 0; i < m; i++)
+        out[n + i] = (wchar_t)(unsigned char)rel[i];
+    out[n + m] = 0;
+    return true;
+}
+
+static bool Exists(const wchar_t *path, bool *is_dir)
+{
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES)
+        return false;
+    if (is_dir)
+        *is_dir = (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    return true;
+}
+
+static bool IsFile(const wchar_t *path)
+{
+    bool dir;
+    return Exists(path, &dir) && !dir;
+}
+
+/* Only ordinary files and directories: no junctions or symbolic links. */
+static bool CheckOrdinary(const wchar_t *path)
+{
+    DWORD a = GetFileAttributesW(path);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT))
+        return Fail(L"PRIME cannot use a junction or symbolic link: %s", path);
+    return true;
+}
+
+/* Target path of a package path; its directory and itself are checked. */
+static bool TargetPath(const char *rel, wchar_t *out)
+{
+    if (!Join(out, g_target, rel))
+        return Fail(L"path too long: %s", g_target);
+    wchar_t *slash = wcsrchr(out, L'\\');
+    *slash = 0;
+    bool ok = CheckOrdinary(out);
+    *slash = L'\\';
+    return ok && CheckOrdinary(out);
+}
+
+/* ----------------------------------------------------------- path sets */
+
+static int Find(const PathSet *s, const char *rel)
+{
+    for (int i = 0; i < s->count; i++)
+        if (lstrcmpiA(s->rel[i], rel) == 0)
+            return i;
+    return -1;
+}
+
+static bool Add(PathSet *s, const char *rel)
+{
+    if (Find(s, rel) >= 0)
+        return true;
+    if (s->count == MAX_ENTRIES || strlen(rel) >= REL_CAP)
+        return Fail(L"too many files");
+    strcpy_s(s->rel[s->count++], REL_CAP, rel);
+    return true;
+}
+
+static void RemoveAt(PathSet *s, int i)
+{
+    if (i != s->count - 1)
+        strcpy_s(s->rel[i], REL_CAP, s->rel[s->count - 1]);
+    s->count--;
+}
+
+/* -------------------------------------------------------------- files */
+
+static bool ReadAll(const wchar_t *path, char **data, size_t *len)
+{
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return Fail(L"cannot read %s: %s", path, ErrorText(GetLastError()));
+    LARGE_INTEGER size;
+    bool ok = GetFileSizeEx(f, &size) && size.QuadPart < (1 << 20);
+    char *buf = ok ? (char *)HeapAlloc(GetProcessHeap(), 0, (size_t)size.QuadPart + 1) : NULL;
+    DWORD got = 0;
+    ok = buf && ReadFile(f, buf, (DWORD)size.QuadPart, &got, NULL) && got == size.QuadPart;
+    CloseHandle(f);
+    if (!ok) {
+        if (buf)
+            HeapFree(GetProcessHeap(), 0, buf);
+        return Fail(L"cannot read %s", path);
+    }
+    *data = buf;
+    *len = got;
+    return true;
+}
+
+static bool SameContent(const wchar_t *a, const wchar_t *b)
+{
+    static char ba[65536], bb[65536];
+    DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE fa = CreateFileW(a, GENERIC_READ, share, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN,
+                            NULL);
+    if (fa == INVALID_HANDLE_VALUE)
+        return false;
+    HANDLE fb = CreateFileW(b, GENERIC_READ, share, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN,
+                            NULL);
+    if (fb == INVALID_HANDLE_VALUE) {
+        CloseHandle(fa);
+        return false;
+    }
+    LARGE_INTEGER sa, sb;
+    bool same = GetFileSizeEx(fa, &sa) && GetFileSizeEx(fb, &sb) && sa.QuadPart == sb.QuadPart;
+    while (same) {
+        DWORD na = 0, nb = 0;
+        if (!ReadFile(fa, ba, sizeof(ba), &na, NULL) || !ReadFile(fb, bb, sizeof(bb), &nb, NULL) ||
+            na != nb || memcmp(ba, bb, na) != 0) {
+            same = false;
+            break;
+        }
+        if (na == 0)
+            break;
+    }
+    CloseHandle(fa);
+    CloseHandle(fb);
+    return same;
+}
+
+/*
+ * Running programs keep the DLL loaded and the dictionaries mapped: such a
+ * file cannot be overwritten or deleted, only renamed. Rename it first, so
+ * that the name is free at once, then delete it, or have Windows delete it
+ * at the next restart.
+ */
+static bool RemoveOrRename(const wchar_t *path)
+{
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t old[PATH_CAP];
+    _snwprintf_s(old, PATH_CAP, _TRUNCATE, L"%s.%04u%02u%02u%02u%02u%02u-%lu-%u.old", path,
+                 t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId(),
+                 g_renames++);
+    if (MoveFileExW(path, old, 0)) {
+        if (DeleteFileW(old))
+            return true;
+        if (MoveFileExW(old, NULL, MOVEFILE_DELAY_UNTIL_REBOOT))
+            g_in_use++;
+        else
+            Warn(L"could not schedule the deletion of %s", old);
+        return true;
+    }
+    DWORD err = GetLastError();
+    if (DeleteFileW(path))
+        return true;
+    return Fail(L"cannot remove %s: %s", path, ErrorText(err));
+}
+
+/* Create dir and the directories above it that are missing. */
+static bool CreateDirectories(const wchar_t *dir, int depth)
+{
+    if (CreateDirectoryW(dir, NULL) || GetLastError() == ERROR_ALREADY_EXISTS)
+        return true;
+    if (GetLastError() != ERROR_PATH_NOT_FOUND || depth > 32)
+        return false;
+    wchar_t parent[PATH_CAP];
+    wcscpy_s(parent, PATH_CAP, dir);
+    wchar_t *slash = wcsrchr(parent, L'\\');
+    if (!slash || slash == parent)
+        return false;
+    *slash = 0;
+    return CreateDirectories(parent, depth + 1) && CreateDirectoryW(dir, NULL);
+}
+
+static bool EnsureDirectory(const wchar_t *dir)
+{
+    if (!CreateDirectories(dir, 0))
+        return Fail(L"cannot create %s: %s", dir, ErrorText(GetLastError()));
+    return CheckOrdinary(dir);
+}
+
+/* Copy src to dst unless dst is identical already. */
+static bool InstallFile(const wchar_t *src, const wchar_t *dst)
+{
+    if (IsFile(dst)) {
+        if (SameContent(src, dst))
+            return true;
+        if (!RemoveOrRename(dst))
+            return false;
+    } else {
+        wchar_t dir[PATH_CAP];
+        wcscpy_s(dir, PATH_CAP, dst);
+        *wcsrchr(dir, L'\\') = 0;
+        if (!EnsureDirectory(dir))
+            return false;
+    }
+    if (!CopyFileW(src, dst, TRUE))
+        return Fail(L"cannot copy %s to %s: %s", src, dst, ErrorText(GetLastError()));
+    return true;
+}
+
+/* Remove the directories of the given files and the target when empty. */
+static void RemoveEmptyDirectories(const PathSet *files)
+{
+    for (int i = 0; i < files->count; i++) {
+        wchar_t path[PATH_CAP];
+        if (strchr(files->rel[i], '\\') && Join(path, g_target, files->rel[i])) {
+            *wcsrchr(path, L'\\') = 0;
+            RemoveDirectoryW(path); /* fails unless empty */
+        }
+    }
+    RemoveDirectoryW(g_target);
+}
+
+/* ----------------------------------------------------------- manifest */
+
+static bool WriteManifest(void)
+{
+    static char buf[MAX_ENTRIES * (REL_CAP + 2)];
+    size_t n = 0;
+    for (int i = 0; i < g_owned.count; i++) {
+        size_t m = strlen(g_owned.rel[i]);
+        memcpy(buf + n, g_owned.rel[i], m);
+        n += m;
+        buf[n++] = '\r';
+        buf[n++] = '\n';
+    }
+    HANDLE f = CreateFileW(g_manifest, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return Fail(L"cannot write %s: %s", g_manifest, ErrorText(GetLastError()));
+    DWORD written;
+    bool ok = WriteFile(f, buf, (DWORD)n, &written, NULL) && written == n;
+    CloseHandle(f);
+    return ok || Fail(L"cannot write %s", g_manifest);
+}
+
+static bool ReadManifest(void)
+{
+    char *data;
+    size_t len, pos = 0, n;
+    const char *line;
+    if (!ReadAll(g_manifest, &data, &len))
+        return false;
+    bool ok = true;
+    while (ok && prime_setup_next_line(data, len, &pos, &line, &n)) {
+        char rel[REL_CAP];
+        if (n >= REL_CAP || prime_setup_classify(line, n) == PRIME_SETUP_INVALID) {
+            ok = Fail(L"invalid PRIME install manifest entry in %s", g_manifest);
+            break;
+        }
+        memcpy(rel, line, n);
+        rel[n] = 0;
+        wchar_t path[PATH_CAP];
+        ok = TargetPath(rel, path) && Add(&g_owned, rel);
+    }
+    HeapFree(GetProcessHeap(), 0, data);
+    return ok;
+}
+
+/* ------------------------------------------------------------ package */
+
+/* The data files of the package (prime.ini, dict\*, ...). */
+static bool ScanPackage(const wchar_t *dir, const char *prefix, int depth)
+{
+    wchar_t pattern[PATH_CAP];
+    _snwprintf_s(pattern, PATH_CAP, _TRUNCATE, L"%s\\*", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return true;
+    bool ok = true;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            continue;
+        char rel[REL_CAP];
+        size_t n = strlen(prefix), m = wcslen(fd.cFileName);
+        if (n + m + 1 >= REL_CAP)
+            continue;
+        memcpy(rel, prefix, n);
+        bool ascii = true;
+        for (size_t i = 0; i < m; i++) {
+            ascii = ascii && fd.cFileName[i] < 0x80;
+            rel[n + i] = (char)fd.cFileName[i];
+        }
+        rel[n + m] = 0;
+        if (!ascii || fd.cFileName[0] == L'.')
+            continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (depth == 0) {
+                wchar_t sub[PATH_CAP];
+                _snwprintf_s(sub, PATH_CAP, _TRUNCATE, L"%s\\%s", dir, fd.cFileName);
+                rel[n + m] = '\\';
+                rel[n + m + 1] = 0;
+                ok = ScanPackage(sub, rel, 1);
+            }
+        } else if (prime_setup_classify(rel, n + m) == PRIME_SETUP_DATA) {
+            ok = Add(&g_data, rel);
+        }
+    } while (ok && FindNextFileW(h, &fd));
+    FindClose(h);
+    return ok;
+}
+
+static bool PackageFile(const char *rel, wchar_t *out)
+{
+    return Join(out, g_package, rel) && IsFile(out);
+}
+
+/* The package: the program's directory or its parent, with prime.ini. */
+static bool FindPackage(void)
+{
+    DWORD n = GetModuleFileNameW(NULL, g_package, PATH_CAP);
+    if (n == 0 || n >= PATH_CAP)
+        return false;
+    for (int tries = 0; tries < 2; tries++) {
+        wchar_t *slash = wcsrchr(g_package, L'\\');
+        if (!slash)
+            break;
+        *slash = 0;
+        wchar_t ini[PATH_CAP];
+        if (Join(ini, g_package, "prime.ini") && IsFile(ini))
+            return true;
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------- system */
+
+static prime_setup_arch_t NativeArch(bool *wow_process)
+{
+    BOOL wow = FALSE;
+    *wow_process = IsWow64Process(GetCurrentProcess(), &wow) && wow;
+    typedef BOOL(WINAPI * IsWow64Process2Fn)(HANDLE, USHORT *, USHORT *);
+    /* Windows 10 1511 and later; the only one that sees ARM64 from an
+     * emulated process. */
+    IsWow64Process2Fn fn = (IsWow64Process2Fn)(void *)GetProcAddress(
+        GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2");
+    USHORT process, native;
+    if (fn && fn(GetCurrentProcess(), &process, &native)) {
+        if (native == IMAGE_FILE_MACHINE_ARM64)
+            return PRIME_SETUP_ARM64;
+        if (native == IMAGE_FILE_MACHINE_AMD64)
+            return PRIME_SETUP_X64;
+        if (native == IMAGE_FILE_MACHINE_I386)
+            return PRIME_SETUP_X86;
+    }
+    if (*wow_process)
+        return PRIME_SETUP_X64;
+#if defined(_M_ARM64)
+    return PRIME_SETUP_ARM64;
+#elif defined(_M_X64)
+    return PRIME_SETUP_X64;
+#else
+    return PRIME_SETUP_X86;
+#endif
+}
+
+static const wchar_t *ArchName(prime_setup_arch_t arch)
+{
+    return arch == PRIME_SETUP_ARM64 ? L"ARM64" : arch == PRIME_SETUP_X64 ? L"x64" : L"x86";
+}
+
+static void FindRegsvr(bool wow_process)
+{
+    wchar_t dir[PATH_CAP];
+    /* A 32-bit process sees SysWOW64 as System32; Sysnative is the real one. */
+    if (wow_process) {
+        UINT n = GetWindowsDirectoryW(dir, PATH_CAP);
+        if (n && n < PATH_CAP)
+            _snwprintf_s(g_regsvr, PATH_CAP, _TRUNCATE, L"%s\\Sysnative\\regsvr32.exe", dir);
+    } else {
+        UINT n = GetSystemDirectoryW(dir, PATH_CAP);
+        if (n && n < PATH_CAP)
+            _snwprintf_s(g_regsvr, PATH_CAP, _TRUNCATE, L"%s\\regsvr32.exe", dir);
+    }
+    /* 64-bit WinPE has no WOW64 unless it was added. */
+    UINT n = GetSystemWow64DirectoryW(dir, PATH_CAP);
+    if (n && n < PATH_CAP) {
+        _snwprintf_s(g_regsvr_wow, PATH_CAP, _TRUNCATE, L"%s\\regsvr32.exe", dir);
+        if (!IsFile(g_regsvr_wow))
+            g_regsvr_wow[0] = 0;
+    }
+}
+
+static bool IsAdministrator(void)
+{
+    SID_IDENTIFIER_AUTHORITY nt = { SECURITY_NT_AUTHORITY };
+    PSID admins;
+    BOOL member = FALSE;
+    if (AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0,
+                                 0, 0, 0, 0, 0, &admins)) {
+        if (!CheckTokenMembership(NULL, admins, &member))
+            member = FALSE;
+        FreeSid(admins);
+    }
+    return member != FALSE;
+}
+
+/* Whether the COM server of PRIME in that registry view is `path`. */
+static bool IsRegistered(const wchar_t *path, bool wow)
+{
+    if (g_test)
+        return false;
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, kServerKey, 0,
+                      KEY_QUERY_VALUE | (wow ? KEY_WOW64_32KEY : KEY_WOW64_64KEY),
+                      &key) != ERROR_SUCCESS)
+        return false;
+    wchar_t value[PATH_CAP];
+    DWORD type, size = sizeof(value) - sizeof(wchar_t);
+    bool same = false;
+    if (RegQueryValueExW(key, NULL, NULL, &type, (BYTE *)value, &size) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ)) {
+        value[size / sizeof(wchar_t)] = 0;
+        same = lstrcmpiW(value, path) == 0;
+    }
+    RegCloseKey(key);
+    return same;
+}
+
+/* Run regsvr32 [/u] on dll; returns its exit code (0: success). */
+static DWORD Regsvr(const wchar_t *exe, const wchar_t *dll, bool unregister)
+{
+    wchar_t cmd[PATH_CAP * 2 + 32];
+    _snwprintf_s(cmd, PATH_CAP * 2 + 32, _TRUNCATE, L"\"%s\" /s%s \"%s\"", exe,
+                 unregister ? L" /u" : L"", dll);
+    if (g_test) {
+        Print(L"[test] %s", cmd);
+        return 0;
+    }
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        DWORD err = GetLastError();
+        Fail(L"cannot run %s: %s", exe, ErrorText(err));
+        return err ? err : 1;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code;
+}
+
+static bool Register(const char *rel, const wchar_t *path)
+{
+    bool wow = prime_setup_dll_is_wow(g_arch, rel, strlen(rel));
+    DWORD code = Regsvr(wow ? g_regsvr_wow : g_regsvr, path, false);
+    if (code == 0)
+        return true;
+    /* regsvr32: 3 LoadLibrary, 4 entry point, 5 DllRegisterServer failed. */
+    return Fail(L"regsvr32 %s failed (%lu)%s", path, code,
+                code == 3 ? L": the DLL cannot be loaded on this Windows" : L"");
+}
+
+static void Unregister(const char *rel, const wchar_t *path)
+{
+    bool wow = prime_setup_dll_is_wow(g_arch, rel, strlen(rel));
+    if (wow && !g_regsvr_wow[0])
+        return;
+    Regsvr(wow ? g_regsvr_wow : g_regsvr, path, true);
+}
+
+/* --------------------------------------------------------------- main */
+
+/* Earlier installs have no manifest: adopt registered DLLs and the files
+ * that match the package. */
+static bool AdoptLegacy(void)
+{
+    static const char *const dlls[] = { "PrimeTsf.dll", "x86\\PrimeTsf.dll",
+                                        "arm64\\PrimeTsf.dll" };
+    PathSet *candidates = &g_install; /* empty until the install starts */
+    for (int i = 0; i < g_data.count; i++)
+        if (!Add(candidates, g_data.rel[i]))
+            return false;
+    for (size_t i = 0; i < sizeof(dlls) / sizeof(dlls[0]); i++)
+        if (!Add(candidates, dlls[i]))
+            return false;
+    for (int i = 0; i < candidates->count; i++) {
+        const char *rel = candidates->rel[i];
+        wchar_t path[PATH_CAP], src[PATH_CAP];
+        if (!TargetPath(rel, path))
+            return false;
+        if (!IsFile(path))
+            continue;
+        bool adopt = false;
+        if (prime_setup_classify(rel, strlen(rel)) == PRIME_SETUP_DLL)
+            adopt = IsRegistered(path, prime_setup_dll_is_wow(g_arch, rel, strlen(rel)));
+        if (!adopt && PackageFile(rel, src))
+            adopt = SameContent(src, path);
+        if (adopt && !Add(&g_owned, rel))
+            return false;
+    }
+    candidates->count = 0;
+    return true;
+}
+
+/* Record a file before copying it, so that a partial install can be removed. */
+static bool InstallTracked(const char *rel)
+{
+    wchar_t src[PATH_CAP], dst[PATH_CAP];
+    if (!PackageFile(rel, src))
+        return Fail(L"%s missing from the package", rel);
+    if (!TargetPath(rel, dst) || !Add(&g_install, rel))
+        return false;
+    if (Find(&g_owned, rel) < 0 && !(Add(&g_owned, rel) && WriteManifest()))
+        return false;
+    return InstallFile(src, dst);
+}
+
+static int Uninstall(void)
+{
+    for (int i = 0; i < g_owned.count; i++) {
+        const char *rel = g_owned.rel[i];
+        wchar_t path[PATH_CAP];
+        if (prime_setup_classify(rel, strlen(rel)) == PRIME_SETUP_DLL && TargetPath(rel, path) &&
+            IsFile(path))
+            Unregister(rel, path);
+    }
+    bool ok = true;
+    for (int i = 0; i < g_owned.count; i++) {
+        wchar_t path[PATH_CAP];
+        if (TargetPath(g_owned.rel[i], path) && IsFile(path))
+            ok = RemoveOrRename(path) && ok;
+    }
+    if (IsFile(g_manifest) && !DeleteFileW(g_manifest))
+        ok = Fail(L"cannot delete %s: %s", g_manifest, ErrorText(GetLastError()));
+    if (g_owned.count)
+        RemoveEmptyDirectories(&g_owned);
+    if (g_in_use)
+        Print(L"%d file(s) are still in use by running programs; Windows deletes them at the "
+              L"next restart.",
+              g_in_use);
+    if (!ok)
+        return 1;
+    Print(g_owned.count ? L"PRIME removed from %s." : L"No PRIME files found in %s.", g_target);
+    return 0;
+}
+
+static int Install(void)
+{
+    prime_setup_plan_t plan;
+    prime_setup_plan(g_arch, &plan);
+    wchar_t src[PATH_CAP], path[PATH_CAP];
+    if (!PackageFile(plan.dll, src)) {
+        Fail(L"this package has no %S for %s Windows", plan.dll, ArchName(g_arch));
+        return 1;
+    }
+    if (!EnsureDirectory(g_target))
+        return 1;
+    if (!IsFile(g_manifest) && !WriteManifest())
+        return 1;
+
+    for (int i = 0; i < g_data.count; i++)
+        if (!InstallTracked(g_data.rel[i]))
+            return 1;
+    if (PackageFile(plan.setup, src) && !InstallTracked(plan.setup))
+        return 1;
+    if (!InstallTracked(plan.dll) || !TargetPath(plan.dll, path) || !Register(plan.dll, path))
+        return 1;
+    if (plan.wow_dll && g_regsvr_wow[0] && PackageFile(plan.wow_dll, src)) {
+        if (!InstallTracked(plan.wow_dll) || !TargetPath(plan.wow_dll, path) ||
+            !Register(plan.wow_dll, path))
+            return 1;
+    } else if (plan.wow_dll && g_regsvr_wow[0]) {
+        Print(L"The package has no %S: 32-bit programs will not see PRIME.", plan.wow_dll);
+    }
+
+    /* Files of an earlier install that this one does not use. */
+    PathSet *stale = &g_data; /* reused: the data files are installed */
+    stale->count = 0;
+    for (int i = g_owned.count - 1; i >= 0; i--) {
+        const char *rel = g_owned.rel[i];
+        if (Find(&g_install, rel) >= 0)
+            continue;
+        if (TargetPath(rel, path) && IsFile(path)) {
+            bool wow = prime_setup_dll_is_wow(g_arch, rel, strlen(rel));
+            if (prime_setup_classify(rel, strlen(rel)) == PRIME_SETUP_DLL &&
+                IsRegistered(path, wow))
+                Unregister(rel, path);
+            if (!RemoveOrRename(path))
+                return 1;
+        }
+        if (!Add(stale, rel))
+            return 1;
+        RemoveAt(&g_owned, i);
+    }
+    if (!WriteManifest())
+        return 1;
+    RemoveEmptyDirectories(stale);
+
+    if (g_in_use) {
+        Print(L"%d file(s) in use were renamed to *.old: programs started from now on use the new",
+              g_in_use);
+        Print(L"files; Windows deletes the old ones at the next restart.");
+    }
+    Print(L"PRIME installed in %s (%s).", g_target, ArchName(g_arch));
+    Print(L"If it is not listed, add it in the language settings (keyboards), then switch with "
+          L"Win+Space.");
+    return 0;
+}
+
+static void Usage(void)
+{
+    Print(L"PrimeSetup: install or remove the PRIME input method.\r\n\r\n"
+          L"  PrimeSetup [install] [directory]   install or update (default: "
+          L"%%ProgramFiles%%\\PRIME)\r\n"
+          L"  PrimeSetup uninstall [directory]   remove the files the install put there\r\n\r\n"
+          L"Needs administrator rights. Running programs keep the files they use; Windows\r\n"
+          L"deletes the replaced ones at the next restart.");
+}
+
+/* Keep a console window that was opened for us open until a key press. */
+static void PauseIfOwnConsole(void)
+{
+    DWORD ids[2];
+    if (GetConsoleProcessList(ids, 2) != 1)
+        return;
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode;
+    if (!GetConsoleMode(in, &mode))
+        return;
+    Print(L"\r\nPress any key to close this window.");
+    FlushConsoleInputBuffer(in);
+    for (;;) {
+        INPUT_RECORD r;
+        DWORD n;
+        if (!ReadConsoleInputW(in, &r, 1, &n) || n == 0)
+            return;
+        if (r.EventType == KEY_EVENT && r.Event.KeyEvent.bKeyDown)
+            return;
+    }
+}
+
+static int Run(int argc, wchar_t **argv)
+{
+    bool uninstall = false;
+    const wchar_t *target = NULL;
+    for (int i = 1; i < argc; i++) {
+        const wchar_t *a = argv[i];
+        if (lstrcmpiW(a, L"/?") == 0 || lstrcmpiW(a, L"-h") == 0 || lstrcmpiW(a, L"--help") == 0 ||
+            lstrcmpiW(a, L"help") == 0) {
+            Usage();
+            return 0;
+        }
+        if (i == 1 && lstrcmpiW(a, L"install") == 0)
+            continue;
+        if (i == 1 && lstrcmpiW(a, L"uninstall") == 0) {
+            uninstall = true;
+            continue;
+        }
+        if (target || a[0] == L'/' || a[0] == L'-') {
+            Usage();
+            return 2;
+        }
+        target = a;
+    }
+
+    g_test = GetEnvironmentVariableW(L"PRIME_SETUP_TEST", NULL, 0) > 0;
+    if (!g_test && !IsAdministrator()) {
+        Fail(L"installing an input method needs administrator rights (run as administrator).");
+        return 1;
+    }
+    bool wow_process;
+    g_arch = NativeArch(&wow_process);
+    FindRegsvr(wow_process);
+
+    if (!target) {
+        wchar_t pf[PATH_CAP];
+        DWORD n = GetEnvironmentVariableW(L"ProgramW6432", pf, PATH_CAP);
+        if (n == 0 || n >= PATH_CAP)
+            n = GetEnvironmentVariableW(L"ProgramFiles", pf, PATH_CAP);
+        if (n == 0 || n >= PATH_CAP) {
+            Fail(L"%%ProgramFiles%% is not set; give the install directory");
+            return 1;
+        }
+        wcscat_s(pf, PATH_CAP, L"\\PRIME");
+        wcscpy_s(g_target, PATH_CAP, pf);
+    } else {
+        DWORD n = GetFullPathNameW(target, PATH_CAP, g_target, NULL);
+        if (n == 0 || n >= PATH_CAP) {
+            Fail(L"invalid directory: %s", target);
+            return 1;
+        }
+    }
+    size_t tn = wcslen(g_target);
+    while (tn > 3 && g_target[tn - 1] == L'\\')
+        g_target[--tn] = 0;
+    if (tn <= 3) {
+        Fail(L"PRIME cannot be installed in the root of a drive: %s", g_target);
+        return 1;
+    }
+    if (!Join(g_manifest, g_target, PRIME_SETUP_MANIFEST) || !CheckOrdinary(g_target) ||
+        !CheckOrdinary(g_manifest))
+        return 1;
+
+    /* The package is needed to install, and to recognise earlier installs. */
+    bool have_package = FindPackage();
+    if (!have_package && !uninstall) {
+        Fail(L"prime.ini not found next to PrimeSetup.exe or in its parent directory");
+        return 1;
+    }
+    if (have_package && !ScanPackage(g_package, "", 0))
+        return 1;
+
+    if (IsFile(g_manifest) ? !ReadManifest() : !AdoptLegacy())
+        return 1;
+    return uninstall ? Uninstall() : Install();
+}
+
+int wmain(int argc, wchar_t **argv)
+{
+    int code = Run(argc, argv);
+    PauseIfOwnConsole();
+    return code;
+}

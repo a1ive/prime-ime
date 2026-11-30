@@ -12,7 +12,7 @@ scripts/build.ps1 uefi-x64 -Deploy     # EFI 镜像 → qemu/uefi/EFI/PRIME
 scripts/build.ps1 uefi-aa64
 python tools/qemu/qemu_smoke.py --arch x64 --steps "wait:25;shot:a;key:ctrl-q;wait:3"
 scripts/build.ps1 win-x64              # PrimeTsf.dll + 数据（win-x86 / win-arm64 只构建 DLL）
-scripts/tsf.ps1 install                # 管理员 PowerShell：安装并注册 Windows 输入法
+scripts/tsf.ps1 install                # 组装 build/package/PRIME 并用其中的 PrimeSetup.exe 安装、注册 Windows 输入法（package：只组装）
 ```
 
 UEFI 构建应当没有任何警告。修改平台层或 UI 后，要用 `qemu_smoke.py` 截图检查。
@@ -38,6 +38,7 @@ UEFI 构建应当没有任何警告。修改平台层或 UI 后，要用 `qemu_s
 - F6–F10 固定用于日语转换；F1–F5 留给应用（plan.md §7.2）。
 - **Windows TSF 前端（`platform/tsf/`）** 是唯一的 C++ 代码：C++17，不用异常、RTTI、STL 和 ATL，静态 CRT，只依赖系统 DLL；COM 回调不能让错误传出（DLL 崩溃会带崩宿主程序）。Core 调用都持有 `CoreGuard`，持锁时不调用 TSF。它直接使用 Engine API（不经 `prime_client.h`）。与 COM 无关的逻辑放在 `platform/win32/`（C，不包含 `<windows.h>`），在 `tests/test_core.c` 中测试。Windows 键位在 `[keymap.windows]` 段。改动后构建 `win-x64` 和 `win-x86`，无警告，并在记事本中实际输入验证（`PRIME_TSF_LOG=<文件>` 打开日志）。
 - **TSF 前端最低支持 Windows 7**（ARM64 为 Windows 10）：x86 / x64 链接 YY-Thunks 的 Windows 7 导入库（`ref/YY-Thunks-*`，MIT），Windows 7 之后的 API 只能用 YY-Thunks `ThunksList.md` 中列出的，否则用 `GetProcAddress`。链接后 `tools/check_win7_imports.py` 按 Windows 7 的导出表检查导入表，不通过则构建失败。
+- **安装程序 `PrimeSetup.exe`（`platform/tsf/setup.c`）** 用 C 和 Win32 编写，不依赖 PowerShell（Windows 7、WinPE），同样链接 YY-Thunks 并检查导入表；`scripts/tsf.ps1` 只负责组装安装包和调用它。安装包与安装目录布局相同（x64 文件在顶层，x86、ARM64 的 DLL 和 PrimeSetup.exe 在 `x86\`、`arm64\`）。路径分类、清单解析、各架构安装哪些文件放在 `platform/win32/win32_setup.c`，在 `tests/test_core.c` 中测试；`.prime-tsf-files` 清单格式保持兼容。改动后在临时目录中以 `PRIME_SETUP_TEST=1`（不检查管理员权限，只打印 regsvr32 命令）和 `__COMPAT_LAYER=RunAsInvoker` 运行安装、重装、卸载。升级 YY-Thunks 时同步修改 `scripts/fetch-deps.ps1` 中的版本号与 SHA-256 和 CMake 中的 `PRIME_YY_THUNKS_DIR`。
 - 新文件加 SPDX 头：`include/` 下的公开 API 头文件和 `protocol/prime_protocol.h` 用 `BSD-2-Clause`，其余一律 `MPL-2.0`（见 LICENSE）。BSD 头文件只能包含 BSD 头文件或系统头文件，实现代码不要放进 `include/`。代码注释用英文。
 - 构建产物只出现在 `build/`；`ref/`、`qemu/`、`build/` 不入库。
 - **CI（`.github/workflows/ci.yml`）** 在 Windows 上构建全部 preset 并运行 `sdl` 测试；uefi-*、win-* 构建日志中出现任何警告即失败。构建结果（各 preset 的 `stage/`）作为 artifact 上传。

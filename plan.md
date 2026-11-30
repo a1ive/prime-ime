@@ -493,8 +493,8 @@ UEFI 默认映射**只使用单独的 F 键**（`SCAN_F1`…`SCAN_F12` 由所有
 
 - `DllRegisterServer` 注册 COM 类（`InprocServer32`，`ThreadingModel = Apartment`），并用 `ITfInputProcessorProfileMgr::RegisterProfile` 为每种语言注册一个 profile，共用一个 CLSID。profile 决定可用的方法：zh-CN 为拼音、五笔，zh-TW 为注音、仓颉，zh-HK 为粤拼、仓颉、速成，ja-JP 为日文。
 - `ITfCategoryMgr` 注册：`GUID_TFCAT_TIP_KEYBOARD`、`TIPCAP_IMMERSIVESUPPORT`、`TIPCAP_SYSTRAYSUPPORT`、`TIPCAP_INPUTMODECOMPARTMENT`、`DISPLAYATTRIBUTEPROVIDER`。`TIPCAP_SECUREMODE`（登录、UAC 界面）在确认安全模式下不写文件之后再加；`TIPCAP_UIELEMENTENABLED` 在实现 UILess 后再加。
-- 安装：文件放在 Program Files 下（ALL APPLICATION PACKAGES 默认可读），用 `regsvr32` 注册 x64 和 x86 DLL。第一版用 PowerShell 脚本（`scripts/tsf.ps1`），不做安装程序。没有变化的文件跳过；正在使用的文件（已加载的 DLL、已映射的词典）不能覆盖，先改名为 `*.old` 再复制新文件，旧文件在重启时或之后的安装中删除。
-- WinPE：注册表在内存中，每次启动都要注册（在 `startnet.cmd` 中运行 `regsvr32`），或者在制作镜像时把注册项写入离线 SOFTWARE hive。官方 WinPE 是否带完整的 TSF（msctf.dll、ctfmon）需要验证；第三方 PE 一般都带。
+- 安装：文件放在 Program Files 下（ALL APPLICATION PACKAGES 默认可读），用 `regsvr32` 注册本机架构的 DLL 和（64 位系统上）x86 DLL。安装程序是 `PrimeSetup.exe`（C + Win32，各架构一个，随 DLL 放在安装包中），不依赖 PowerShell：Windows 7 自带的 PowerShell 2.0 没有 `Get-FileHash`，WinPE 默认不带 PowerShell，嵌入式的定制版本也可能没有。安装包与安装目录布局相同（x64 在顶层，x86、ARM64 在 `x86\`、`arm64\`），`scripts/tsf.ps1 package` 从各 preset 的 stage 组装。PrimeSetup 用 `IsWow64Process2`（没有时用 `IsWow64Process`）判断本机架构，32 位进程经 `Sysnative` 调用本机 regsvr32；64 位 WinPE 通常没有 WOW64，只注册本机 DLL。没有变化的文件跳过；正在使用的文件（已加载的 DLL、已映射的词典）不能覆盖，先改名为 `*.old` 再复制新文件，旧文件在重启时或之后的安装中删除。
+- WinPE：注册表在内存中，每次启动都要注册（在 `startnet.cmd` 中运行 `PrimeSetup.exe` 或 `regsvr32`），或者在制作镜像时把注册项写入离线 SOFTWARE hive。官方 WinPE 是否带完整的 TSF（msctf.dll、ctfmon）需要验证；第三方 PE 一般都带。
 
 **开发与测试**
 

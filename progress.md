@@ -524,3 +524,29 @@ SDL 的 12 组 CTest 通过，拼音整句为 97/98。UEFI 和 Windows 的五个
 - 没有在 Windows 7 / 8.1 / Windows 10 1511 上实测加载和输入；Windows 11 的记事本中输入和候选窗（DPI 改由 thunk 查找）正常。
 - Windows 7 上 `GetDpiForWindow` 退回系统 DPI；Windows 8.1 上 thunk 用 `GetDpiForMonitor` 取得显示器 DPI，而 `SystemParametersInfoForDpi` 退回系统 DPI 的度量，多显示器、不同缩放时候选窗字号可能不一致。
 - `ToUnicodeEx` 的 flag 4 在 Windows 10 1607 之前被忽略，死键布局下会消耗死键状态（plan.md §7.4）。
+
+## M10：Windows 安装程序 PrimeSetup.exe — 完成（2026-11-30）
+
+`scripts/tsf.ps1` 在 Windows 7 自带的 PowerShell 2.0 上无法运行（`Get-FileHash` 要 4.0，脚本中的 `$PSScriptRoot` 要 3.0），WinPE 默认没有 PowerShell，而且脚本直接读取仓库的 `build/`，不能分发。安装与卸载改由 C 程序完成。
+
+| 项目 | 内容 |
+|---|---|
+| 程序 | `platform/tsf/setup.c`：C + Win32（kernel32、advapi32），静态 CRT，控制台程序；x86 / x64 链接 YY-Thunks 并检查 Windows 7 导入表，ARM64 也构建。清单要求管理员权限（`requireAdministrator`，supportedOS 7–11），图标同 DLL。由 UAC 或双击打开的控制台窗口在结束时等待按键 |
+| 用法 | `PrimeSetup [install] [目录]`、`PrimeSetup uninstall [目录]`，默认 `%ProgramW6432%`（没有时 `%ProgramFiles%`）`\PRIME`；拒绝驱动器根目录、junction / 符号链接 |
+| 安装包 | 程序所在目录（或其上级，供 `x86\`、`arm64\` 中的副本使用）中有 `prime.ini` 即为安装包；布局与安装目录相同：x64 的 DLL 和 PrimeSetup.exe 在顶层，x86、ARM64 的在 `x86\`、`arm64\`。`scripts/tsf.ps1 package` 从三个 preset 的 stage 组装 `build/package/PRIME` |
+| 架构 | `IsWow64Process2`（动态查找）判断本机架构，没有时用 `IsWow64Process`。x64：注册顶层 DLL 和 `x86\` DLL；x86：注册 `x86\` DLL；ARM64：注册 `arm64\` DLL 和 `x86\` DLL。32 位进程经 `Sysnative` 调用本机 regsvr32；没有 `SysWOW64\regsvr32.exe`（64 位 WinPE）时不装 x86 DLL。只复制本机架构的 PrimeSetup.exe |
+| 行为 | 与原脚本相同：`.prime-tsf-files` 清单（格式不变，复制前先记录）、无清单的旧安装按注册路径和内容一致认领、相同文件跳过（逐字节比较，不用哈希）、复制失败可重来。占用中的文件先改名为 `*.old` 再删除，删不掉时 `MOVEFILE_DELAY_UNTIL_REBOOT`。新增：清单中本次不再安装的文件（如旧 ARM64 安装顶层的 DLL）会被删除，仍是注册路径的 DLL 先注销；目标目录的上级不存在时逐级创建 |
+| 可测部分 | `platform/win32/win32_setup.c`：包内路径分类（取代原脚本的正则）、清单逐行读取（BOM、CRLF、空行）、各架构的安装计划、x86 DLL 用哪个 regsvr32；`tests/test_core.c` 的 `test_setup` |
+| 脚本 | `scripts/tsf.ps1 package|install|uninstall [-Target] [-Out]`：组装安装包，install / uninstall 运行本机架构的 PrimeSetup.exe（未提升时 `Start-Process -Verb RunAs`） |
+
+### 验证
+
+- `win-x64`、`win-x86`、`win-arm64` 构建无警告，x64 / x86 的 PrimeSetup.exe 通过 Windows 7 导入表检查；`sdl` 的 13 组 CTest 通过。
+- 嵌入的清单只有一个 `requestedExecutionLevel`（requireAdministrator，`/MANIFESTUAC:NO` 去掉 lld-link 默认的 asInvoker）。
+- 在临时目录中以 `PRIME_SETUP_TEST=1`、`__COMPAT_LAYER=RunAsInvoker` 运行 10 组场景，全部通过：全新安装（44 个文件，与 x64 应用的安装包一致，regsvr32 分别为 System32 和 SysWOW64）；重装时 DLL 不重新复制；被映射的词典和被本进程加载的 DLL 在重装时替换（Windows 11 上映射的词典直接删除、旧映射仍可读；加载的 DLL 改名为 `*.old`，非管理员时提示无法安排重启删除）；清单中多出的 `arm64\PrimeTsf.dll` 被删除并移出清单；删除清单后重装认领全部 44 个文件；清单中有 `..\evil.txt` 时拒绝且不删除任何文件；卸载后只剩用户自己的文件；junction 目标被拒绝；x86 PrimeSetup 在 64 位 Windows 上识别为 x64，经 `Sysnative` 注册顶层 DLL；参数错误、驱动器根目录、无管理员权限的提示。
+
+### 未完成 / 已知限制
+
+- 只在本机（Windows 11 x64）以管理员身份实际安装过：x64 / x86 DLL 分别注册到 64 / 32 位视图，5 个语言 profile 齐全，记事本中输入正常。没有在 Windows 7、32 位 Windows、ARM64、WinPE 上运行过。
+- CI 仍按 preset 分别上传 stage，没有组装好的安装包 artifact。
+- 不写「程序和功能」中的卸载项，也不做离线 WinPE 注册表 hive 的写入。

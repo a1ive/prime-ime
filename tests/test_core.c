@@ -11,6 +11,7 @@
 #include "prime_unifont.h"
 #include "uefi_key_translate.h"
 #include "win32_key_translate.h"
+#include "win32_setup.h"
 #include "win32_utf16.h"
 #include "test.h"
 
@@ -853,6 +854,93 @@ static void test_utf16(void)
     CHECK(prime_utf16_offset(s, len, 100) == 5);
 }
 
+/* ----------------------------------------------------------- PrimeSetup */
+
+static prime_setup_kind_t setup_kind(const char *s)
+{
+    return prime_setup_classify(s, strlen(s));
+}
+
+static void test_setup(void)
+{
+    CHECK(setup_kind("PrimeTsf.dll") == PRIME_SETUP_DLL);
+    CHECK(setup_kind("primetsf.DLL") == PRIME_SETUP_DLL);
+    CHECK(setup_kind("x86\\PrimeTsf.dll") == PRIME_SETUP_DLL);
+    CHECK(setup_kind("ARM64\\PrimeTsf.dll") == PRIME_SETUP_DLL);
+    CHECK(setup_kind("PrimeSetup.exe") == PRIME_SETUP_EXE);
+    CHECK(setup_kind("x86\\PrimeSetup.exe") == PRIME_SETUP_EXE);
+    CHECK(setup_kind("arm64\\PrimeSetup.exe") == PRIME_SETUP_EXE);
+    CHECK(setup_kind("prime.ini") == PRIME_SETUP_DATA);
+    CHECK(setup_kind("notepad.ini") == PRIME_SETUP_DATA);
+    CHECK(setup_kind("dict\\pinyin.dict") == PRIME_SETUP_DATA);
+    CHECK(setup_kind("fonts\\unifont_jp.bin") == PRIME_SETUP_DATA);
+    CHECK(setup_kind("licenses\\LVGL-MIT.txt") == PRIME_SETUP_DATA);
+    CHECK(setup_kind("methods\\wubi86.ini") == PRIME_SETUP_DATA);
+    CHECK(setup_kind("layouts\\jis109.ini") == PRIME_SETUP_DATA);
+    CHECK(setup_kind("licenses\\a.b-c.txt") == PRIME_SETUP_DATA);
+    /* Anything else: names, directories, traversal, separators. */
+    CHECK(setup_kind("") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("other.ini") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("PrimeTsf.pdb") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("x86\\prime.ini") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("x64\\PrimeTsf.dll") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("dict\\pinyin.exe") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("dict\\.dict") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("dict\\-a.dict") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("dict\\a b.dict") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("dict\\..\\prime.ini") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("dict\\sub\\a.dict") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("dict/pinyin.dict") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("\\prime.ini") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("C:\\prime.ini") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("..\\PrimeTsf.dll") == PRIME_SETUP_INVALID);
+    CHECK(setup_kind("dict\\") == PRIME_SETUP_INVALID);
+    CHECK(prime_setup_classify("prime.ini\0x", 11) == PRIME_SETUP_INVALID);
+
+    /* Manifest lines: BOM, CRLF / LF, empty lines, no final break. */
+    const char m[] = "\xef\xbb\xbfPrimeTsf.dll\r\n\r\ndict\\a.dict\nx86\\PrimeTsf.dll";
+    size_t pos = 0, n;
+    const char *line;
+    CHECK(prime_setup_next_line(m, sizeof(m) - 1, &pos, &line, &n) && n == 12 &&
+          memcmp(line, "PrimeTsf.dll", 12) == 0);
+    CHECK(prime_setup_next_line(m, sizeof(m) - 1, &pos, &line, &n) && n == 11 &&
+          memcmp(line, "dict\\a.dict", 11) == 0);
+    CHECK(prime_setup_next_line(m, sizeof(m) - 1, &pos, &line, &n) && n == 16 &&
+          memcmp(line, "x86\\PrimeTsf.dll", 16) == 0);
+    CHECK(!prime_setup_next_line(m, sizeof(m) - 1, &pos, &line, &n));
+    pos = 0;
+    CHECK(!prime_setup_next_line("\r\n\n", 3, &pos, &line, &n));
+    pos = 0;
+    CHECK(!prime_setup_next_line("", 0, &pos, &line, &n));
+
+    prime_setup_plan_t plan;
+    prime_setup_plan(PRIME_SETUP_X64, &plan);
+    CHECK(strcmp(plan.dll, "PrimeTsf.dll") == 0 && strcmp(plan.setup, "PrimeSetup.exe") == 0 &&
+          strcmp(plan.wow_dll, "x86\\PrimeTsf.dll") == 0);
+    prime_setup_plan(PRIME_SETUP_X86, &plan);
+    CHECK(strcmp(plan.dll, "x86\\PrimeTsf.dll") == 0 &&
+          strcmp(plan.setup, "x86\\PrimeSetup.exe") == 0 && plan.wow_dll == NULL);
+    prime_setup_plan(PRIME_SETUP_ARM64, &plan);
+    CHECK(strcmp(plan.dll, "arm64\\PrimeTsf.dll") == 0 &&
+          strcmp(plan.setup, "arm64\\PrimeSetup.exe") == 0 &&
+          strcmp(plan.wow_dll, "x86\\PrimeTsf.dll") == 0);
+    /* Every planned path is a valid package path of its kind. */
+    for (int a = PRIME_SETUP_X86; a <= PRIME_SETUP_ARM64; a++) {
+        prime_setup_plan((prime_setup_arch_t)a, &plan);
+        CHECK(setup_kind(plan.dll) == PRIME_SETUP_DLL);
+        CHECK(setup_kind(plan.setup) == PRIME_SETUP_EXE);
+        CHECK(!plan.wow_dll || setup_kind(plan.wow_dll) == PRIME_SETUP_DLL);
+    }
+
+    CHECK(prime_setup_dll_is_wow(PRIME_SETUP_X64, "x86\\PrimeTsf.dll", 16));
+    CHECK(prime_setup_dll_is_wow(PRIME_SETUP_ARM64, "X86\\primetsf.dll", 16));
+    CHECK(!prime_setup_dll_is_wow(PRIME_SETUP_X86, "x86\\PrimeTsf.dll", 16));
+    CHECK(!prime_setup_dll_is_wow(PRIME_SETUP_X64, "PrimeTsf.dll", 12));
+    /* Earlier ARM64 installs put the ARM64 DLL at the top. */
+    CHECK(!prime_setup_dll_is_wow(PRIME_SETUP_ARM64, "PrimeTsf.dll", 12));
+    CHECK(!prime_setup_dll_is_wow(PRIME_SETUP_ARM64, "arm64\\PrimeTsf.dll", 18));
+}
+
 /* -------------------------------------------------------------- unifont */
 
 static void test_unifont(void)
@@ -947,6 +1035,7 @@ int main(void)
     RUN(test_layout);
     RUN(test_win32_translate);
     RUN(test_utf16);
+    RUN(test_setup);
     RUN(test_unifont);
     RUN(test_dict);
     RUN(test_ime);
