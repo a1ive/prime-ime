@@ -85,7 +85,7 @@ typedef struct prime_md_node {
     uint32_t first_child, next; /* node indices, PRIME_MD_NONE = none */
     uint32_t run, nrun;         /* text blocks: runs[run .. run + nrun) */
     uint32_t info, info_len;    /* offset / length in doc->text */
-    uint32_t src;               /* source offset of the first text, PRIME_MD_NONE if none */
+    uint32_t src;               /* source offset of the block, PRIME_MD_NONE if unknown */
 } prime_md_node_t;
 
 typedef struct prime_md_doc {

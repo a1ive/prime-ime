@@ -319,8 +319,11 @@ prime_fontset_t *prime_fontset_create(const prime_font_config_t *cfg, unsigned s
         if (s->n_ft) {
             char name[96];
             s->outline = true;
-            prime_ftfont_describe(s->role[PRIME_FONT_UI], name, sizeof(name));
-            snprintf(s->desc, sizeof(s->desc), "%s %upx", name, (unsigned)px);
+            prime_ftfont_describe(s->ft[0], name, sizeof(name));
+            if (s->role[PRIME_FONT_UI] == s->ft[0])
+                snprintf(s->desc, sizeof(s->desc), "%s %upx", name, (unsigned)px);
+            else
+                snprintf(s->desc, sizeof(s->desc), "%s (UI uses fallback)", name);
         } else {
             prime_platform_log("%s: no usable face", cfg->outline);
             prime_ftlib_destroy(s->lib);

@@ -327,7 +327,14 @@ STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition *
     if (comp != composition_) {
         for (FinishSession *f = finishes_; f; f = f->next) {
             if (comp == f->comp) {
+                bool preedit_visible = !f->closing;
                 f->ReleaseComposition();
+                /* The document kept the visible preedit. Reset just that
+                 * state, leaving any undelivered commit text queued. */
+                if (preedit_visible) {
+                    CoreGuard g;
+                    prime_context_reset(f->core, nullptr);
+                }
                 break;
             }
         }
