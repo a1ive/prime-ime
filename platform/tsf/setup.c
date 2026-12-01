@@ -650,7 +650,9 @@ static bool PlanFile(const char *rel)
 static bool InstallTracked(const char *rel)
 {
     wchar_t src[PATH_CAP], dst[PATH_CAP];
-    if (!Join(src, g_package, rel) || !TargetPath(rel, dst))
+    if (!PackageFile(rel, src))
+        return Fail(L"%S missing from the package", rel);
+    if (!TargetPath(rel, dst))
         return false;
     bool owned = Find(&g_owned, rel) >= 0;
     if (!InstallFile(src, dst, owned))
