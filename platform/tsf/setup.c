@@ -313,9 +313,9 @@ static bool EnsureDirectory(const wchar_t *dir)
 }
 
 /* Copy src to dst unless dst is identical already. */
-static bool InstallFile(const wchar_t *src, const wchar_t *dst)
+static bool InstallFile(const wchar_t *src, const wchar_t *dst, bool replace)
 {
-    if (IsFile(dst)) {
+    if (replace && IsFile(dst)) {
         if (SameContent(src, dst))
             return true;
         if (!RemoveOrRename(dst))
@@ -358,14 +358,21 @@ static bool WriteManifest(void)
         buf[n++] = '\r';
         buf[n++] = '\n';
     }
-    HANDLE f = CreateFileW(g_manifest, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+    wchar_t temp[PATH_CAP];
+    if (_snwprintf_s(temp, PATH_CAP, _TRUNCATE, L"%s.%lu-%u.tmp", g_manifest,
+                     GetCurrentProcessId(), g_renames++) < 0)
+        return Fail(L"path too long: %s", g_manifest);
+    HANDLE f = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
                            FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE)
         return Fail(L"cannot write %s: %s", g_manifest, ErrorText(GetLastError()));
     DWORD written;
     bool ok = WriteFile(f, buf, (DWORD)n, &written, NULL) && written == n;
     CloseHandle(f);
-    return ok || Fail(L"cannot write %s", g_manifest);
+    if (ok && MoveFileExW(temp, g_manifest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return true;
+    DeleteFileW(temp);
+    return Fail(L"cannot write %s", g_manifest);
 }
 
 static bool ReadManifest(void)
@@ -630,17 +637,33 @@ static bool AdoptLegacy(void)
     return true;
 }
 
-/* Record a file before copying it, so that a partial install can be removed. */
+static bool PlanFile(const char *rel)
+{
+    wchar_t path[PATH_CAP];
+    if (!TargetPath(rel, path))
+        return false;
+    if (Exists(path, NULL) && (Find(&g_owned, rel) < 0 || !IsFile(path)))
+        return Fail(L"install destination is occupied: %s", path);
+    return Add(&g_install, rel);
+}
+
 static bool InstallTracked(const char *rel)
 {
     wchar_t src[PATH_CAP], dst[PATH_CAP];
     if (!PackageFile(rel, src))
-        return Fail(L"%s missing from the package", rel);
-    if (!TargetPath(rel, dst) || !Add(&g_install, rel))
+        return Fail(L"%S missing from the package", rel);
+    if (!TargetPath(rel, dst))
         return false;
-    if (Find(&g_owned, rel) < 0 && !(Add(&g_owned, rel) && WriteManifest()))
+    bool owned = Find(&g_owned, rel) >= 0;
+    if (!InstallFile(src, dst, owned))
         return false;
-    return InstallFile(src, dst);
+    if (owned || (Add(&g_owned, rel) && WriteManifest()))
+        return true;
+    /* CopyFileW created this path exclusively. Undo the copy if ownership
+     * could not be recorded. */
+    if (!DeleteFileW(dst))
+        Warn(L"could not remove the unrecorded file %s", dst);
+    return false;
 }
 
 static int Uninstall(void)
@@ -649,7 +672,7 @@ static int Uninstall(void)
         const char *rel = g_owned.rel[i];
         wchar_t path[PATH_CAP];
         if (prime_setup_classify(rel, strlen(rel)) == PRIME_SETUP_DLL && TargetPath(rel, path) &&
-            IsFile(path))
+            IsFile(path) && IsRegistered(path, prime_setup_dll_is_wow(g_arch, rel, strlen(rel))))
             Unregister(rel, path);
     }
     bool ok = true;
@@ -681,21 +704,26 @@ static int Install(void)
         Fail(L"this package has no %S for %s Windows", plan.dll, ArchName(g_arch));
         return 1;
     }
+    bool have_setup = PackageFile(plan.setup, src);
+    bool have_wow = plan.wow_dll && g_regsvr_wow[0] && PackageFile(plan.wow_dll, src);
+    for (int i = 0; i < g_data.count; i++)
+        if (!PlanFile(g_data.rel[i]))
+            return 1;
+    if ((have_setup && !PlanFile(plan.setup)) || !PlanFile(plan.dll) ||
+        (have_wow && !PlanFile(plan.wow_dll)))
+        return 1;
     if (!EnsureDirectory(g_target))
         return 1;
     if (!IsFile(g_manifest) && !WriteManifest())
         return 1;
 
-    for (int i = 0; i < g_data.count; i++)
-        if (!InstallTracked(g_data.rel[i]))
+    for (int i = 0; i < g_install.count; i++)
+        if (!InstallTracked(g_install.rel[i]))
             return 1;
-    if (PackageFile(plan.setup, src) && !InstallTracked(plan.setup))
+    if (!TargetPath(plan.dll, path) || !Register(plan.dll, path))
         return 1;
-    if (!InstallTracked(plan.dll) || !TargetPath(plan.dll, path) || !Register(plan.dll, path))
-        return 1;
-    if (plan.wow_dll && g_regsvr_wow[0] && PackageFile(plan.wow_dll, src)) {
-        if (!InstallTracked(plan.wow_dll) || !TargetPath(plan.wow_dll, path) ||
-            !Register(plan.wow_dll, path))
+    if (have_wow) {
+        if (!TargetPath(plan.wow_dll, path) || !Register(plan.wow_dll, path))
             return 1;
     } else if (plan.wow_dll && g_regsvr_wow[0]) {
         Print(L"The package has no %S: 32-bit programs will not see PRIME.", plan.wow_dll);

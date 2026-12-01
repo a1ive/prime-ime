@@ -159,8 +159,8 @@ static void test_compare(void)
     CHECK(!prime_md_equal(&a, a1, &b, b1));
     CHECK(prime_md_equal(&a, a2, &b, b2));
     CHECK(!prime_md_equal(&a, a0, &b, b1));
-    /* Source offsets of the blocks' first text. */
-    CHECK(a.nodes[a0].src == 2 && a.nodes[a1].src == 5 && a.nodes[a2].src == 17);
+    /* Source offsets include Markdown markers. */
+    CHECK(a.nodes[a0].src == 0 && a.nodes[a1].src == 5 && a.nodes[a2].src == 15);
     prime_md_free(&a);
     prime_md_free(&b);
 
@@ -170,6 +170,31 @@ static void test_compare(void)
     CHECK(!prime_md_equal(&a, a.nodes[0].first_child, &b, b.nodes[0].first_child));
     prime_md_free(&a);
     prime_md_free(&b);
+}
+
+static void test_block_sources(void)
+{
+    static const char src[] = "Intro\r\n\r\n  # Title\r\n\r\n---\r\n\r\n"
+                              "```\r\n```\r\n\r\n>\r\n\r\nBody";
+    static const char *const starts[] = { "Intro", "  #", "---", "```", ">", "Body" };
+    prime_md_doc_t d;
+    CHECK(prime_md_parse(&d, src, sizeof(src) - 1) == PRIME_OK);
+    CHECK(prime_md_block_count(&d) == sizeof(starts) / sizeof(starts[0]));
+    uint32_t i = d.nodes[0].first_child;
+    for (size_t j = 0; j < sizeof(starts) / sizeof(starts[0]) && i != PRIME_MD_NONE; j++) {
+        CHECK(d.nodes[i].src == (size_t)(strstr(src, starts[j]) - src));
+        i = d.nodes[i].next;
+    }
+    prime_md_free(&d);
+
+    static const char after_def[] = "[ref]: /path\n---\n  Body";
+    CHECK(prime_md_parse(&d, after_def, sizeof(after_def) - 1) == PRIME_OK);
+    CHECK(prime_md_block_count(&d) == 2);
+    i = d.nodes[0].first_child;
+    CHECK(d.nodes[i].kind == PRIME_MD_HR && d.nodes[i].src == 13);
+    i = d.nodes[i].next;
+    CHECK(d.nodes[i].kind == PRIME_MD_PARA && d.nodes[i].src == 17);
+    prime_md_free(&d);
 }
 
 /* Random Markdown-ish input: no crash, and every index stays in range. */
@@ -236,6 +261,7 @@ void test_markdown(void)
     test_blocks();
     test_depth();
     test_compare();
+    test_block_sources();
     test_random();
     test_wide();
 

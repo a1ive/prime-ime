@@ -28,12 +28,13 @@ param(
   [string]$Action = 'install',
   # Install directory (default: PrimeSetup's, %ProgramFiles%\PRIME).
   [string]$Target,
-  # Package directory.
+  # Package directory (must be new or empty when specified).
   [string]$Out
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$customOut = [bool]$Out
 if (-not $Out) { $Out = Join-Path $root 'build\package\PRIME' }
 $Out = [IO.Path]::GetFullPath($Out)
 
@@ -42,8 +43,18 @@ foreach ($f in 'PrimeTsf.dll', 'PrimeSetup.exe', 'prime.ini') {
   if (-not (Test-Path (Join-Path $stage $f))) { throw "Build first: scripts/build.ps1 win-x64 ($stage\$f missing)" }
 }
 
-# A fresh copy, so that no file of an earlier build is left behind.
-if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Recurse -Force }
+# The default directory is build output. An explicit destination must be empty.
+if (Test-Path -LiteralPath $Out) {
+  if ($customOut) {
+    $item = Get-Item -LiteralPath $Out -Force
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1)) {
+      throw "Package output must be a new or empty directory: $Out"
+    }
+  } else {
+    Remove-Item -LiteralPath $Out -Recurse -Force
+  }
+}
 New-Item -ItemType Directory -Force $Out | Out-Null
 Copy-Item -Path (Join-Path $stage '*') -Destination $Out -Recurse
 foreach ($arch in 'x86', 'arm64') {

@@ -790,9 +790,13 @@ void prime_markdown_scroll_to_source(lv_obj_t *obj, size_t offset)
         return;
     const prime_md_doc_t *d = &md->doc;
     int32_t best = 0, k = 0;
+    uint32_t best_source = 0;
     for (uint32_t i = d->nodes[0].first_child; i != PRIME_MD_NONE; i = d->nodes[i].next, k++) {
-        if (d->nodes[i].src != PRIME_MD_NONE && d->nodes[i].src <= offset)
+        uint32_t source = d->nodes[i].src;
+        if (source != PRIME_MD_NONE && source <= offset && source >= best_source) {
             best = k;
+            best_source = source;
+        }
     }
     lv_obj_update_layout(obj);
     lv_obj_t *child = lv_obj_get_child(obj, best);
