@@ -378,9 +378,8 @@ static void set_info(builder_t *b, uint32_t node, const MD_ATTRIBUTE *a)
 
 /* ----------------------------------------------------------- callbacks --- */
 
-static int enter_block(MD_BLOCKTYPE type, void *detail, void *user)
+static int enter_block_at(MD_BLOCKTYPE type, void *detail, builder_t *b, uint32_t source)
 {
-    builder_t *b = user;
     unsigned kind;
 
     if (type == MD_BLOCK_DOC)
@@ -418,6 +417,7 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *user)
     if (i == PRIME_MD_NONE)
         return -1;
     prime_md_node_t *n = &b->doc->nodes[i];
+    n->src = source;
     switch (type) {
     case MD_BLOCK_UL:
     case MD_BLOCK_OL: {
@@ -483,6 +483,22 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *user)
     if (b->oom)
         return -1;
     return push(b, i, false) ? 0 : -1;
+}
+
+static int enter_block(MD_BLOCKTYPE type, void *detail, void *user)
+{
+    return enter_block_at(type, detail, user, PRIME_MD_NONE);
+}
+
+/* Called by the MD4C source hook for leaf blocks and container openers. */
+int prime_md4c_enter_block(MD_BLOCKTYPE type, void *detail, void *user, MD_OFFSET source)
+{
+    builder_t *b = user;
+    if (source >= b->src_len)
+        return enter_block(type, detail, user);
+    while (source && b->src[source - 1] != '\n' && b->src[source - 1] != '\r')
+        source--;
+    return enter_block_at(type, detail, b, source);
 }
 
 static int leave_block(MD_BLOCKTYPE type, void *detail, void *user)

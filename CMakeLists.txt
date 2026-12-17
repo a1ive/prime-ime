@@ -225,7 +225,8 @@ include(cmake/freetype.cmake)
 if(NOT EXISTS "${PRIME_MD4C_DIR}/src/md4c.c")
   message(FATAL_ERROR "MD4C sources not found in ${PRIME_MD4C_DIR} (set PRIME_MD4C_DIR)")
 endif()
-add_library(md4c STATIC "${PRIME_MD4C_DIR}/src/md4c.c" "${PRIME_MD4C_DIR}/src/entity.c")
+include(cmake/md4c-source.cmake)
+add_library(md4c STATIC "${PRIME_MD4C_SOURCE}" "${PRIME_MD4C_DIR}/src/entity.c")
 target_include_directories(md4c SYSTEM PUBLIC "${PRIME_MD4C_DIR}/src")
 target_compile_definitions(md4c PUBLIC MD4C_USE_UTF8)
 target_compile_options(md4c PRIVATE -w)
@@ -553,6 +554,11 @@ if(PRIME_DESKTOP)
   prime_warnings(test_core)
   add_dependencies(test_core prime_data)
   add_test(NAME core COMMAND test_core)
+
+  if(WIN32 AND TARGET prime_setup AND TARGET Python3::Interpreter)
+    add_test(NAME setup_parent_conflict
+      COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/test_setup.py" "$<TARGET_FILE:prime_setup>")
+  endif()
 
   # Key sequence -> conversion result (plan.md §11, M1).
   add_executable(prime_harness tests/harness/harness.c)
