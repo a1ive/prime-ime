@@ -142,6 +142,14 @@ bool prime_ctx_punct(prime_context_t *c, uint32_t ch, const char **out, size_t *
     if (!c->method || ch <= 0x20 || ch >= 0x7f)
         return false;
     p = &c->method->punct;
+    if (c->ascii_punct) {
+        /* Normally pass the key through. Zhuyin needs shifted keys for , and . */
+        if (!p->ascii[ch - 0x21])
+            return false;
+        *out = &p->ascii[ch - 0x21];
+        *len = 1;
+        return true;
+    }
     if (c->last_char >= '0' && c->last_char <= '9' && strchr(p->digit_separators, (int)ch))
         return false;
     for (uint32_t i = 0; i < p->count; i++) {

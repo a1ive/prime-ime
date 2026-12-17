@@ -381,11 +381,9 @@ void prime_ime_ui_set_state_cb(prime_ime_ui_t *ui, void (*cb)(void *user), void 
     ui->state_user = user;
 }
 
-bool prime_ime_ui_enabled(const prime_ime_ui_t *ui)
+void prime_ime_ui_get_state(const prime_ime_ui_t *ui, prime_state_t *state)
 {
-    prime_state_t st;
-    prime_client_get_state(ui->client, &st);
-    return st.enabled;
+    prime_client_get_state(ui->client, state);
 }
 
 bool prime_ime_ui_composing(const prime_ime_ui_t *ui)

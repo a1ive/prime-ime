@@ -17,3 +17,6 @@ ngohaihoenggongjan2{Space} -> 我係香港人
 nei{Enter} -> nei
 nei{Esc} -> |
 neihou, -> 你好，
+
+# Chinese / ASCII punctuation, including changes during composition.
+neihou{Ctrl+.}, -> 你好,

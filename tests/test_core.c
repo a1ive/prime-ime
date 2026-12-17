@@ -299,6 +299,9 @@ static void test_keymap(void)
     CHECK(lookup(&km, PRIME_KEY_LEFT, 0, PRIME_MOD_SHIFT) == PRIME_ACTION_SEGMENT_SHRINK);
     CHECK(lookup(&km, PRIME_KEY_LEFT, 0, PRIME_MOD_UNKNOWN) == PRIME_ACTION_SEGMENT_PREV);
     CHECK(lookup(&km, PRIME_KEY_LEFT, 0, PRIME_MOD_CTRL) == PRIME_ACTION_NONE);
+    CHECK(lookup(&km, PRIME_KEY_CHAR, '.', PRIME_MOD_CTRL) == PRIME_ACTION_PUNCT_TOGGLE);
+    CHECK(lookup(&km, PRIME_KEY_CHAR, 'b', PRIME_MOD_CTRL | PRIME_MOD_UNKNOWN) ==
+          PRIME_ACTION_PUNCT_TOGGLE);
     CHECK(lookup(&km, PRIME_KEY_CHAR, 'k', PRIME_MOD_CTRL | PRIME_MOD_UNKNOWN) ==
           PRIME_ACTION_SEGMENT_SHRINK);
     CHECK(lookup(&km, PRIME_KEY_CHAR, 'k', 0) == PRIME_ACTION_NONE);
@@ -742,6 +745,8 @@ static void test_win32_translate(void)
 
     /* Ctrl clears the text; Ctrl+Space toggles, Ctrl+Shift+Space cycles. */
     ks[0x11] = ks[0xa2] = 0x80;
+    CHECK(win32_key(0xbe, '.', false, ks, &ev) && ev.text == 0);
+    CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_PUNCT_TOGGLE);
     CHECK(win32_key('K', 'k', false, ks, &ev));
     CHECK(ev.code == 'k' && ev.text == 0 && ev.mods == PRIME_MOD_CTRL);
     CHECK(prime_keymap_lookup(&km, &ev) == PRIME_ACTION_SEGMENT_SHRINK);

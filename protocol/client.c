@@ -487,6 +487,8 @@ prime_status_t prime_client_process_key(prime_client_t *c, const prime_key_event
     k.Code = ev->code;
     k.Text = ev->text;
     k.Action = ev->action;
+    if (k.Action == PRIME_ACTION_PUNCT_TOGGLE && c->p->Revision < EFI_PRIME_REVISION_PUNCT)
+        k.Action = PRIME_ACTION_NONE;
     k.Flags = ev->flags;
     UINT32 r = 0;
     EFI_STATUS s = c->p->ProcessKey(c->p, c->ctx, &k, &r);
@@ -544,6 +546,8 @@ void prime_client_get_state(prime_client_t *c, prime_state_t *out)
     }
     out->enabled = (s.Flags & EFI_PRIME_STATE_ENABLED) != 0;
     out->composing = (s.Flags & EFI_PRIME_STATE_COMPOSING) != 0;
+    out->has_punct = (s.Flags & EFI_PRIME_STATE_HAS_PUNCT) != 0;
+    out->ascii_punct = (s.Flags & EFI_PRIME_STATE_ASCII_PUNCT) != 0;
     out->method = s.Method;
     out->candidate_count = s.CandidateCount;
     out->page_size = s.PageSize ? s.PageSize : 5;

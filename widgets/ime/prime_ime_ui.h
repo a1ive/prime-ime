@@ -40,10 +40,10 @@ bool prime_ime_ui_key(prime_ime_ui_t *ui, const prime_key_event_t *ev);
 /* Commit the composition (as Enter would) into the target. */
 bool prime_ime_ui_commit(prime_ime_ui_t *ui);
 
-/* Called after the IME was turned on/off or the method changed. */
+/* Called after the IME, method or punctuation mode changes. */
 void prime_ime_ui_set_state_cb(prime_ime_ui_t *ui, void (*cb)(void *user), void *user);
 
-bool prime_ime_ui_enabled(const prime_ime_ui_t *ui);
+void prime_ime_ui_get_state(const prime_ime_ui_t *ui, prime_state_t *state);
 bool prime_ime_ui_composing(const prime_ime_ui_t *ui);
 uint32_t prime_ime_ui_method_count(const prime_ime_ui_t *ui);
 /* Current method (NULL fields when none). */

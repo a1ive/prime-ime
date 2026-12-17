@@ -272,16 +272,18 @@ static void update_status(void)
     prime_keymap_describe(&app.keymap, PRIME_ACTION_IME_TOGGLE, toggle, sizeof(toggle));
     prime_keymap_describe(&app.keymap, PRIME_ACTION_METHOD_NEXT, next, sizeof(next));
     prime_method_info_t info = { 0 };
-    bool on = false;
+    prime_state_t st = { 0 };
     if (app.ime) {
         prime_ime_ui_method_info(app.ime, &info);
-        on = prime_ime_ui_enabled(app.ime);
+        prime_ime_ui_get_state(app.ime, &st);
     }
+    const char *punct = st.enabled && st.has_punct ? (st.ascii_punct ? " [,.]" : " [，。]") : "";
     if (!app.ime || !info.id)
         lv_label_set_text_fmt(app.status_right, "IME: no input method   %s", toggle);
     else
-        lv_label_set_text_fmt(app.status_right, "%s %s   %s: %s   %s: next", on ? info.indicator : "A",
-                              info.name, toggle, on ? "ON" : "OFF", next);
+        lv_label_set_text_fmt(app.status_right, "%s %s%s   %s: %s   %s: next",
+                              st.enabled ? info.indicator : "A", info.name, punct, toggle,
+                              st.enabled ? "ON" : "OFF", next);
     update_title();
 }
 
@@ -599,7 +601,8 @@ static void dialog_ready_cb(lv_event_t *e)
 
 static void show_help(void)
 {
-    char toggle[48], next[48], buf[1600];
+    char toggle[48], next[48], punct[48], buf[1600];
+    prime_keymap_describe(&app.keymap, PRIME_ACTION_PUNCT_TOGGLE, punct, sizeof(punct));
     prime_keymap_describe(&app.keymap, PRIME_ACTION_IME_TOGGLE, toggle, sizeof(toggle));
     prime_keymap_describe(&app.keymap, PRIME_ACTION_METHOD_NEXT, next, sizeof(next));
     snprintf(buf, sizeof(buf),
@@ -614,11 +617,12 @@ static void show_help(void)
              "Ctrl+P  Markdown preview (read-only): arrows, PageUp/Down, Space and\n"
              "        Home/End scroll; Esc or Ctrl+P returns to the text\n\n"
              "IME:  %s  on / off      %s  next input method\n"
+             "      %s  Chinese / ASCII punctuation\n"
              "      Space  convert / first candidate    1-9  choose    Enter  raw input\n"
              "      PageUp / PageDown  page             Esc  cancel\n"
              "      F6-F10  Japanese conversion keys (reserved)\n\n"
              "Files are relative to EFI\\PRIME\\ unless they start with \\.",
-             PRIME_VERSION_STRING, toggle, next);
+             PRIME_VERSION_STRING, toggle, next, punct);
     open_dialog(DLG_HELP, "Help", "", "");
     lv_label_set_text(app.dlg_hint, buf);
 }
@@ -708,7 +712,8 @@ static bool key_hook(void *user, const prime_key_event_t *ev)
     if (app.preview_on && app.dlg == DLG_NONE) {
         bool edit_cmd = is_ctrl_char(ev, 'f') || is_ctrl_char(ev, 'g') ||
                         ev->key == PRIME_KEY_F2 || ev->key == PRIME_KEY_F3;
-        if (ev->action == PRIME_ACTION_IME_TOGGLE || ev->action == PRIME_ACTION_METHOD_NEXT) {
+        if (ev->action == PRIME_ACTION_IME_TOGGLE || ev->action == PRIME_ACTION_METHOD_NEXT ||
+            ev->action == PRIME_ACTION_PUNCT_TOGGLE) {
             if (app.ime)
                 prime_ime_ui_key(app.ime, ev);
         } else if (ev->key == PRIME_KEY_ESCAPE) {

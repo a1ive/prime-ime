@@ -208,7 +208,12 @@ static bool method_ini_cb(void *user, prime_span_t section, prime_span_t key, pr
             return true;
         if (prime_span_eq(section, "punct"))
             ok = prime_punct_parse(&m->punct, key, value);
-        else if (prime_span_eq(section, "preedit"))
+        else if (prime_span_eq(section, "ascii_punct")) {
+            uint32_t from, to;
+            ok = prime_ascii_key(key, &from) && prime_ascii_key(value, &to);
+            if (ok)
+                m->punct.ascii[from - 0x21] = (char)to;
+        } else if (prime_span_eq(section, "preedit"))
             ok = prime_display_parse(&m->display, key, value);
         else if (prime_span_eq(section, m->cls->name))
             ok = m->cls->method_option && m->cls->method_option(m, key, value);
@@ -452,6 +457,8 @@ static bool config_ini_cb(void *user, prime_span_t section, prime_span_t key, pr
     if (p->pass == 1) {
         if (prime_span_eq(key, "enabled"))
             prime_span_bool(value, &e->default_enabled);
+        else if (prime_span_eq(key, "ascii_punct"))
+            prime_span_bool(value, &e->default_ascii_punct);
         else if (prime_span_eq(key, "verify_checksum"))
             prime_span_bool(value, &e->verify_checksum);
         else if (prime_span_eq(key, "learning"))
@@ -510,6 +517,7 @@ prime_status_t prime_context_create(prime_engine_t *e, prime_context_t **out)
     memset(c, 0, sizeof(*c));
     c->engine = e;
     c->enabled = e->default_enabled;
+    c->ascii_punct = e->default_ascii_punct;
     c->method_index = PRIME_METHOD_NONE;
     /* The first method that opens; the others open when selected. */
     for (uint32_t i = 0; i < e->method_count; i++) {
@@ -623,6 +631,15 @@ prime_status_t prime_context_set_method(prime_context_t *c, uint32_t index)
     return PRIME_OK;
 }
 
+prime_status_t prime_context_set_ascii_punct(prime_context_t *c, bool ascii_punct,
+                                             uint32_t *result)
+{
+    begin_call(c);
+    bool changed = c->ascii_punct != ascii_punct;
+    c->ascii_punct = ascii_punct;
+    return end_call(c, changed ? PRIME_RESULT_STATE : 0, result);
+}
+
 static uint32_t set_enabled(prime_context_t *c, bool enabled)
 {
     uint32_t r = 0;
@@ -693,6 +710,16 @@ prime_status_t prime_context_process_key(prime_context_t *c, const prime_key_eve
     if (ev->action == PRIME_ACTION_METHOD_NEXT && c->engine->method_count)
         return end_call(c, next_method(c), result);
 
+    if (ev->action == PRIME_ACTION_PUNCT_TOGGLE) {
+        if (!c->enabled || !c->method || !c->method->punct.count)
+            return end_call(c, 0, result);
+        /* Preserve the preedit, quote pairing and preceding digit. */
+        if (ev->flags & PRIME_KEYF_REPEAT)
+            return end_call(c, PRIME_RESULT_CONSUMED, result);
+        c->ascii_punct = !c->ascii_punct;
+        return end_call(c, PRIME_RESULT_CONSUMED | PRIME_RESULT_STATE, result);
+    }
+
     if (!c->enabled || !c->method) {
         c->last_char = ch;
         return end_call(c, 0, result);
@@ -706,6 +733,8 @@ void prime_context_get_state(const prime_context_t *c, prime_state_t *s)
 {
     memset(s, 0, sizeof(*s));
     s->enabled = c->enabled;
+    s->has_punct = c->method && c->method->punct.count;
+    s->ascii_punct = c->ascii_punct;
     s->composing = composing(c);
     s->method = c->method_index;
     s->candidate_count = c->cand_count;

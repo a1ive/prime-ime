@@ -256,6 +256,7 @@ bool TextService::FinishComposition(bool keep_context)
                 if (state.method != PRIME_METHOD_NONE)
                     prime_context_set_method(replacement, state.method);
                 prime_context_set_enabled(replacement, state.enabled, nullptr);
+                prime_context_set_ascii_punct(replacement, state.ascii_punct, nullptr);
             }
             f->core = ctx_;
             ctx_ = replacement;

@@ -55,6 +55,7 @@ typedef struct prime_punct_item {
 typedef struct prime_punct {
     prime_punct_item_t items[32];
     uint32_t count;
+    char ascii[94];                   /* [ascii_punct] overrides for 0x21..0x7e */
     char digit_separators[8];         /* passed through after a digit */
 } prime_punct_t;
 
@@ -179,6 +180,7 @@ struct prime_engine {
     uint32_t method_count, method_cap;
     uint32_t context_count;
     bool default_enabled;
+    bool default_ascii_punct;
     bool verify_checksum;
     bool learning;
     uint32_t save_interval_ms;
@@ -213,6 +215,7 @@ struct prime_context {
     prime_method_t *method;
     uint32_t method_index;
     bool enabled;
+    bool ascii_punct;
 
     prime_buf_t preedit;
     prime_buf_t commit;      /* committed text not yet taken (accumulates) */

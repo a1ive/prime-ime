@@ -167,12 +167,13 @@ Secure Boot 下未签名的映像无法加载，需要 shim / MOK 签名或关�
 
 ### 7.2 逻辑动作与功能键映射
 
-UEFI 默认**只用单独的 F 键**：`SCAN_F1`…`SCAN_F12` 所有固件都上报，且不依赖 Shift 状态。
+UEFI 默认用单独的 F 键开关 IME 和切换输入法：`SCAN_F1`…`SCAN_F12` 所有固件都上报，且不依赖 Shift 状态。
 
 | 逻辑动作 | SDL / HID | UEFI 默认 | Windows |
 |---|---|---|---|
 | IME 开 / 关 | 半角/全角、한/영 | **F12** | 单击 Shift、Ctrl+Space、半角/全角、한/영 |
 | 切换输入法 | 可配置 | **F11** | Ctrl+Shift+Space |
+| 中文 / 英文标点 | Ctrl+. | Ctrl+. 或 Ctrl+B | Ctrl+. |
 | 转平假名 / 全角片假名 / 半角片假名 | F6 / F7 / F8 | 同左 | 同左 |
 | 转全角 / 半角英数 | F9 / F10 | 同左 | 同左 |
 | 转换 / 下一候选 | Space / 変換 | Space | Space |
@@ -182,6 +183,10 @@ UEFI 默认**只用单独的 F 键**：`SCAN_F1`…`SCAN_F12` 所有固件都上
 | 候选翻页 / 选择 | PageUp / PageDown，1–9 | 同左 | 同左 |
 
 约定：F6–F10 沿用微软 IME、Mozc、ATOK 的日语转换约定，**不得**另作他用；F1–F5 留给应用；Windows 上 F11 / F12 留给应用（全屏、开发者工具）。Notepad 状态栏显示当前 IME 开关键。QEMU GTK 窗口会抢占 F10。
+
+中文输入法通过 `punct_toggle` 切换标点。各平台共用 `prime.ini` 的 `[ime] ascii_punct`，默认 `false`。每个 Context 独立保存选择，开关 IME 和切换方法时保留。切换不提交或清空预编辑，不改变候选、引号配对进度、数字分隔符判断及英数宽度。IME 已关闭或方法没有 `[punct]` 映射时，按键交给应用。
+
+中文模式按方法的 `[punct]` 映射，英文模式默认原样输出，特殊键由方法的 `[ascii_punct]` 映射到单个 ASCII 字符。编码、分音、选词和翻页仍优先。注音的 `,` 和 `.` 输入 ㄝ 和 ㄡ，两种模式都用 Shift 加这两个键输入标点。UEFI 的 Ctrl+B 也可从 ASCII 控制码 0x02 识别。
 
 ### 7.3 Desktop 后端
 

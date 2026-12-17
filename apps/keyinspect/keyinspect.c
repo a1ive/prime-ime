@@ -364,11 +364,12 @@ static void update_status(void)
         prime_client_get_state(app.ime, &st);
         prime_client_method_info(app.ime, st.method, &info);
     }
+    const char *punct = st.enabled && st.has_punct ? (st.ascii_punct ? " [,.]" : " [，。]") : "";
     lv_label_set_text_fmt(app.lbl_status,
-                          "IME: %s (%s)   Method: %s (%s, %s, loaded in %u ms)   Layout: %s "
+                          "IME: %s (%s)   Method: %s%s (%s, %s, %u ms)   Layout: %s "
                           "(firmware: %s)   Font: %s (F2)   Quit: Ctrl+Q",
                           st.enabled ? "ON" : "OFF", toggle[0] ? toggle : "unbound",
-                          info.name ? info.name : "-", method[0] ? method : "unbound",
+                          info.name ? info.name : "-", punct, method[0] ? method : "unbound",
                           app.ime ? prime_client_mode_name(prime_client_mode(app.ime)) : "none",
                           (unsigned)app.ime_load_ms,
                           app.keymap.name[0] ? app.keymap.name : app.layout_file,

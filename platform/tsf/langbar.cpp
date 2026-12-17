@@ -85,7 +85,9 @@ STDMETHODIMP LangBarButton::GetTooltipString(BSTR *tip)
         svc_->GetUiState(&ui);
     wchar_t buf[64];
     if (ui.method[0])
-        _snwprintf_s(buf, 64, _TRUNCATE, L"PRIME: %s%s", ui.method, ui.enabled ? L"" : L" (off)");
+        _snwprintf_s(buf, 64, _TRUNCATE, L"PRIME: %s%s", ui.method,
+                     !ui.enabled ? L" (off)" : !ui.has_punct ? L"" :
+                     ui.ascii_punct ? L" (ASCII punctuation)" : L" (Chinese punctuation)");
     else
         lstrcpynW(buf, L"PRIME", 64);
     *tip = SysAllocString(buf);
@@ -142,7 +144,10 @@ STDMETHODIMP LangBarButton::GetIcon(HICON *icon)
     HDC dc = CreateCompatibleDC(nullptr);
     HGDIOBJ oldbmp = SelectObject(dc, color);
     RECT r = { 0, 0, size, size };
-    HBRUSH fill = CreateSolidBrush(ui.enabled ? RGB(0, 103, 192) : RGB(96, 96, 96));
+    COLORREF bg = ui.enabled ? RGB(0, 103, 192) : RGB(96, 96, 96);
+    if (ui.has_punct && ui.ascii_punct)
+        bg = RGB(0, 115, 92);
+    HBRUSH fill = CreateSolidBrush(bg);
     FillRect(dc, &r, fill);
     DeleteObject(fill);
     LOGFONTW lf = {};
@@ -181,7 +186,10 @@ STDMETHODIMP LangBarButton::GetText(BSTR *text)
     UiState ui = {};
     if (svc_)
         svc_->GetUiState(&ui);
-    *text = SysAllocString(ui.indicator[0] ? ui.indicator : L"PRIME");
+    wchar_t label[16];
+    _snwprintf_s(label, 16, _TRUNCATE, L"%s%s", ui.indicator[0] ? ui.indicator : L"PRIME",
+                 !ui.has_punct ? L"" : ui.ascii_punct ? L" [,.]" : L" [，。]");
+    *text = SysAllocString(label);
     return *text ? S_OK : E_OUTOFMEMORY;
 }
 

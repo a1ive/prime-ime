@@ -10,3 +10,6 @@ a -> | 日 | 日 曰 是 時
 # Codes are at most two keys long: the third key is rejected.
 onf{Space} -> 們
 ,. -> ，。
+
+# Chinese / ASCII punctuation, including changes during composition.
+hi{Ctrl+.},. -> 的,.

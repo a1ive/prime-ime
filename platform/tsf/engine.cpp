@@ -177,6 +177,7 @@ struct Config {
     int profile;
     char methods[256];
     bool enabled;
+    bool ascii_punct;
     bool shift_toggle;
     int vertical; /* -1: by language */
     char layout[32];
@@ -208,6 +209,8 @@ static bool ConfigCb(void *user, prime_span_t section, prime_span_t key, prime_s
     Config *c = (Config *)user;
     if (prime_span_eq(section, "keyboard") && prime_span_eq(key, "layout")) {
         CopySpan(c->layout, sizeof(c->layout), value);
+    } else if (prime_span_eq(section, "ime") && prime_span_eq(key, "ascii_punct")) {
+        SpanBool(value, &c->ascii_punct);
     } else if (prime_span_eq(section, "windows")) {
         bool b;
         if (prime_span_eq(key, kProfiles[c->profile].key))
@@ -271,8 +274,9 @@ static Engine *CreateEngine(int profile)
     /* Learning stays off: every process has its own engine (plan.md §7.4).
      * Checksums are verified when installing, not in every process. */
     char opts[128];
-    int n = snprintf(opts, sizeof(opts), "[ime]\nenabled = %s\nverify_checksum = false\nlearning = false\n",
-                     cfg.enabled ? "true" : "false");
+    int n = snprintf(opts, sizeof(opts), "[ime]\nenabled = %s\nascii_punct = %s\n"
+                                         "verify_checksum = false\nlearning = false\n",
+                     cfg.enabled ? "true" : "false", cfg.ascii_punct ? "true" : "false");
     prime_engine_load_config(e->engine, opts, (size_t)n);
 
     const char *p = cfg.methods;

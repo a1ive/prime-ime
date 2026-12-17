@@ -80,6 +80,7 @@ prime_status_t prime_engine_destroy(prime_engine_t *engine);
  *
  *   [ime]
  *   methods = wubi86, cangjie5     ; methods/<id>.ini, in method_next order
+ *   ascii_punct = false            ; start with the method punctuation map
  *   enabled = false                ; initial IME state of new contexts
  *   verify_checksum = true         ; CRC-check dictionaries when loading
  *   learning = false               ; user dictionaries (see below)
@@ -178,7 +179,7 @@ prime_status_t prime_engine_clear_user(prime_engine_t *engine, uint32_t index);
 #define PRIME_RESULT_CONSUMED 0x0001u /* the application must not handle the key */
 #define PRIME_RESULT_COMMIT   0x0002u /* this call added commit text (insert it first) */
 #define PRIME_RESULT_UPDATE   0x0004u /* preedit, segments or candidates changed */
-#define PRIME_RESULT_STATE    0x0008u /* IME on/off or input method changed */
+#define PRIME_RESULT_STATE    0x0008u /* IME on/off, method or punctuation changed */
 
 typedef enum prime_segment_status {
     PRIME_SEGMENT_INPUT = 0, /* raw input (code, kana) */
@@ -216,6 +217,8 @@ typedef struct prime_state {
     uint32_t focus_segment;
     uint32_t cursor;          /* caret, byte offset in the preedit */
     size_t commit_pending;    /* bytes of committed text not yet taken */
+    bool has_punct;           /* current method has a punctuation map */
+    bool ascii_punct;         /* context preference, even while inactive */
 } prime_state_t;
 
 prime_status_t prime_context_create(prime_engine_t *engine, prime_context_t **out);
@@ -223,6 +226,9 @@ void prime_context_destroy(prime_context_t *ctx);
 
 /* Switch method (discarding any composition). */
 prime_status_t prime_context_set_method(prime_context_t *ctx, uint32_t index);
+/* Restore a context's punctuation preference without changing its preedit. */
+prime_status_t prime_context_set_ascii_punct(prime_context_t *ctx, bool ascii_punct,
+                                             uint32_t *result);
 /* Turn the IME on or off. Turning it off commits the raw input. */
 prime_status_t prime_context_set_enabled(prime_context_t *ctx, bool enabled, uint32_t *result);
 

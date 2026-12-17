@@ -181,7 +181,7 @@ static void test_contract(prime_engine_t *e, const prime_keymap_t *km)
     big.s.Size = sizeof(big);
     CHECK(p->GetState(p, c, &big.s) == EFI_SUCCESS && big.s.Size == sizeof(EFI_PRIME_STATE));
     CHECK(big.later[0] == 0x55555555); /* nothing past what the driver knows */
-    CHECK(big.s.Flags == 0 && big.s.Method == 0 && big.s.PageSize == 3);
+    CHECK(big.s.Flags == EFI_PRIME_STATE_HAS_PUNCT && big.s.Method == 0 && big.s.PageSize == 3);
 
     UINT32 r = 77;
     CHECK(p->SetEnabled(p, c, TRUE, &r) == EFI_SUCCESS && r == EFI_PRIME_RESULT_STATE);
@@ -194,10 +194,20 @@ static void test_contract(prime_engine_t *e, const prime_keymap_t *km)
     bad.Key = EFI_PRIME_KEY_MODIFIER + 1;
     CHECK(p->ProcessKey(p, c, &bad, NULL) == EFI_INVALID_PARAMETER);
     bad = k;
-    bad.Action = EFI_PRIME_ACTION_DELETE + 1;
+    bad.Action = EFI_PRIME_ACTION_PUNCT_TOGGLE + 1;
     CHECK(p->ProcessKey(p, c, &bad, NULL) == EFI_INVALID_PARAMETER);
     CHECK(p->ProcessKey(p, c, &k, &r) == EFI_SUCCESS &&
           r == (EFI_PRIME_RESULT_CONSUMED | EFI_PRIME_RESULT_UPDATE));
+
+    /* Switching punctuation leaves both the preedit and other contexts alone. */
+    EFI_PRIME_KEY_EVENT toggle = key_of(km, PRIME_KEY_CHAR, '.');
+    toggle.Action = EFI_PRIME_ACTION_PUNCT_TOGGLE;
+    CHECK(p->ProcessKey(p, c, &toggle, &r) == EFI_SUCCESS &&
+          r == (EFI_PRIME_RESULT_CONSUMED | EFI_PRIME_RESULT_STATE));
+    st.Size = sizeof(st);
+    CHECK(p->GetState(p, c, &st) == EFI_SUCCESS && (st.Flags & EFI_PRIME_STATE_ASCII_PUNCT));
+    CHECK(p->GetState(p, c2, &st) == EFI_SUCCESS && !(st.Flags & EFI_PRIME_STATE_ASCII_PUNCT));
+    CHECK(p->ProcessKey(p, c, &toggle, &r) == EFI_SUCCESS);
 
     /* Preedit and segments. */
     CHAR8 text[64];
@@ -368,6 +378,7 @@ static void observe_direct(prime_context_t *ctx, out_t *o)
     size_t n;
     o->len = 0;
     prime_context_get_state(ctx, &st);
+    out_add(o, st.has_punct ? (st.ascii_punct ? "A" : "C") : "-", 1);
     out_add(o, b, (size_t)snprintf(b, sizeof(b), "%d%d m%u n%u ps%u s%u h%u sc%u f%u c%u p%zu|",
                                    st.enabled, st.composing, st.method, st.candidate_count,
                                    st.page_size, st.page_start, st.highlight, st.segment_count,
@@ -397,6 +408,7 @@ static void observe_client(prime_client_t *cl, out_t *o)
     size_t n;
     o->len = 0;
     prime_client_get_state(cl, &st);
+    out_add(o, st.has_punct ? (st.ascii_punct ? "A" : "C") : "-", 1);
     out_add(o, b, (size_t)snprintf(b, sizeof(b), "%d%d m%u n%u ps%u s%u h%u sc%u f%u c%u p%zu|",
                                    st.enabled, st.composing, st.method, st.candidate_count,
                                    st.page_size, st.page_start, st.highlight, st.segment_count,
@@ -447,9 +459,13 @@ static void test_client(const prime_keymap_t *km)
     unsigned seed = 12345, diffs = 0;
     for (int i = 0; i < 4000; i++) {
         seed = seed * 1103515245u + 12345u;
-        unsigned pick = (seed >> 16) % 40;
+        unsigned pick = (seed >> 16) % 41;
         prime_key_event_t ev = { 0 };
-        if (pick < 22) {
+        if (pick == 40) {
+            ev.key = PRIME_KEY_CHAR;
+            ev.code = '.';
+            ev.mods = PRIME_MOD_CTRL;
+        } else if (pick < 22) {
             ev.key = PRIME_KEY_CHAR;
             ev.code = ev.text = (uint8_t)letters[pick % (sizeof(letters) - 1)];
         } else if (pick < 26) {

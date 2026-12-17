@@ -25,7 +25,7 @@
  *     COMMIT    this call added commit text: take and insert it first,
  *               then (if not CONSUMED) handle the key;
  *     UPDATE    preedit, segments or candidates changed;
- *     STATE     the IME was turned on/off or the method changed.
+ *     STATE     the IME, method or punctuation mode changed.
  *   On any error the context is unchanged, *Result is 0 and the key counts
  *   as not handled: retry or drop it, but do not give it to the
  *   application (EFI_OUT_OF_RESOURCES may succeed on a retry).
@@ -58,8 +58,9 @@
   { 0x06fd260f, 0x8dd6, 0x4c26, { 0x88, 0x49, 0xd2, 0x8b, 0x49, 0xb2, 0x66, 0x68 } }
 
 /* Major version in the high 16 bits: a client accepts the same major and
- * any minor; a later minor only appends functions (check Size). */
-#define EFI_PRIME_PROTOCOL_REVISION 0x00010000
+ * any minor; check Revision for new actions and Size for new functions. */
+#define EFI_PRIME_REVISION_PUNCT 0x00010001
+#define EFI_PRIME_PROTOCOL_REVISION EFI_PRIME_REVISION_PUNCT
 #define EFI_PRIME_REVISION_MAJOR(r) ((r) >> 16)
 
 typedef struct _EFI_PRIME_PROTOCOL EFI_PRIME_PROTOCOL;
@@ -151,6 +152,7 @@ typedef VOID *EFI_PRIME_CONTEXT;
 #define EFI_PRIME_ACTION_SELECT_9          27
 #define EFI_PRIME_ACTION_BACKSPACE         28
 #define EFI_PRIME_ACTION_DELETE            29
+#define EFI_PRIME_ACTION_PUNCT_TOGGLE      30 /* 1.1 */
 
 /* EFI_PRIME_SEGMENT.Status */
 #define EFI_PRIME_SEGMENT_INPUT     0 /* raw input (code, kana) */
@@ -160,6 +162,8 @@ typedef VOID *EFI_PRIME_CONTEXT;
 /* EFI_PRIME_STATE.Flags */
 #define EFI_PRIME_STATE_ENABLED   0x0001 /* IME on */
 #define EFI_PRIME_STATE_COMPOSING 0x0002 /* preedit not empty */
+#define EFI_PRIME_STATE_HAS_PUNCT 0x0004 /* 1.1: method supports punctuation switching */
+#define EFI_PRIME_STATE_ASCII_PUNCT 0x0008 /* 1.1: context prefers ASCII punctuation */
 
 /* --------------------------------------------------------- structures */
 

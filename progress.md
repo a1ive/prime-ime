@@ -2,13 +2,19 @@
 
 设计见 [plan.md](plan.md)。本文按阶段记录实现、与设计不同的决定、关键测量和尚未解决的问题；逐项测试记录见 git 历史。
 
-## 概况（2026-11-30）
+## 概况（2026-12-17）
 
 - M0–M7 完成，M9 完成韩文两套式，M10 完成第一、二步。M8（实机兼容性与发布）未开始。
-- `scripts/build.ps1 sdl -Test`：13 组 CTest（主机单元测试、Notepad、字体、各方法的 harness 回归用例）全部通过。
+- `scripts/build.ps1 sdl -Test`：14 组 CTest（主机单元测试、Notepad、字体、各方法的 harness 回归用例）全部通过。
 - 拼音整句评测 `tests/harness/pinyin_eval.txt`：97 / 98（唯一错误为"喝 / 和"，见 M3）。
 - `uefi-x64`、`uefi-aa64`、`win-x64`、`win-x86`、`win-arm64` 构建无警告。
 - 只在 QEMU（OVMF / AAVMF）和一台 Windows 11 x64 上验证过，没有在实体固件上运行。
+
+## 中英文标点（2026-12-17）
+
+- 拼音、五笔、仓颉、速成、粤拼和注音支持 Ctrl+. 切换标点，UEFI 另有 Ctrl+B。三个平台共用 `[ime] ascii_punct = false`。PRIME Notepad 和 Keyboard Inspector 显示 `[，。]` 或 `[,.]`，Windows 语言栏使用蓝色和绿色图标，并在文本和提示中标明模式。
+- EFI Protocol 1.1 追加 `PUNCT_TOGGLE` 动作和 `HAS_PUNCT`、`ASCII_PUNCT` 状态位，结构大小不变。旧版常驻驱动需要重新加载才能使用新动作。
+- 六种方法均有 harness 回归。QEMU x64 和 AArch64 验证了标点输出与状态栏，Windows x64 在 Notepad3 中实测拼音组字时切换、切到五笔后保持英文标点和切回中文标点。
 
 ## UEFI 静态资源加载（2026-12-17）
 

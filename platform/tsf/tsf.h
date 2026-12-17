@@ -183,6 +183,8 @@ private:
 struct UiState {
     bool ready;         /* a context exists */
     bool enabled;
+    bool has_punct;
+    bool ascii_punct;
     wchar_t indicator[8];
     wchar_t method[32];
 };

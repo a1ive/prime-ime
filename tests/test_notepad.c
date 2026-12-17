@@ -113,6 +113,11 @@ static void check_preview(void)
 
     /* A composition is committed before the preview is shown. */
     key(PRIME_KEY_F12, 0, 0);
+    CHECK(strstr(lv_label_get_text(app.status_right), "[，。]") != NULL);
+    key(PRIME_KEY_CHAR, '.', PRIME_MOD_CTRL);
+    CHECK(strstr(lv_label_get_text(app.status_right), "[,.]") != NULL);
+    key(PRIME_KEY_CHAR, '.', PRIME_MOD_CTRL);
+    CHECK(strstr(lv_label_get_text(app.status_right), "[，。]") != NULL);
     key(PRIME_KEY_CHAR, 'n', 0);
     key(PRIME_KEY_CHAR, 'i', 0);
     CHECK(prime_ime_ui_composing(app.ime));
@@ -123,7 +128,10 @@ static void check_preview(void)
     free(text);
     key(PRIME_KEY_CHAR, 'p', PRIME_MOD_CTRL);
     key(PRIME_KEY_F12, 0, 0);
-    CHECK(!app.preview_on && !prime_ime_ui_enabled(app.ime));
+    prime_state_t state;
+    prime_ime_ui_get_state(app.ime, &state);
+    CHECK(!app.preview_on && !state.enabled);
+    CHECK(!strstr(lv_label_get_text(app.status_right), "[，。]"));
 
     /* Switching the font rebuilds the preview with the new fonts. */
     key(PRIME_KEY_CHAR, 'p', PRIME_MOD_CTRL);

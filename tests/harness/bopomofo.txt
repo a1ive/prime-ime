@@ -30,3 +30,11 @@ su3cl3{Backspace}{Backspace} -> | ㄋㄧˇㄏ | 你會 你好
 su3- -> | ㄋㄧˇㄦ | 尼爾
 su3{Shift+,} -> 你，
 ji3{Shift+.} -> 我。
+
+# Chinese / ASCII punctuation, including changes during composition.
+su3{Ctrl+.}{Shift+,} -> 你,
+{Ctrl+.}ji3{Shift+.} -> 我.
+{Ctrl+.}, -> | ㄝ
+{Ctrl+.}. -> | ㄡ
+{Ctrl+.}ji3{Shift+2} -> 喔
+{Ctrl+.}su3{Ctrl+.}{Shift+,} -> 你，

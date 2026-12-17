@@ -36,6 +36,7 @@ static const char *const action_names[PRIME_ACTION__COUNT] = {
     [PRIME_ACTION_SELECT_9] = "select_9",
     [PRIME_ACTION_BACKSPACE] = "backspace",
     [PRIME_ACTION_DELETE] = "delete",
+    [PRIME_ACTION_PUNCT_TOGGLE] = "punct_toggle",
 };
 
 static const char *const key_names[PRIME_KEY__COUNT] = {
@@ -565,6 +566,7 @@ static const char default_ini[] =
     "[keymap]\n"
     "ime_toggle       = Zenkaku, Hangul, F12\n"
     "method_next      = F11\n"
+    "punct_toggle     = Ctrl+.\n"
     "to_hiragana      = F6\n"
     "to_katakana      = F7, Muhenkan\n"
     "to_half_katakana = F8\n"
@@ -597,6 +599,7 @@ static const char default_ini[] =
     "; state, so UEFI uses single F keys; Ctrl+K / Ctrl+L arrive as ASCII\n"
     "; control codes 0x0B / 0x0C even when the shift state is invalid.\n"
     "[keymap.uefi]\n"
+    "punct_toggle     = Ctrl+., Ctrl+B\n"
     "ime_toggle       = F12\n"
     "convert          = Space\n"
     "to_katakana      = F7\n"

@@ -69,6 +69,7 @@ Applications load `PrimeDxe.efi` from their own directory the first time and lea
 | Key | Action |
 |---|---|
 | F12 / F11 | IME on / off; next input method (pinyin → Wubi → Japanese → Cangjie → Quick → Jyutping → Zhuyin → Hangul) |
+| Ctrl+. or Ctrl+B | Switch Chinese / ASCII punctuation |
 | Space, 1–9 | Convert / next candidate; pick a candidate |
 | PageUp / PageDown | Candidate pages (pinyin and Wubi also `-` / `=`) |
 | Enter / Esc | Commit as shown / cancel |
@@ -96,6 +97,14 @@ Reinstalling skips unchanged files; files in use are renamed to `*.old` and dele
 ### Desktop (SDL3)
 
 `build/sdl/stage/notepad.exe [--size 1280x800] [--zoom 2] [FILE]` and `keyinspect.exe` run the UEFI applications on Windows (Linux is untested). They do not use the system input method, so PRIME sees raw keys as in firmware.
+
+### Chinese punctuation
+
+With Pinyin, Wubi, Cangjie, Quick, Jyutping or Zhuyin active, press **Ctrl+.** to switch between Chinese and ASCII punctuation. UEFI also accepts **Ctrl+B** for firmware that cannot report Ctrl with a period. For example, typing `nihao,` in Pinyin produces `你好，` or `你好,`. You can switch while composing without losing your selection. In Zhuyin, use **Shift+,** and **Shift+.** for punctuation in either mode. The unshifted keys still type ㄝ and ㄡ.
+
+PRIME Notepad and Keyboard Inspector show `[，。]` or `[,.]`. On Windows the language bar button turns from blue to green for ASCII punctuation and its tooltip names the mode.
+
+Set `ascii_punct = true` under `[ime]` in `prime.ini` to start in ASCII mode on all platforms, including Windows. The default is `false`. Switching affects the current input context, survives method changes within it and leaves the configuration file unchanged. To rebind the shortcut, edit `punct_toggle` in the active layout's `[keymap]` or platform override section.
 
 ## Build
 

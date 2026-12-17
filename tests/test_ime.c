@@ -754,6 +754,9 @@ void test_ime(void)
     CHECK(!st.enabled && st.method == 0 && !st.composing);
 
     /* Off: everything passes through. */
+    prime_key_event_t punct = { .action = PRIME_ACTION_PUNCT_TOGGLE };
+    CHECK(st.has_punct && !st.ascii_punct);
+    CHECK(t_key(ctx, &punct) == 0);
     CHECK_STR(run(ctx, &km, "ab,"), "ab,");
     CHECK(t_enable(ctx, true) == PRIME_RESULT_STATE);
 
@@ -818,6 +821,23 @@ void test_ime(void)
     CHECK_STR(run(ctx, &km, "aA"), "工A");
     CHECK_STR(run(ctx, &km, "A1 "), "A1 ");
     CHECK_STR(run(ctx, &km, "aab,"), "aab，"); /* empty code: raw input */
+
+    /* Toggle without losing the selection, even if the key repeats. */
+    CHECK_STR(run(ctx, &km, "a{Down}"), "");
+    CHECK(t_key(ctx, &punct) == (PRIME_RESULT_CONSUMED | PRIME_RESULT_STATE));
+    punct.flags = PRIME_KEYF_REPEAT;
+    CHECK(t_key(ctx, &punct) == PRIME_RESULT_CONSUMED);
+    punct.flags = 0;
+    prime_context_get_state(ctx, &st);
+    CHECK(st.ascii_punct && st.composing && st.highlight == 1 && !st.commit_pending);
+    CHECK_STR(preedit(ctx), "a");
+    CHECK_STR(run(ctx, &km, "a,"), "工,");
+    CHECK(prime_context_set_method(ctx, 0) == PRIME_OK);
+    CHECK_STR(run(ctx, &km, "{F12}{F12}a."), "工.");
+    uint32_t mode_result;
+    CHECK(prime_context_set_ascii_punct(ctx, true, &mode_result) == PRIME_OK && !mode_result);
+    CHECK(prime_context_set_ascii_punct(ctx, false, &mode_result) == PRIME_OK &&
+          mode_result == PRIME_RESULT_STATE);
 
     /* IME toggle: off commits the raw input; method_next turns it on. */
     CHECK_STR(run(ctx, &km, "ab{F12}c"), "abc");
@@ -899,13 +919,16 @@ void test_ime(void)
     host.read_file = t_read;
     host.free_file = t_free_file;
     CHECK(prime_engine_create(&host, &e) == PRIME_OK);
-    const char *cfg = "[ime]\nmethods = t, missing, t\nenabled = yes\nverify_checksum = no\n";
+    const char *cfg = "[ime]\nmethods = t, missing, t\nenabled = yes\n"
+                      "ascii_punct = true\nverify_checksum = no\n";
     CHECK(prime_engine_load_config(e, S(cfg)) == PRIME_E_NOT_FOUND);
     CHECK(prime_engine_method_count(e) == 1); /* "missing" fails, second "t" too */
     CHECK(prime_context_create(e, &ctx) == PRIME_OK);
     prime_context_get_state(ctx, &st);
-    CHECK(st.enabled);
-    CHECK_STR(run(ctx, &km, "b "), "了");
+    CHECK(st.enabled && st.ascii_punct);
+    CHECK_STR(run(ctx, &km, "b,"), "了,");
+    CHECK(t_key(ctx, &punct) & PRIME_RESULT_STATE);
+    CHECK_STR(run(ctx, &km, "b,"), "了，");
     prime_context_destroy(ctx);
     CHECK(prime_engine_destroy(e) == PRIME_OK);
     CHECK(allocs == 0 && g_open_files == 0);
@@ -944,6 +967,9 @@ void test_ime(void)
     prime_context_set_enabled(ctx, true, NULL);
     CHECK_STR(run(ctx, &km, "ab"), "");
     CHECK_STR(preedit(ctx), "日月");
+    CHECK(t_key(ctx, &punct) == 0);
+    prime_context_get_state(ctx, &st);
+    CHECK(!st.has_punct && !st.ascii_punct && st.composing);
     CHECK(strstr(page(ctx), "基~金") != NULL);
     prime_context_destroy(ctx);
     CHECK(prime_engine_destroy(e) == PRIME_OK);

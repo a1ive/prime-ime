@@ -17,3 +17,6 @@ oiar{Enter} -> oiar
 oiar{Esc} -> |
 # Traditional full-width punctuation.
 ,.[] -> ，。「」
+
+# Chinese / ASCII punctuation, including changes during composition.
+hqi{Ctrl+.},.[] -> 我,.[]

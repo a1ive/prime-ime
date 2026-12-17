@@ -167,6 +167,7 @@ typedef enum prime_action {
     PRIME_ACTION_SELECT_9,
     PRIME_ACTION_BACKSPACE,
     PRIME_ACTION_DELETE,
+    PRIME_ACTION_PUNCT_TOGGLE,       /* Chinese / ASCII punctuation */
     PRIME_ACTION__COUNT
 } prime_action_t;
 

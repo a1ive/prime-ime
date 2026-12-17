@@ -321,6 +321,8 @@ void TextService::GetUiState(UiState *ui)
             prime_context_get_state(ctx_, &st);
             ui->ready = true;
             ui->enabled = st.enabled;
+            ui->has_punct = st.enabled && st.has_punct;
+            ui->ascii_punct = st.ascii_punct;
             if (st.method != PRIME_METHOD_NONE)
                 prime_engine_method_info(engine_->engine, st.method, &info);
         }

@@ -74,6 +74,15 @@ ni{F12} -> ni
 zhongguoren2{Space}. -> 中国人。
 zhongguoren{Down}, -> 中国人，
 
+# Chinese / ASCII punctuation, including changes during composition.
+nihao{Ctrl+.}, -> 你好,
+zhongguoren2{Ctrl+.}. -> 中国人.
+xian{Down}{Ctrl+.}? -> 线?
+{Ctrl+.}xi'an{Space} -> 西安
+{Ctrl+.}.,!?"[]{Ctrl+.}.,!? -> .,!?"[]。，！？
+"{Ctrl+.}"{Ctrl+.}" -> “"”
+3{Ctrl+.}{Ctrl+.}.14 -> 3.14
+
 # Learning ([ime] learning, plan.md §6): a picked word leads the input's
 # candidates; picks over several words also learn the phrase, which then
 # comes before the sentence and is offered for longer input.
