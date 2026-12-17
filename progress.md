@@ -10,6 +10,12 @@
 - `uefi-x64`、`uefi-aa64`、`win-x64`、`win-x86`、`win-arm64` 构建无警告。
 - 只在 QEMU（OVMF / AAVMF）和一台 Windows 11 x64 上验证过，没有在实体固件上运行。
 
+## UEFI Notepad 显示模式（2026-12-17）
+
+- 点击标题栏或按 Ctrl+R 选择 GOP 分辨率和自动 / 1–4 倍缩放。Enter 试用，Ctrl+S 试用并请求保存，确认前按 Esc 或等待 10 秒回滚。写入失败仍保留本次设置。命令行支持 `--list-modes`、`--size WxH` 和 `--scale 0..4`。
+- Notepad 和 Keyboard Inspector 共用 GOP Blt 分块输出，支持 PixelBltOnly。按最宽模式分配最多 64 行，内存不足时减少行数。可选尺寸下限 320×240，宽度受 LVGL 16 位字节跨度限制（XRGB8888 最多 16383 像素），高度上限 16384。默认保留可用的固件模式，退出时恢复原模式。高分屏的整屏重绘耗时仍取决于固件。
+- QEMU x64 和 AA64 已检查组字中切换、Markdown 预览回滚、退出恢复、模拟 EFI 绝对指针点击和可写 FAT 配置读回。AA64 用诊断程序预设 3840×2160 后不带尺寸参数启动，在应用中切至 7680×4320。x64 只读 FAT 上保存失败后仍可临时使用新设置。未验证实体固件、鼠标及触摸屏。
+
 ## 中英文标点（2026-12-17）
 
 - 拼音、五笔、仓颉、速成、粤拼和注音支持 Ctrl+. 切换标点，UEFI 另有 Ctrl+B。三个平台共用 `[ime] ascii_punct = false`。PRIME Notepad 和 Keyboard Inspector 显示 `[，。]` 或 `[,.]`，Windows 语言栏使用蓝色和绿色图标，并在文本和提示中标明模式。

@@ -528,6 +528,7 @@ endfunction()
 if(PRIME_APPS)
 prime_add_app(keyinspect KeyInspector apps/keyinspect/keyinspect.c)
 prime_add_app(notepad Notepad apps/notepad/notepad.c)
+target_sources(notepad PRIVATE apps/notepad/display.c)
 endif()
 
 if(PRIME_UEFI)

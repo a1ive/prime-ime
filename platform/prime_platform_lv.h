@@ -18,6 +18,17 @@ extern "C" {
  */
 lv_display_t *prime_platform_display_create(int32_t width, int32_t height);
 
+/* Sorted, distinct resolutions. The list stays valid for the life of the app.
+ * The current index may be -1 if the firmware mode cannot be rendered.
+ * Platforms without switchable modes return 0. Switch outside indev callbacks. */
+typedef struct {
+    int32_t width, height;
+    uint32_t id;
+} prime_display_mode_t;
+
+int prime_platform_display_modes(const prime_display_mode_t **modes, int *current);
+bool prime_platform_display_switch(int index);
+
 /* Create pointer input devices (mouse / tablet), if any. cursor may be NULL. */
 void prime_platform_pointer_create(lv_obj_t *cursor);
 

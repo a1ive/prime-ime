@@ -24,6 +24,7 @@ static EFI_GUID guid_hii_database = EFI_HII_DATABASE_PROTOCOL_GUID;
 
 /* Graphics started: stop echoing the log to ConOut (it would draw over GOP). */
 static bool g_graphics_active;
+static void restore_console(void);
 
 /* ------------------------------------------------------------- logging --- */
 
@@ -35,7 +36,7 @@ void prime_platform_log_sink(const char *line, size_t len)
 
 void prime_platform_fatal(const char *msg)
 {
-    g_graphics_active = false;
+    restore_console();
     if (g_st && g_st->ConOut) {
         g_st->ConOut->SetAttribute(g_st->ConOut, EFI_TEXT_ATTR(EFI_LIGHTRED, EFI_BLACK));
         g_st->ConOut->ClearScreen(g_st->ConOut);
@@ -354,81 +355,322 @@ void *prime_lv_pool_alloc(size_t size)
     return p;
 }
 
-static void set_gop_mode(EFI_HANDLE handle, int32_t w, int32_t h)
-{
-    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
+/* GOP owns the hardware surface. LVGL draws only a strip of the image, even
+ * when the firmware starts us in an 8K mode without a linear framebuffer. */
+static struct {
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop;
+    UINT32 original;
+    prime_display_mode_t *modes;
+    int count;
+    lv_display_t *disp;
+    void *buffer;
+    uint32_t rows;
+    lv_indev_t *mouse, *tablet;
+    lv_obj_t *cursor;
+    EFI_HANDLE *absolute;
+    UINTN absolute_count;
+    lv_point_t point;
+    lv_indev_state_t pressed;
+    bool blt_failed;
+} screen;
 
-    if (g_bs->HandleProtocol(handle, &guid_gop, (VOID **)&gop) != EFI_SUCCESS || !gop)
-        return;
-    if ((int32_t)gop->Mode->Info->HorizontalResolution == w &&
-        (int32_t)gop->Mode->Info->VerticalResolution == h)
-        return;
-    for (UINT32 m = 0; m < gop->Mode->MaxMode; m++) {
-        EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info;
-        UINTN size;
-        if (gop->QueryMode(gop, m, &size, &info) != EFI_SUCCESS)
-            continue;
-        bool match = (int32_t)info->HorizontalResolution == w &&
-                     (int32_t)info->VerticalResolution == h &&
-                     info->PixelFormat != PixelBltOnly;
-        g_bs->FreePool(info);
-        if (match) {
-            if (gop->SetMode(gop, m) == EFI_SUCCESS)
-                prime_platform_log("GOP: switched to mode %u (%dx%d)", m, (int)w, (int)h);
-            return;
-        }
-    }
-    prime_platform_log("GOP: mode %dx%d not available", (int)w, (int)h);
+static bool usable(const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info, UINTN size)
+{
+    /* LVGL's image header has a 16-bit byte stride. */
+    return info && size >= sizeof(*info) && (UINT32)info->PixelFormat < PixelFormatMax &&
+           info->HorizontalResolution >= 320 && info->HorizontalResolution <= UINT16_MAX / 4 &&
+           info->VerticalResolution >= 240 && info->VerticalResolution <= 16384 &&
+           lv_draw_buf_width_to_stride(info->HorizontalResolution, LV_COLOR_FORMAT_XRGB8888)
+               <= UINT16_MAX;
 }
 
-lv_display_t *prime_platform_display_create(int32_t width, int32_t height)
+static int compare_modes(const void *a, const void *b)
 {
-    void *handle = lv_uefi_display_get_active();
+    const prime_display_mode_t *x = a, *y = b;
+    return x->width != y->width ? x->width - y->width : x->height - y->height;
+}
+
+static int find_mode(int32_t w, int32_t h)
+{
+    for (int i = 0; i < screen.count; i++)
+        if (screen.modes[i].width == w && screen.modes[i].height == h)
+            return i;
+    return -1;
+}
+
+static int current_mode(void)
+{
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *mode = screen.gop->Mode;
+    if (!mode || !usable(mode->Info, mode->SizeOfInfo))
+        return -1;
+    return find_mode((int32_t)mode->Info->HorizontalResolution,
+                     (int32_t)mode->Info->VerticalResolution);
+}
+
+static bool enumerate_modes(void)
+{
+    EFI_HANDLE handle = lv_uefi_display_get_active();
     if (!handle)
         handle = lv_uefi_display_get_any();
-    if (!handle) {
-        prime_platform_log("no Graphics Output Protocol found");
-        return NULL;
-    }
-    if (width > 0 && height > 0)
-        set_gop_mode(handle, width, height);
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
+    if (!handle || g_bs->HandleProtocol(handle, &guid_gop, (VOID **)&gop) != EFI_SUCCESS ||
+        !gop || !gop->Mode || !gop->Mode->Info || !gop->Mode->MaxMode)
+        return false;
 
-    if (g_st->ConOut) {
-        g_st->ConOut->EnableCursor(g_st->ConOut, FALSE);
-        g_st->ConOut->ClearScreen(g_st->ConOut);
+    /* Bound both allocation and work on malformed firmware tables. Keep
+     * the actual mode even if QueryMode fails or returns duplicate sizes. */
+    UINT32 limit = gop->Mode->MaxMode;
+    if (limit > 4096)
+        limit = 4096;
+    screen.modes = calloc(limit + 1, sizeof(*screen.modes));
+    if (!screen.modes)
+        return false;
+    screen.gop = gop;
+    screen.original = gop->Mode->Mode;
+    for (UINT32 i = 0; i <= limit; i++) {
+        EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = NULL;
+        UINTN size = 0;
+        UINT32 id = i == 0 ? screen.original : i - 1;
+        if (!i) {
+            info = gop->Mode->Info;
+            size = gop->Mode->SizeOfInfo;
+        } else if (gop->QueryMode(gop, id, &size, &info) != EFI_SUCCESS) {
+            continue;
+        }
+        if (usable(info, size)) {
+            int32_t w = (int32_t)info->HorizontalResolution;
+            int32_t h = (int32_t)info->VerticalResolution;
+            if (find_mode(w, h) < 0)
+                screen.modes[screen.count++] = (prime_display_mode_t){ w, h, id };
+        }
+        if (i && info)
+            g_bs->FreePool(info);
     }
-    lv_display_t *disp = lv_uefi_display_create(handle);
-    if (disp)
-        g_graphics_active = true;
-    return disp;
+    qsort(screen.modes, (size_t)screen.count, sizeof(*screen.modes), compare_modes);
+    return true;
+}
+
+int prime_platform_display_modes(const prime_display_mode_t **modes, int *current)
+{
+    if (!screen.gop)
+        enumerate_modes();
+    *modes = screen.modes;
+    *current = screen.gop ? current_mode() : -1;
+    return screen.count;
+}
+
+static void flush_strip(lv_display_t *disp, const lv_area_t *area, uint8_t *pixels)
+{
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = screen.gop;
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = gop->Mode ? gop->Mode->Info : NULL;
+    UINTN w = (UINTN)lv_area_get_width(area), h = (UINTN)lv_area_get_height(area);
+    UINTN stride = lv_draw_buf_width_to_stride((uint32_t)w, LV_COLOR_FORMAT_XRGB8888);
+    if (!info || area->x1 < 0 || area->y1 < 0 || (UINT32)area->x2 >= info->HorizontalResolution ||
+        (UINT32)area->y2 >= info->VerticalResolution ||
+        gop->Blt(gop, (EFI_GRAPHICS_OUTPUT_BLT_PIXEL *)pixels, EfiBltBufferToVideo, 0, 0,
+                 (UINTN)area->x1, (UINTN)area->y1, w, h, stride) != EFI_SUCCESS) {
+        if (!screen.blt_failed)
+            prime_platform_log("GOP: Blt failed");
+        screen.blt_failed = true;
+    }
+    lv_display_flush_ready(disp);
+}
+
+static void bind_mode(int index)
+{
+    const prime_display_mode_t *m = &screen.modes[index];
+    uint32_t stride = lv_draw_buf_width_to_stride((uint32_t)m->width, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_resolution(screen.disp, m->width, m->height);
+    lv_display_set_buffers(screen.disp, screen.buffer, NULL, stride * screen.rows,
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_obj_invalidate(lv_layer_sys());
+}
+
+/* The LVGL UEFI absolute driver truncates (pixels * 256 / range)
+ * before multiplying. For a 65536-unit tablet at 800x600 that makes
+ * the last 88 rows unreachable. Scale once, using the current mode. */
+static EFI_GUID guid_absolute = EFI_ABSOLUTE_POINTER_PROTOCOL_GUID;
+
+static int32_t absolute_pixel(UINT64 value, UINT64 min, UINT64 max, int32_t pixels)
+{
+    if (value <= min)
+        return 0;
+    if (value >= max)
+        return pixels - 1;
+    UINT64 delta = value - min, range = max - min;
+    while (range > UINT32_MAX) {
+        delta >>= 1;
+        range >>= 1;
+    }
+    return (int32_t)((delta * (UINT32)(pixels - 1) + range / 2) / range);
+}
+
+static void tablet_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    for (UINTN i = 0; i < screen.absolute_count; i++) {
+        EFI_ABSOLUTE_POINTER_PROTOCOL *p = NULL;
+        EFI_ABSOLUTE_POINTER_STATE state;
+        if (g_bs->HandleProtocol(screen.absolute[i], &guid_absolute, (VOID **)&p) != EFI_SUCCESS ||
+            !p || !p->Mode || p->GetState(p, &state) != EFI_SUCCESS)
+            continue;
+        const EFI_ABSOLUTE_POINTER_MODE *m = p->Mode;
+        if (m->AbsoluteMaxX <= m->AbsoluteMinX || m->AbsoluteMaxY <= m->AbsoluteMinY)
+            continue;
+        screen.point.x = absolute_pixel(state.CurrentX, m->AbsoluteMinX, m->AbsoluteMaxX,
+                                        lv_display_get_horizontal_resolution(screen.disp));
+        screen.point.y = absolute_pixel(state.CurrentY, m->AbsoluteMinY, m->AbsoluteMaxY,
+                                        lv_display_get_vertical_resolution(screen.disp));
+        screen.pressed = state.ActiveButtons & EFI_ABSP_TouchActive ? LV_INDEV_STATE_PRESSED
+                                                                   : LV_INDEV_STATE_RELEASED;
+        break;
+    }
+    data->point = screen.point;
+    data->state = screen.pressed;
 }
 
 void prime_platform_pointer_create(lv_obj_t *cursor)
 {
-    lv_indev_t *i = lv_uefi_simple_pointer_indev_create(NULL);
-    if (i) {
-        lv_uefi_simple_pointer_indev_add_all(i);
+    /* Drop cached relative scale factors and pending presses on mode changes. */
+    lv_indev_delete(screen.mouse);
+    lv_indev_delete(screen.tablet);
+    screen.cursor = cursor;
+    screen.mouse = lv_uefi_simple_pointer_indev_create(NULL);
+    if (screen.mouse) {
+        lv_uefi_simple_pointer_indev_add_all(screen.mouse);
         if (cursor)
-            lv_indev_set_cursor(i, cursor);
+            lv_indev_set_cursor(screen.mouse, cursor);
     }
-    i = lv_uefi_absolute_pointer_indev_create(NULL);
-    if (i) {
-        lv_uefi_absolute_pointer_indev_add_all(i);
+    screen.tablet = NULL;
+    screen.point = (lv_point_t){ 0, 0 };
+    screen.pressed = LV_INDEV_STATE_RELEASED;
+    if (!screen.absolute && g_bs->LocateHandleBuffer(ByProtocol, &guid_absolute, NULL,
+                                                     &screen.absolute_count,
+                                                     &screen.absolute) != EFI_SUCCESS)
+        return;
+    screen.tablet = lv_indev_create();
+    if (screen.tablet) {
+        lv_indev_set_type(screen.tablet, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(screen.tablet, tablet_read);
         if (cursor)
-            lv_indev_set_cursor(i, cursor);
+            lv_indev_set_cursor(screen.tablet, cursor);
     }
+}
+
+static bool set_mode(int index)
+{
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = screen.gop;
+    const prime_display_mode_t *m = &screen.modes[index];
+    EFI_STATUS status = gop->SetMode(gop, m->id);
+    if (status != EFI_SUCCESS || current_mode() != index) {
+        prime_platform_log("GOP: SetMode %u (%dx%d) failed: 0x%llx", m->id, (int)m->width,
+                           (int)m->height, (unsigned long long)status);
+        return false;
+    }
+    return true;
+}
+
+bool prime_platform_display_switch(int index)
+{
+    if (!screen.disp || index < 0 || index >= screen.count)
+        return false;
+    int old = current_mode();
+    if (index == old)
+        return true;
+    if (old < 0)
+        return false;
+    if (set_mode(index)) {
+        bind_mode(index);
+        screen.blt_failed = false;
+        lv_refr_now(screen.disp);
+        if (!screen.blt_failed) {
+            prime_platform_pointer_create(screen.cursor);
+            return true;
+        }
+    }
+    if (current_mode() != old)
+        set_mode(old);
+    int actual = current_mode();
+    if (actual >= 0) {
+        bind_mode(actual);
+        prime_platform_pointer_create(screen.cursor);
+    }
+    return false;
+}
+
+lv_display_t *prime_platform_display_create(int32_t width, int32_t height)
+{
+    const prime_display_mode_t *modes;
+    int current;
+    int n = prime_platform_display_modes(&modes, &current);
+    if (!n) {
+        prime_platform_log("no usable GOP mode");
+        return NULL;
+    }
+    /* Reserve the widest strip once. Switching and reverting need no new
+     * drawing storage. Use fewer lines if boot services memory is tight. */
+    uint32_t stride = lv_draw_buf_width_to_stride((uint32_t)modes[n - 1].width,
+                                                 LV_COLOR_FORMAT_XRGB8888);
+    for (screen.rows = 64; screen.rows; screen.rows /= 2) {
+        screen.buffer = malloc(stride * screen.rows);
+        if (screen.buffer)
+            break;
+    }
+    if (!screen.buffer)
+        return NULL;
+
+    int target = find_mode(width, height);
+    if (width > 0 && height > 0 && target < 0)
+        prime_platform_log("GOP: mode %dx%d not available", (int)width, (int)height);
+    if (g_st->ConOut) {
+        g_st->ConOut->EnableCursor(g_st->ConOut, FALSE);
+        g_st->ConOut->ClearScreen(g_st->ConOut);
+    }
+    g_graphics_active = true;
+    if (target >= 0 && target != current && !set_mode(target) && current >= 0 &&
+        current_mode() != current)
+        set_mode(current);
+    current = current_mode();
+    if (current < 0) {
+        /* An unrepresentable firmware default must not reach LVGL. */
+        int fallback = find_mode(1024, 768);
+        if (fallback < 0 || !set_mode(fallback)) {
+            for (int i = 0; i < n; i++)
+                if (set_mode(i))
+                    break;
+        }
+        current = current_mode();
+        if (current < 0)
+            return NULL;
+    }
+    screen.disp = lv_display_create(modes[current].width, modes[current].height);
+    if (screen.disp) {
+        lv_display_set_color_format(screen.disp, LV_COLOR_FORMAT_XRGB8888);
+        lv_display_set_flush_cb(screen.disp, flush_strip);
+        bind_mode(current);
+    }
+    return screen.disp;
 }
 
 /* ---------------------------------------------------------- entry point --- */
 
 static void restore_console(void)
 {
+    bool failed = screen.gop && screen.gop->Mode && screen.gop->Mode->Mode != screen.original &&
+                  screen.gop->SetMode(screen.gop, screen.original) != EFI_SUCCESS;
     if (g_graphics_active && g_st->ConOut) {
         g_st->ConOut->SetAttribute(g_st->ConOut, EFI_TEXT_ATTR(EFI_LIGHTGRAY, EFI_BLACK));
         g_st->ConOut->ClearScreen(g_st->ConOut);
         g_st->ConOut->EnableCursor(g_st->ConOut, TRUE);
     }
     g_graphics_active = false;
+    if (failed)
+        prime_platform_log("GOP: cannot restore original mode");
+    if (screen.absolute)
+        g_bs->FreePool(screen.absolute);
+    free(screen.buffer);
+    free(screen.modes);
+    memset(&screen, 0, sizeof(screen));
 }
 
 static void exit_hook(int status)

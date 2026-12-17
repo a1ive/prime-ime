@@ -76,10 +76,28 @@ Applications load `PrimeDxe.efi` from their own directory the first time and lea
 | ← / →, Shift+← / Shift+→ | Japanese: move between segments, shrink / extend a segment (Ctrl+K / Ctrl+L if the firmware does not report Shift) |
 | F6 – F10 | Japanese: hiragana, katakana, half-width katakana, full-width / half-width alphanumerics |
 | Ctrl+P | Markdown preview |
+| Ctrl+R | Display resolution and UI scale (UEFI Notepad) |
 | F1 | All Notepad shortcuts |
 | F5 | Glyph region: auto → SC → TC → HK → JP → KR → Unifont |
 
 Japanese example: type `nihongo`, press Space to get 日本語, Enter to commit. Zhuyin uses the Dachen layout, with tones on 6 3 4 7 and Space for the first tone.
+
+#### Notepad display settings
+
+Click the resolution in the title bar or press **Ctrl+R** while editing or previewing Markdown. Use ↑/↓, PageUp/PageDown or Home/End to select a resolution and ←/→ to change UI scale. You can also click the controls with a firmware pointer. The asterisk marks the current resolution.
+
+- **Enter** applies the selection for this session. **Ctrl+S** in the picker also requests a save to `notepad.ini`.
+- **Enter** again confirms the change. **Esc** or 10 seconds without confirmation restores the previous settings. If saving fails, the confirmed settings still apply for this session.
+- With no preferred resolution, Notepad keeps the current usable GOP mode, including 4K and 8K. On exit it restores the original firmware mode. If a high resolution redraws slowly, try a lower one.
+
+To see the modes offered by this firmware or override settings for one launch, run
+
+```
+fs0:\EFI\PRIME\Notepad.efi --list-modes
+fs0:\EFI\PRIME\Notepad.efi --size 1920x1080 --scale 1 notes.md
+```
+
+Command-line options take precedence over `[display]` in `notepad.ini`, then `prime.ini`. Use `scale = 0` for automatic scaling (2× at widths of 1800 pixels or more, otherwise 1×), or `1` through `4` for a fixed scale. A nonzero `[font] size` still sets the outline font size in pixels. Remove the `resolution` and `scale` overrides from `notepad.ini` to inherit global settings.
 
 ### Windows
 

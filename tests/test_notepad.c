@@ -3,9 +3,17 @@
 #include <SDL3/SDL.h>
 #include "test.h"
 
+#include "../apps/notepad/display.h"
+static int test_modes(const prime_display_mode_t **modes, int *current);
+static bool test_switch(int index);
+#define prime_platform_display_modes test_modes
+#define prime_platform_display_switch test_switch
+#include "../apps/notepad/display.c"
 #define prime_app_main notepad_main
 #include "../apps/notepad/notepad.c"
 #undef prime_app_main
+#undef prime_platform_display_modes
+#undef prime_platform_display_switch
 
 int g_checks, g_failures;
 #define DOC PRIME_TEST_DIR "/document.txt"
@@ -157,9 +165,154 @@ static void check_preview(void)
     prime_textedit_set_text(app.editor, "", 0);
 }
 
+/* Simulate a small firmware mode table while running the real editor,
+ * including its IME, Markdown view, key hook and confirmation timer. */
+static int test_mode;
+static int test_modes(const prime_display_mode_t **modes, int *current)
+{
+    static const prime_display_mode_t table[] = { { 640, 480, 3 }, { 800, 600, 5 },
+                                                  { 1024, 768, 1 } };
+    *modes = table;
+    *current = test_mode;
+    return 3;
+}
+
+static bool test_switch(int index)
+{
+    if (index == 1)
+        return false;
+    const prime_display_mode_t *modes;
+    int current;
+    test_modes(&modes, &current);
+    test_mode = index;
+    lv_display_set_resolution(lv_display_get_default(), modes[index].width, modes[index].height);
+    return true;
+}
+
+static void check_display_settings(void)
+{
+    notepad_options_t opts = { .width = 800, .height = 600, .scale = 2 };
+    const char *args[] = { "--size", "7680X4320", "--scale", "0", "notes 1.txt" };
+    CHECK(notepad_parse_args(&opts, 5, args));
+    CHECK(opts.width == 7680 && opts.height == 4320 && opts.scale == 0);
+    CHECK_STR(opts.file, "notes 1.txt");
+    CHECK(!notepad_parse_args(&opts, 1, args));
+    CHECK(!notepad_parse_args(&opts, 2, (const char *[]){ "--scale", "5" }));
+    CHECK(!notepad_parse_args(&opts, 2, (const char *[]){ "--size", "1024x768junk" }));
+    CHECK(!notepad_parse_size("9999999999x1", &opts.width, &opts.height));
+    CHECK(!notepad_parse_size("1x0", &opts.width, &opts.height));
+    CHECK(opts.width == 7680 && opts.height == 4320);
+    CHECK(notepad_scale(0, 1799) == 1 && notepad_scale(0, 1800) == 2);
+    CHECK(notepad_scale(1, 3840) == 1 && notepad_scale(4, 800) == 4);
+    opts = (notepad_options_t){ 0 };
+    CHECK(notepad_parse_args(&opts, 1, (const char *[]){ "--list-modes" }) && opts.list);
+    CHECK(!notepad_parse_args(&opts, 2, (const char *[]){ "--list-modes", "file" }));
+
+    const char *path = PRIME_TEST_DIR "/display.ini";
+    const char *ini = "\xef\xbb\xbf[editor]\r\nline_numbers = true\r\n[Display]\r\n"
+                      "Scale = 0 ; comment\r\nresolution = \"800x600\"";
+    const prime_display_mode_t m = { 3840, 2160, 42 };
+    CHECK(prime_platform_write_file(path, ini, strlen(ini)) == PRIME_OK);
+    CHECK(notepad_save_display(path, &m, 2) == PRIME_OK);
+    CHECK(notepad_save_display(path, &m, 3) == PRIME_OK);
+    void *data;
+    size_t len;
+    CHECK(prime_platform_read_file(path, &data, &len) == PRIME_OK);
+    if (data)
+        CHECK_STR(data, "\xef\xbb\xbf[editor]\r\nline_numbers = true\r\n[Display]\r\n"
+                        "Scale = 3 ; comment\r\nresolution = \"3840x2160\"");
+    prime_platform_free_file(data);
+    ini = "[editor]\ntab_width = 4";
+    CHECK(prime_platform_write_file(path, ini, strlen(ini)) == PRIME_OK);
+    CHECK(notepad_save_display(path, &m, 0) == PRIME_OK);
+    CHECK(prime_platform_read_file(path, &data, &len) == PRIME_OK);
+    if (data)
+        CHECK_STR(data, "[editor]\ntab_width = 4\n[display]\nresolution = 3840x2160\nscale = 0\n");
+    prime_platform_free_file(data);
+    CHECK(prime_platform_write_file(path, "[bad", 4) == PRIME_OK);
+    CHECK(notepad_save_display(path, &m, 0) == PRIME_E_FORMAT);
+    CHECK(prime_platform_read_file(path, &data, &len) == PRIME_OK);
+    if (data)
+        CHECK_STR(data, "[bad");
+    prime_platform_free_file(data);
+}
+
+static void check_display_trial(void)
+{
+    test_mode = 2;
+    CHECK(prime_textedit_set_text(app.editor, "abc", 3));
+    key(PRIME_KEY_CHAR, 'd', 0);
+    prime_textedit_select(app.editor, 1, 3);
+    prime_fontset_t *original = app.fonts;
+    notepad_display_open(0);
+    key(PRIME_KEY_HOME, 0, 0);
+    key(PRIME_KEY_RIGHT, 0, 0);
+    key(PRIME_KEY_RIGHT, 0, 0);
+    key(PRIME_KEY_ENTER, 0, 0);
+    process_action(NULL);
+    CHECK(picker.trial && test_mode == 0 && app.scale == 2 && app.fonts != original);
+    size_t a, b;
+    CHECK(prime_textedit_get_selection(app.editor, &a, &b) && a == 1 && b == 3);
+    picker.started -= CONFIRM_MS;
+    process_action(NULL);
+    CHECK(!picker.overlay && test_mode == 2 && app.scale == 1 && app.fonts == original);
+    CHECK(prime_textedit_modified(app.editor));
+    notepad_display_open(0);
+    key(PRIME_KEY_LEFT, 0, 0);
+    key(PRIME_KEY_ENTER, 0, 0);
+    process_action(NULL);
+    CHECK(picker.trial && test_mode == 2 && app.scale == 4);
+    CHECK(lv_obj_get_height(app.editor) > lv_font_get_line_height(app.font));
+    key(PRIME_KEY_ESCAPE, 0, 0);
+    process_action(NULL);
+    CHECK(app.scale == 1 && app.fonts == original);
+    CHECK(prime_textedit_undo(app.editor));
+    char *text = prime_textedit_get_text(app.editor, NULL);
+    CHECK(text && !strcmp(text, "abc"));
+    free(text);
+
+    key(PRIME_KEY_F12, 0, 0);
+    key(PRIME_KEY_CHAR, 'n', 0);
+    key(PRIME_KEY_CHAR, 'i', 0);
+    CHECK(prime_ime_ui_composing(app.ime));
+    notepad_display_open(0);
+    key(PRIME_KEY_UP, 0, 0);
+    key(PRIME_KEY_ENTER, 0, 0);
+    process_action(NULL);
+    CHECK(!picker.overlay && test_mode == 2 && prime_ime_ui_composing(app.ime));
+    notepad_display_open(0);
+    key(PRIME_KEY_HOME, 0, 0);
+    key(PRIME_KEY_ENTER, 0, 0);
+    process_action(NULL);
+    key(PRIME_KEY_ENTER, 0, 0);
+    process_action(NULL);
+    CHECK(!picker.overlay && test_mode == 0 && prime_ime_ui_composing(app.ime));
+    key(PRIME_KEY_ESCAPE, 0, 0);
+    key(PRIME_KEY_F12, 0, 0);
+    key(PRIME_KEY_CHAR, 'p', PRIME_MOD_CTRL);
+    notepad_display_open(0);
+    key(PRIME_KEY_END, 0, 0);
+    key(PRIME_KEY_ENTER, 0, 0);
+    process_action(NULL);
+    key(PRIME_KEY_ESCAPE, 0, 0);
+    process_action(NULL);
+    CHECK(app.preview_on && !picker.overlay && test_mode == 0);
+    notepad_display_open(0);
+    key(PRIME_KEY_END, 0, 0);
+    key(PRIME_KEY_ENTER, 0, 0);
+    process_action(NULL);
+    key(PRIME_KEY_ENTER, 0, 0);
+    process_action(NULL);
+    CHECK(app.preview_on && !picker.overlay && test_mode == 2);
+    key(PRIME_KEY_ESCAPE, 0, 0);
+    CHECK(!app.preview_on);
+}
+
 static void run_checks(lv_timer_t *timer)
 {
     lv_timer_delete(timer);
+    check_display_settings();
+    check_display_trial();
     check_preview();
     void *directory;
     size_t directory_size;

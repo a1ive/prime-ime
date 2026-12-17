@@ -385,6 +385,19 @@ lv_display_t *prime_platform_display_create(int32_t width, int32_t height)
     return disp;
 }
 
+int prime_platform_display_modes(const prime_display_mode_t **modes, int *current)
+{
+    *modes = NULL;
+    *current = -1;
+    return 0;
+}
+
+bool prime_platform_display_switch(int index)
+{
+    (void)index;
+    return false;
+}
+
 static void pointer_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;

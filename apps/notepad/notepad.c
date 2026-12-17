@@ -10,7 +10,7 @@
  *   F1 help    F4 keyboard inspector    F5 font region    Ctrl+Q quit
  *   F12 IME on/off, F11 next input method (default keymap)
  *
- * Usage: Notepad.efi [FILE] (UEFI Shell), notepad [--size WxH] [FILE].
+ * Usage: Notepad.efi [--size WxH] [--scale N] [FILE] (UEFI Shell), notepad [--size WxH] [FILE].
  * File paths are relative to EFI\PRIME\ unless they start with '\'.
  */
 #include <stdarg.h>
@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "prime.h"
+#include "display.h"
 #include "prime_ime_ui.h"
 #include "prime_markdown.h"
 #include "prime_platform_lv.h"
@@ -45,7 +46,9 @@ static struct {
     char layout_file[64];
     char firmware_layout[16];
     prime_font_config_t font_cfg;
-    int32_t res_w, res_h;
+    notepad_options_t options;
+    prime_fontset_t *saved_fonts;
+    lv_obj_t *top_bar, *status_bar, *dlg_box, *cursor;
     int scale;
     unsigned tab_width;
     bool line_numbers;
@@ -55,6 +58,7 @@ static struct {
     int font_choice;       /* PRIME_FONT_CHOICE_*, or a region (F5) */
 
     lv_obj_t *title;
+    lv_obj_t *display_button;
     lv_obj_t *editor;
     lv_obj_t *preview;
     lv_obj_t *inspector;
@@ -79,6 +83,7 @@ static struct {
 } app;
 
 static void update_status(void);
+static void scale_layout(void);
 
 /* --------------------------------------------------------------- config --- */
 
@@ -102,18 +107,12 @@ static bool config_cb(void *user, prime_span_t section, prime_span_t key, prime_
     memcpy(v, value.ptr, n);
     v[n] = '\0';
     if (prime_span_eq(section, "display") && prime_span_eq(key, "resolution")) {
-        char *end;
-        long w = strtol(v, &end, 10), h = 0;
-        if (*end == 'x' || *end == 'X')
-            h = strtol(end + 1, &end, 10);
-        if (w > 0 && h > 0 && w <= 16384 && h <= 16384) {
-            app.res_w = (int32_t)w;
-            app.res_h = (int32_t)h;
-        }
+        if (value.len && (value.len != n ||
+                          !notepad_parse_size(v, &app.options.width, &app.options.height)))
+            prime_platform_log("Invalid display resolution");
     } else if (prime_span_eq(section, "display") && prime_span_eq(key, "scale")) {
-        long s = strtol(v, NULL, 10);
-        if (s >= 0 && s <= 8)
-            app.scale = (int)s;
+        if (value.len == 1 && v[0] >= '0' && v[0] <= '8')
+            app.options.scale = v[0] > '4' ? 4 : v[0] - '0';
     } else if (prime_span_eq(section, "font")) {
         if (!prime_font_config_set(&app.font_cfg, key, value))
             prime_platform_log("[font] %.*s: invalid setting", (int)key.len, key.ptr);
@@ -136,7 +135,10 @@ static void read_ini(const char *file)
     void *data;
     size_t size;
     unsigned bad = 0;
-    if (prime_platform_read_file(file, &data, &size) != PRIME_OK)
+    prime_status_t st = prime_platform_read_file(file, &data, &size);
+    if (st == PRIME_E_NOT_FOUND && !strcmp(file, "notepad.ini"))
+        st = prime_platform_read_file("notepad.ini.tmp", &data, &size);
+    if (st != PRIME_OK)
         return;
     if (prime_ini_parse(data, size, config_cb, NULL, &bad) != PRIME_OK)
         prime_platform_log("%s: syntax error at line %u", file, bad);
@@ -186,25 +188,36 @@ static const char *ime_language(void)
     return info.language;
 }
 
-/* (Re)create the fonts for app.font_choice; the old set is freed after the
- * screen has been redrawn with the new one. */
-static void load_fonts(void)
+static prime_fontset_t *create_fonts(int scale)
 {
-    prime_fontset_t *s = prime_fontset_create_choice(&app.font_cfg, (unsigned)app.scale,
-                                                     app.font_choice, ime_language(), font_roles);
-    if (!s)
-        return;
-    prime_fontset_t *old = app.fonts;
+    return prime_fontset_create_choice(&app.font_cfg, (unsigned)scale, app.font_choice,
+                                       ime_language(), font_roles);
+}
+
+static void use_fonts(prime_fontset_t *s)
+{
     app.fonts = s;
     app.font = prime_fontset_get(s, PRIME_FONT_UI);
     lv_obj_set_style_text_font(lv_screen_active(), app.font, 0);
     lv_obj_set_style_text_font(lv_layer_top(), app.font, 0);
+    if (app.editor)
+        scale_layout();
     if (app.ime)
         prime_ime_ui_set_font(app.ime, app.font);
     apply_preview_fonts();
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(NULL);
-    prime_fontset_destroy(old);
+}
+
+/* Release old glyphs only after repainting with the new set. */
+static void load_fonts(void)
+{
+    prime_fontset_t *s = create_fonts(app.scale);
+    if (s) {
+        prime_fontset_t *old = app.fonts;
+        use_fonts(s);
+        prime_fontset_destroy(old);
+    }
 }
 
 static bool fonts_stale(void)
@@ -247,6 +260,12 @@ static const char *base_name(const char *path)
 static void update_title(void)
 {
     bool mod = prime_textedit_modified(app.editor);
+    if (app.display_button && lv_display_get_horizontal_resolution(lv_display_get_default()) <
+                               24 * lv_font_get_line_height(app.font)) {
+        lv_label_set_text_fmt(app.title, "%s%s", mod ? "* " : "",
+                              app.path[0] ? base_name(app.path) : "untitled");
+        return;
+    }
     lv_label_set_text_fmt(app.title, "PRIME Notepad  —  %s%s%s", app.path[0] ? app.path : "untitled",
                           mod ? " *" : "", app.preview_on ? "   [Markdown preview]" : "");
 }
@@ -260,7 +279,13 @@ static void update_status(void)
         return;
     prime_textedit_get_line_col(app.editor, &line, &col);
     bool msg = app.message[0] != '\0';
-    if (app.preview_on)
+    int32_t width = lv_display_get_horizontal_resolution(lv_display_get_default());
+    bool compact = width < 30 * lv_font_get_line_height(app.font);
+    if (compact && msg)
+        lv_label_set_text(app.status_left, app.message);
+    else if (compact && !app.preview_on)
+        lv_label_set_text_fmt(app.status_left, "Ln %u Col %u", (unsigned)line + 1, (unsigned)col + 1);
+    else if (app.preview_on)
         lv_label_set_text_fmt(app.status_left, "Preview   %s %s   %s",
                               prime_text_encoding_name(app.fmt.encoding), app.fmt.crlf ? "CRLF" : "LF",
                               msg ? app.message : "Ctrl+P / Esc: edit   F1: help");
@@ -278,7 +303,10 @@ static void update_status(void)
         prime_ime_ui_get_state(app.ime, &st);
     }
     const char *punct = st.enabled && st.has_punct ? (st.ascii_punct ? " [,.]" : " [，。]") : "";
-    if (!app.ime || !info.id)
+    if (compact)
+        lv_label_set_text_fmt(app.status_right, "%s%s", st.enabled && info.id ? info.indicator : "A",
+                              punct);
+    else if (!app.ime || !info.id)
         lv_label_set_text_fmt(app.status_right, "IME: no input method   %s", toggle);
     else
         lv_label_set_text_fmt(app.status_right, "%s %s%s   %s: %s   %s: next",
@@ -612,6 +640,9 @@ static void show_help(void)
              "Ctrl+Z  undo            Ctrl+Y  redo            Ctrl+A  select all\n"
              "Ctrl+X  cut             Ctrl+C  copy            Ctrl+V  paste\n"
              "Ctrl+F / F2  find       F3 / Shift+F3  next / previous match\n"
+#ifdef PRIME_PLATFORM_UEFI
+             "Ctrl+R  display resolution and UI scale\n"
+#endif
              "Ctrl+G  go to line      F4  keyboard inspector  F5  font region\n"
              "Shift+arrows  select    Ctrl+Left/Right  word   Ctrl+Home/End  document\n"
              "Ctrl+P  Markdown preview (read-only): arrows, PageUp/Down, Space and\n"
@@ -683,6 +714,14 @@ static bool key_hook(void *user, const prime_key_event_t *ev)
     (void)user;
     if (ev->key == PRIME_KEY_MODIFIER || (ev->flags & PRIME_KEYF_PARTIAL))
         return true;
+    if (notepad_display_key(ev))
+        return true;
+    /* Keep the IME target and the live composition throughout a trial. */
+    if (app.dlg == DLG_NONE && !ev->action && is_ctrl_char(ev, 'r') &&
+        !strcmp(prime_platform_name(), "uefi")) {
+        notepad_display_open(app.options.scale);
+        return true;
+    }
     update_inspector(ev);
     app.message[0] = '\0'; /* messages stay until the next key */
 
@@ -783,11 +822,8 @@ static lv_obj_t *bar(lv_obj_t *parent)
     lv_obj_t *b = lv_obj_create(parent);
     lv_obj_remove_style_all(b);
     lv_obj_set_width(b, LV_PCT(100));
-    lv_obj_set_height(b, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(b, lv_color_hex(0x1b1f27), 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_hor(b, 6 * app.scale, 0);
-    lv_obj_set_style_pad_ver(b, 2 * app.scale, 0);
     lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
     lv_obj_set_scrollable(b, false);
     return b;
@@ -802,13 +838,11 @@ static void build_dialog(void)
     lv_obj_set_style_bg_opa(app.dlg_overlay, LV_OPA_40, 0);
     lv_obj_set_scrollable(app.dlg_overlay, false); /* clickable: blocks the editor */
 
-    lv_obj_t *box = lv_obj_create(app.dlg_overlay);
+    lv_obj_t *box = app.dlg_box = lv_obj_create(app.dlg_overlay);
     lv_obj_set_width(box, LV_PCT(70));
     lv_obj_set_height(box, LV_SIZE_CONTENT);
     lv_obj_center(box);
     lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_all(box, 8 * app.scale, 0);
-    lv_obj_set_style_pad_row(box, 6 * app.scale, 0);
     lv_obj_set_scrollable(box, false);
 
     app.dlg_title = lv_label_create(box);
@@ -816,11 +850,88 @@ static void build_dialog(void)
     app.dlg_input = prime_textedit_create(box);
     prime_textedit_set_single_line(app.dlg_input, true);
     lv_obj_set_width(app.dlg_input, LV_PCT(100));
-    lv_obj_set_style_pad_all(app.dlg_input, 2 * app.scale, 0);
     lv_obj_add_event_cb(app.dlg_input, dialog_ready_cb, LV_EVENT_READY, NULL);
     app.dlg_hint = lv_label_create(box);
     lv_obj_set_style_text_color(app.dlg_hint, lv_palette_lighten(LV_PALETTE_GREY, 1), 0);
     lv_obj_set_hidden(app.dlg_overlay, true);
+}
+
+static void scale_layout(void)
+{
+    int u = app.scale;
+    lv_obj_t *bars[] = { app.top_bar, app.inspector_bar, app.status_bar };
+    for (unsigned i = 0; i < 3; i++) {
+        /* A wrapping status message must never push the editor off screen. */
+        lv_obj_set_height(bars[i], lv_font_get_line_height(app.font) + 4 * u);
+        lv_obj_set_style_pad_hor(bars[i], 6 * u, 0);
+        lv_obj_set_style_pad_ver(bars[i], 2 * u, 0);
+    }
+    if (app.display_button) {
+        lv_display_t *disp = lv_display_get_default();
+        int w = lv_display_get_horizontal_resolution(disp);
+        int h = lv_display_get_vertical_resolution(disp);
+        if (w < 24 * lv_font_get_line_height(app.font))
+            lv_label_set_text(app.display_button, " Ctrl+R ");
+        else
+            lv_label_set_text_fmt(app.display_button, " %dx%d  Ctrl+R ", w, h);
+    }
+    lv_obj_set_style_pad_all(app.editor, 4 * u, 0);
+    lv_obj_set_style_pad_hor(app.preview, 12 * u, 0);
+    lv_obj_set_style_pad_ver(app.preview, 8 * u, 0);
+    lv_obj_set_style_pad_all(app.dlg_box, 8 * u, 0);
+    lv_obj_set_style_pad_row(app.dlg_box, 6 * u, 0);
+    lv_obj_set_style_pad_all(app.dlg_input, 2 * u, 0);
+    if (app.cursor)
+        lv_obj_set_size(app.cursor, 6 * u, 6 * u);
+}
+
+bool notepad_resize(int index, int scale, bool revert)
+{
+    const prime_display_mode_t *modes;
+    int current;
+    int count = prime_platform_display_modes(&modes, &current);
+    if (index < 0 || index >= count)
+        return false;
+    int u = notepad_scale(scale, modes[index].width);
+    prime_fontset_t *fonts = revert ? app.saved_fonts : NULL;
+    if (!revert && u != app.scale) {
+        fonts = create_fonts(u);
+        if (!fonts)
+            return false;
+    }
+    if (current != index && !prime_platform_display_switch(index)) {
+        if (!revert)
+            prime_fontset_destroy(fonts);
+        return false;
+    }
+    app.scale = u;
+    if (fonts) {
+        app.saved_fonts = app.fonts;
+        use_fonts(fonts);
+    } else {
+        scale_layout();
+    }
+    update_status();
+    lv_obj_update_layout(lv_screen_active());
+    if (app.ime)
+        prime_ime_ui_set_font(app.ime, app.font);
+    return true;
+}
+
+void notepad_display_done(int scale, const char *status)
+{
+    app.options.scale = scale;
+    prime_fontset_destroy(app.saved_fonts);
+    app.saved_fonts = NULL;
+    if (*status)
+        message("%s", status);
+}
+
+static void display_clicked(lv_event_t *e)
+{
+    (void)e;
+    if (app.dlg == DLG_NONE)
+        notepad_display_open(app.options.scale);
 }
 
 static void build_ui(void)
@@ -831,16 +942,26 @@ static void build_ui(void)
     lv_obj_set_style_pad_row(scr, 0, 0);
     lv_obj_set_scrollable(scr, false);
 
-    lv_obj_t *top = bar(scr);
+    lv_obj_t *top = app.top_bar = bar(scr);
     app.title = lv_label_create(top);
     lv_obj_set_style_text_color(app.title, lv_palette_lighten(LV_PALETTE_BLUE, 2), 0);
+
+    if (!strcmp(prime_platform_name(), "uefi")) {
+        lv_obj_set_flex_grow(app.title, 1);
+        lv_label_set_long_mode(app.title, LV_LABEL_LONG_MODE_CLIP);
+        app.display_button = lv_label_create(top);
+        lv_obj_set_style_bg_color(app.display_button, lv_color_hex(0x283d55), 0);
+        lv_obj_set_style_bg_opa(app.display_button, LV_OPA_COVER, 0);
+        lv_obj_set_style_text_color(app.display_button, lv_color_hex(0xaddaff), 0);
+        lv_obj_set_clickable(app.display_button, true);
+        lv_obj_add_event_cb(app.display_button, display_clicked, LV_EVENT_CLICKED, NULL);
+    }
 
     app.editor = prime_textedit_create(scr);
     lv_obj_set_width(app.editor, LV_PCT(100));
     lv_obj_set_flex_grow(app.editor, 1);
     lv_obj_set_style_radius(app.editor, 0, 0);
     lv_obj_set_style_border_width(app.editor, 0, 0);
-    lv_obj_set_style_pad_all(app.editor, 4 * app.scale, 0);
     lv_obj_set_style_bg_color(app.editor, lv_color_hex(0x111318), 0);
     lv_obj_set_style_text_color(app.editor, lv_color_hex(0xe6e6e6), 0);
     prime_textedit_set_line_numbers(app.editor, app.line_numbers);
@@ -852,8 +973,6 @@ static void build_ui(void)
     lv_obj_set_flex_grow(app.preview, 1);
     lv_obj_set_style_radius(app.preview, 0, 0);
     lv_obj_set_style_border_width(app.preview, 0, 0);
-    lv_obj_set_style_pad_hor(app.preview, 12 * app.scale, 0);
-    lv_obj_set_style_pad_ver(app.preview, 8 * app.scale, 0);
     lv_obj_set_style_bg_color(app.preview, lv_color_hex(0x111318), 0);
     lv_obj_set_style_text_color(app.preview, lv_color_hex(0xe6e6e6), 0);
     lv_obj_set_hidden(app.preview, true);
@@ -864,9 +983,10 @@ static void build_ui(void)
     lv_obj_set_style_text_color(app.inspector, lv_palette_lighten(LV_PALETTE_CYAN, 2), 0);
     lv_obj_set_hidden(app.inspector_bar, true);
 
-    lv_obj_t *st = bar(scr);
+    lv_obj_t *st = app.status_bar = bar(scr);
     app.status_left = lv_label_create(st);
     lv_obj_set_flex_grow(app.status_left, 1);
+    lv_label_set_long_mode(app.status_left, LV_LABEL_LONG_MODE_CLIP);
     lv_obj_set_style_text_color(app.status_left, lv_palette_lighten(LV_PALETTE_GREY, 2), 0);
     app.status_right = lv_label_create(st);
     lv_obj_set_style_text_color(app.status_right, lv_palette_lighten(LV_PALETTE_GREEN, 2), 0);
@@ -877,13 +997,14 @@ static void build_ui(void)
     if (strcmp(prime_platform_name(), "uefi") == 0) {
         cursor = lv_obj_create(lv_layer_sys());
         lv_obj_remove_style_all(cursor);
-        lv_obj_set_size(cursor, 6 * app.scale, 6 * app.scale);
         lv_obj_set_style_bg_opa(cursor, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(cursor, lv_color_white(), 0);
         lv_obj_set_style_border_width(cursor, 1, 0);
         lv_obj_set_style_border_color(cursor, lv_color_black(), 0);
         lv_obj_set_clickable(cursor, false);
     }
+    app.cursor = cursor;
+    scale_layout();
     prime_platform_pointer_create(cursor);
 
     lv_indev_t *kbd = prime_indev_create(&app.keymap);
@@ -895,13 +1016,27 @@ int prime_app_main(void)
 {
     load_config();
 
-    lv_display_t *disp = prime_platform_display_create(app.res_w, app.res_h);
+    const char *args[16];
+    unsigned argc = prime_platform_arg_count();
+    if (argc > sizeof(args) / sizeof(args[0]))
+        return 1;
+    for (unsigned i = 0; i < argc; i++)
+        args[i] = prime_platform_arg(i);
+    if (!notepad_parse_args(&app.options, argc, args)) {
+        prime_platform_log("Usage: Notepad.efi [--size WxH] [--scale 0..4] [FILE] | --list-modes");
+        return 1;
+    }
+    if (app.options.list)
+        return notepad_list_modes();
+
+    lv_display_t *disp = prime_platform_display_create(app.options.width, app.options.height);
     if (!disp) {
         prime_platform_log("no display available");
         return 1;
     }
-    if (app.scale == 0)
-        app.scale = lv_display_get_horizontal_resolution(disp) >= 1800 ? 2 : 1;
+    int32_t width = lv_display_get_horizontal_resolution(disp);
+    int32_t height = lv_display_get_vertical_resolution(disp);
+    app.scale = notepad_scale(app.options.scale, width);
     lv_theme_t *th = lv_theme_default_init(disp, lv_palette_main(LV_PALETTE_BLUE),
                                            lv_palette_main(LV_PALETTE_TEAL), true,
                                            &lv_font_montserrat_16);
@@ -921,11 +1056,14 @@ int prime_app_main(void)
         load_fonts();
     set_target(app.editor);
 
-    if (prime_platform_arg_count() > 0)
-        load_file(prime_platform_arg(0));
+    if (app.options.file)
+        load_file(app.options.file);
     else
         message("IME methods loaded in %u ms. F1: help",
                 app.ime ? (unsigned)prime_ime_ui_load_ms(app.ime) : 0u);
+    if (app.options.width && (app.options.width != width || app.options.height != height) &&
+        !strcmp(prime_platform_name(), "uefi"))
+        message("Mode unavailable, using %dx%d", (int)width, (int)height);
     update_status();
 
     prime_platform_set_close_handler(window_close);
