@@ -280,6 +280,9 @@ static void test_predict_random(uint32_t nsym, uint32_t nkeys, unsigned seed)
 
 void test_dict(void)
 {
+    CHECK(prime_crc32(0, "123456789", 9) == 0xcbf43926u);
+    CHECK(prime_crc32(prime_crc32(0, "1234", 4), "56789", 5) == 0xcbf43926u);
+    CHECK(prime_crc32(0xabcdef01u, NULL, 0) == 0xabcdef01u);
     size_t size;
     uint8_t *data = build_dict(test_tsv, &size);
     prime_dict_t d;
