@@ -555,6 +555,11 @@ if(PRIME_DESKTOP)
   add_dependencies(test_core prime_data)
   add_test(NAME core COMMAND test_core)
 
+  if(WIN32 AND TARGET prime_setup AND TARGET Python3::Interpreter)
+    add_test(NAME setup_parent_conflict
+      COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/test_setup.py" "$<TARGET_FILE:prime_setup>")
+  endif()
+
   # Key sequence -> conversion result (plan.md §11, M1).
   add_executable(prime_harness tests/harness/harness.c)
   target_link_libraries(prime_harness PRIVATE prime)

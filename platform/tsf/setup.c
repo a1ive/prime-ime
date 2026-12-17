@@ -292,8 +292,12 @@ static bool RemoveOrRename(const wchar_t *path)
 /* Create dir and the directories above it that are missing. */
 static bool CreateDirectories(const wchar_t *dir, int depth)
 {
-    if (CreateDirectoryW(dir, NULL) || GetLastError() == ERROR_ALREADY_EXISTS)
+    if (CreateDirectoryW(dir, NULL))
         return true;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        bool is_dir;
+        return Exists(dir, &is_dir) && is_dir;
+    }
     if (GetLastError() != ERROR_PATH_NOT_FOUND || depth > 32)
         return false;
     wchar_t parent[PATH_CAP];
@@ -642,6 +646,13 @@ static bool PlanFile(const char *rel)
     wchar_t path[PATH_CAP];
     if (!TargetPath(rel, path))
         return false;
+    /* A file in place of a directory makes the leaf look absent. Check
+     * the parent before any manifest or installed file is replaced. */
+    wchar_t *slash = wcsrchr(path, L'\\');
+    *slash = 0;
+    if (IsFile(path))
+        return Fail(L"install directory is occupied by a file: %s", path);
+    *slash = L'\\';
     if (Exists(path, NULL) && (Find(&g_owned, rel) < 0 || !IsFile(path)))
         return Fail(L"install destination is occupied: %s", path);
     return Add(&g_install, rel);
