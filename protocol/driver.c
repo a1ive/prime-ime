@@ -61,7 +61,7 @@ static void h_free(void *user, void *ptr)
 static prime_status_t h_read(void *user, const char *path, void **data, size_t *size)
 {
     (void)user;
-    return prime_uefi_read_file(path, data, size);
+    return prime_uefi_read_asset(path, data, size, NULL);
 }
 
 static void h_free_file(void *user, void *data)

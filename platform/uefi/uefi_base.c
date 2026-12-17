@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef PRIME_COMPRESS_ASSETS
+#include "prime_unpack.h"
+#endif
 #include "prime_ime.h"
 #include "prime_utf8.h"
 
@@ -65,10 +68,14 @@ static void time_init(void)
     g_tick_base = read_counter();
 }
 
+static uint32_t counter_ms(uint64_t d)
+{
+    return (uint32_t)((d / g_tick_freq) * 1000u + (d % g_tick_freq) * 1000u / g_tick_freq);
+}
+
 uint32_t prime_uefi_ticks_ms(void)
 {
-    uint64_t d = read_counter() - g_tick_base;
-    return (uint32_t)((d / g_tick_freq) * 1000u + (d % g_tick_freq) * 1000u / g_tick_freq);
+    return counter_ms(read_counter() - g_tick_base);
 }
 
 /* ---------------------------------------------------------------- files --- */
@@ -191,52 +198,95 @@ static prime_status_t status_of(EFI_STATUS s)
     return PRIME_E_IO;
 }
 
-prime_status_t prime_uefi_read_file(const char *path, void **data, size_t *size)
-{
-    CHAR16 name[512];
-    EFI_FILE_PROTOCOL *f = NULL;
+typedef struct asset_reader {
+    EFI_FILE_PROTOCOL *file;
+    prime_asset_stats_t *stats;
+    uint64_t read_ticks; /* accumulate before rounding sub-ms reads */
+} asset_reader_t;
 
+static prime_status_t read_exact(void *user, void *buf, size_t len)
+{
+    asset_reader_t *r = user;
+    while (len) {
+        UINTN request = len > (1u << 20) ? (1u << 20) : len;
+        UINTN chunk = request;
+        uint64_t start = r->stats ? read_counter() : 0;
+        EFI_STATUS status = r->file->Read(r->file, &chunk, buf);
+        if (status != EFI_SUCCESS || !chunk || chunk > request)
+            return PRIME_E_IO;
+        if (r->stats) {
+            r->read_ticks += read_counter() - start;
+            r->stats->reads++;
+            r->stats->bytes += (uint32_t)chunk;
+        }
+        buf = (uint8_t *)buf + chunk;
+        len -= chunk;
+    }
+    return PRIME_OK;
+}
+
+static prime_status_t read_whole(const char *path, void **data, size_t *size,
+                                 prime_asset_stats_t *stats, bool packed)
+{
     *data = NULL;
     *size = 0;
-    if (!g_root)
-        return PRIME_E_UNSUPPORTED;
-    if (!uefi_path(path, name, sizeof(name) / sizeof(name[0])))
-        return PRIME_E_INVALID;
-
-    EFI_STATUS opened = g_root->Open(g_root, &f, name, EFI_FILE_MODE_READ, 0);
-    if (opened != EFI_SUCCESS)
-        return status_of(opened);
-
-    prime_status_t st = PRIME_E_IO;
-    UINT8 info_buf[SIZE_OF_EFI_FILE_INFO + 512];
-    UINTN info_size = sizeof(info_buf);
-    if (f->GetInfo(f, &guid_file_info, &info_size, info_buf) != EFI_SUCCESS)
-        goto out;
-    UINT64 fsize = ((EFI_FILE_INFO *)info_buf)->FileSize;
-    if (fsize > 0x40000000u) /* 1 GiB sanity limit */
-        goto out;
-
-    char *buf = malloc((size_t)fsize + 1);
-    if (!buf) {
-        st = PRIME_E_NOMEM;
-        goto out;
-    }
-    size_t done = 0;
-    while (done < fsize) {
-        UINTN chunk = (UINTN)(fsize - done) > (1u << 20) ? (1u << 20) : (UINTN)(fsize - done);
-        if (f->Read(f, &chunk, buf + done) != EFI_SUCCESS || chunk == 0) {
+    asset_reader_t r = { NULL, stats };
+    uint64_t len;
+    prime_status_t st = prime_uefi_open_file(path, &r.file, &len);
+    if (st != PRIME_OK)
+        return st;
+    if (len > 0x40000000u) { /* 1 GiB sanity limit */
+        st = PRIME_E_IO;
+#ifdef PRIME_COMPRESS_ASSETS
+    } else if (packed) {
+        uint64_t start = stats ? read_counter() : 0;
+        st = prime_unpack(read_exact, &r, (size_t)len, data, size);
+        if (stats)
+            stats->unpack_ms = counter_ms(read_counter() - start - r.read_ticks);
+#endif
+    } else {
+        char *buf = malloc((size_t)len + 1);
+        st = buf ? read_exact(&r, buf, (size_t)len) : PRIME_E_NOMEM;
+        if (st == PRIME_OK) {
+            buf[len] = '\0';
+            *data = buf;
+            *size = (size_t)len;
+        } else {
             free(buf);
-            goto out;
         }
-        done += chunk;
     }
-    buf[fsize] = '\0';
-    *data = buf;
-    *size = (size_t)fsize;
-    st = PRIME_OK;
-out:
-    f->Close(f);
+    if (stats)
+        stats->read_ms = counter_ms(r.read_ticks);
+    r.file->Close(r.file);
     return st;
+}
+
+prime_status_t prime_uefi_read_file(const char *path, void **data, size_t *size)
+{
+    return read_whole(path, data, size, NULL, false);
+}
+
+prime_status_t prime_uefi_read_asset(const char *path, void **data, size_t *size,
+                                     prime_asset_stats_t *stats)
+{
+    if (stats)
+        memset(stats, 0, sizeof(*stats));
+#ifdef PRIME_COMPRESS_ASSETS
+    /* Keep configuration, user dictionaries and documents on the raw path.
+     * Only a missing sibling permits fallback, never a broken frame. */
+    size_t n = strlen(path);
+    char name[512];
+    if (n <= sizeof(name) - sizeof(".zst") &&
+        ((!strncmp(path, "dict/", 5) && n > 10 && !strcmp(path + n - 5, ".dict")) ||
+         !strcmp(path, "fonts/unifont.bin") || !strcmp(path, "fonts/unifont_jp.bin"))) {
+        memcpy(name, path, n);
+        memcpy(name + n, ".zst", sizeof(".zst"));
+        prime_status_t st = read_whole(name, data, size, stats, true);
+        if (st != PRIME_E_NOT_FOUND)
+            return st;
+    }
+#endif
+    return read_whole(path, data, size, stats, false);
 }
 
 void prime_uefi_free_file(void *data)

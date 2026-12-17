@@ -27,6 +27,7 @@ extern int g_failures, g_checks;
         }                                                                              \
     } while (0)
 
+void test_unpack(void);
 void test_dict(void);
 void test_ime(void);
 void test_phonetic(void);

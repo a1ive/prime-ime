@@ -44,7 +44,7 @@ static void host_free(void *user, void *ptr)
 static prime_status_t host_read(void *user, const char *path, void **data, size_t *size)
 {
     (void)user;
-    return prime_platform_read_file(path, data, size);
+    return prime_platform_read_asset(path, data, size);
 }
 
 static void host_free_file(void *user, void *data)

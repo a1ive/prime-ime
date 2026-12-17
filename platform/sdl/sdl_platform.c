@@ -109,6 +109,11 @@ static bool path_missing(const char *path)
 #endif
 }
 
+prime_status_t prime_platform_read_asset(const char *path, void **data, size_t *size)
+{
+    return prime_platform_read_file(path, data, size);
+}
+
 prime_status_t prime_platform_read_file(const char *path, void **data, size_t *size)
 {
     char full[2048];

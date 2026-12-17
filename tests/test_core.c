@@ -1037,6 +1037,7 @@ int main(void)
     RUN(test_utf16);
     RUN(test_setup);
     RUN(test_unifont);
+    RUN(test_unpack);
     RUN(test_dict);
     RUN(test_ime);
     RUN(test_phonetic);

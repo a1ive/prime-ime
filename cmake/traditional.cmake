@@ -21,13 +21,13 @@ if(EXISTS "${_cj}/cangjie5.dict.yaml" AND EXISTS "${_essay_tc}")
     COMMENT "dictgen: cangjie5.tsv"
     VERBATIM)
   add_custom_command(
-    OUTPUT "${PRIME_STAGE_DIR}/dict/cangjie5.dict"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_STAGE_DIR}/dict"
-    COMMAND "${PRIME_DICTTOOL}" build -k table -o "${PRIME_STAGE_DIR}/dict/cangjie5.dict" "${_tsv}"
+    OUTPUT "${PRIME_ASSET_DIR}/dict/cangjie5.dict"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_ASSET_DIR}/dict"
+    COMMAND "${PRIME_DICTTOOL}" build -k table -o "${PRIME_ASSET_DIR}/dict/cangjie5.dict" "${_tsv}"
     DEPENDS "${_tsv}" ${PRIME_DICTTOOL_DEP}
     COMMENT "dicttool: cangjie5.dict"
     VERBATIM)
-  list(APPEND _dict_outputs "${PRIME_STAGE_DIR}/dict/cangjie5.dict")
+  list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/cangjie5.dict")
   list(APPEND _dict_stage_files
     "methods/cangjie5.ini|${CMAKE_SOURCE_DIR}/methods/cangjie/cangjie5.ini"
     "licenses/rime-cangjie-LGPL-3.0.txt|${_cj}/LICENSE"
@@ -54,13 +54,13 @@ if(EXISTS "${_qk}/quick5.dict.yaml" AND EXISTS "${_cj}/cangjie5.base.dict.yaml" 
     COMMENT "dictgen: quick5.tsv"
     VERBATIM)
   add_custom_command(
-    OUTPUT "${PRIME_STAGE_DIR}/dict/quick5.dict"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_STAGE_DIR}/dict"
-    COMMAND "${PRIME_DICTTOOL}" build -k table -o "${PRIME_STAGE_DIR}/dict/quick5.dict" "${_tsv}"
+    OUTPUT "${PRIME_ASSET_DIR}/dict/quick5.dict"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_ASSET_DIR}/dict"
+    COMMAND "${PRIME_DICTTOOL}" build -k table -o "${PRIME_ASSET_DIR}/dict/quick5.dict" "${_tsv}"
     DEPENDS "${_tsv}" ${PRIME_DICTTOOL_DEP}
     COMMENT "dicttool: quick5.dict"
     VERBATIM)
-  list(APPEND _dict_outputs "${PRIME_STAGE_DIR}/dict/quick5.dict")
+  list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/quick5.dict")
   list(APPEND _dict_stage_files
     "methods/quick5.ini|${CMAKE_SOURCE_DIR}/methods/cangjie/quick5.ini"
     "licenses/rime-quick-LGPL-3.0.txt|${_qk}/LICENSE"
@@ -91,13 +91,13 @@ if(EXISTS "${_yue}/jyut6ping3.dict.yaml" AND EXISTS "${_yue}/essay-cantonese.txt
     COMMENT "dictgen: jyutping.tsv"
     VERBATIM)
   add_custom_command(
-    OUTPUT "${PRIME_STAGE_DIR}/dict/jyutping.dict"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_STAGE_DIR}/dict"
-    COMMAND "${PRIME_DICTTOOL}" build -k phonetic -o "${PRIME_STAGE_DIR}/dict/jyutping.dict" "${_tsv}"
+    OUTPUT "${PRIME_ASSET_DIR}/dict/jyutping.dict"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_ASSET_DIR}/dict"
+    COMMAND "${PRIME_DICTTOOL}" build -k phonetic -o "${PRIME_ASSET_DIR}/dict/jyutping.dict" "${_tsv}"
     DEPENDS "${_tsv}" ${PRIME_DICTTOOL_DEP}
     COMMENT "dicttool: jyutping.dict"
     VERBATIM)
-  list(APPEND _dict_outputs "${PRIME_STAGE_DIR}/dict/jyutping.dict")
+  list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/jyutping.dict")
   list(APPEND _dict_stage_files
     "methods/jyutping.ini|${CMAKE_SOURCE_DIR}/methods/jyutping/jyutping.ini"
     "licenses/rime-cantonese-ODbL-1.0.txt|${_yue}/LICENSE-ODbL"
@@ -124,13 +124,13 @@ if(EXISTS "${_luna_tc}" AND EXISTS "${_essay_tc}")
     COMMENT "dictgen: bopomofo.tsv"
     VERBATIM)
   add_custom_command(
-    OUTPUT "${PRIME_STAGE_DIR}/dict/bopomofo.dict"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_STAGE_DIR}/dict"
-    COMMAND "${PRIME_DICTTOOL}" build -k phonetic -o "${PRIME_STAGE_DIR}/dict/bopomofo.dict" "${_tsv}"
+    OUTPUT "${PRIME_ASSET_DIR}/dict/bopomofo.dict"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_ASSET_DIR}/dict"
+    COMMAND "${PRIME_DICTTOOL}" build -k phonetic -o "${PRIME_ASSET_DIR}/dict/bopomofo.dict" "${_tsv}"
     DEPENDS "${_tsv}" ${PRIME_DICTTOOL_DEP}
     COMMENT "dicttool: bopomofo.dict"
     VERBATIM)
-  list(APPEND _dict_outputs "${PRIME_STAGE_DIR}/dict/bopomofo.dict")
+  list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/bopomofo.dict")
   list(APPEND _dict_stage_files
     "methods/bopomofo.ini|${CMAKE_SOURCE_DIR}/methods/bopomofo/bopomofo.ini"
     "licenses/rime-luna-pinyin-LGPL-3.0.txt|${PRIME_RIME_LUNA_DIR}/LICENSE"

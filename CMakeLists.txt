@@ -20,6 +20,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(DEFINED PRIME_UEFI_ARCH)
   set(PRIME_UEFI ON)
   set(PRIME_PLATFORM uefi)
+  # Generic/Clang can leave the Release flags empty for Windows ABI targets.
+  # Optimize all firmware targets while keeping assertions enabled.
+  add_compile_options($<$<CONFIG:Release>:-O2> $<$<CONFIG:Release>:-UNDEBUG>)
+
   # The Generic platform leaves the depfile flags empty for clang on a
   # Windows host while Ninja still expects a GCC-style depfile, so header
   # changes did not rebuild dependent objects (stale struct layouts).
@@ -39,6 +43,7 @@ endif()
 # PrimeTsf.dll (plan.md §7.4); the x86 / ARM64 ones take the data files from
 # the x64 build.
 if(PRIME_UEFI)
+  option(PRIME_COMPRESS_ASSETS "Stage Zstd dictionaries and Unifont for UEFI" ON)
   set(PRIME_DESKTOP OFF)
   set(PRIME_WINDOWS_IME OFF)
   set(PRIME_BUILD_DATA ON)
@@ -87,6 +92,11 @@ set_property(CACHE PRIME_PINYIN_VOCABULARY PROPERTY STRINGS essay essay-simp)
 set(PRIME_DEPLOY_DIR "${CMAKE_SOURCE_DIR}/qemu/uefi" CACHE PATH "ESP root used by the 'deploy' target (UEFI builds)")
 
 set(PRIME_STAGE_DIR "${CMAKE_BINARY_DIR}/stage")
+set(PRIME_ASSET_DIR "${PRIME_STAGE_DIR}")
+set(PRIME_ZSTD_DIR "${PRIME_DEPS_DIR}/zstd" CACHE PATH "Zstandard source tree")
+if(PRIME_UEFI AND PRIME_COMPRESS_ASSETS)
+  set(PRIME_ASSET_DIR "${CMAKE_BINARY_DIR}/raw")
+endif()
 
 function(prime_warnings target)
   target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wall -Wextra
@@ -175,6 +185,13 @@ if(PRIME_UEFI)
   target_include_directories(prime_uefi_base PUBLIC platform/uefi)
   target_link_libraries(prime_uefi_base PUBLIC prime prime_efi_headers prime_libc)
   prime_warnings(prime_uefi_base)
+  if(PRIME_COMPRESS_ASSETS)
+    include(cmake/zstd.cmake)
+    target_sources(prime_uefi_base PRIVATE platform/common/prime_unpack.c)
+    target_include_directories(prime_uefi_base PRIVATE platform/common)
+    target_compile_definitions(prime_uefi_base PRIVATE PRIME_COMPRESS_ASSETS)
+    target_link_libraries(prime_uefi_base PRIVATE prime_zstd)
+  endif()
   target_compile_definitions(prime_protocol PRIVATE PRIME_CLIENT_UEFI)
   target_link_libraries(prime_protocol PUBLIC prime_uefi_base)
 endif()
@@ -187,18 +204,25 @@ if(PRIME_UEFI)
   include(ExternalProject)
   set(PRIME_HOST_C_COMPILER "clang" CACHE STRING "Host C compiler for build tools")
   set(_host_dir "${CMAKE_BINARY_DIR}/host-tools")
+  set(_host_suffix "")
   if(CMAKE_HOST_WIN32)
-    set(PRIME_DICTTOOL "${_host_dir}/dicttool.exe")
-  else()
-    set(PRIME_DICTTOOL "${_host_dir}/dicttool")
+    set(_host_suffix ".exe")
+  endif()
+  set(PRIME_DICTTOOL "${_host_dir}/dicttool${_host_suffix}")
+  set(_host_outputs "${PRIME_DICTTOOL}")
+  set(_pack_args -DPRIME_COMPRESS_ASSETS=${PRIME_COMPRESS_ASSETS})
+  if(PRIME_COMPRESS_ASSETS)
+    set(PRIME_PACK "${_host_dir}/prime_pack${_host_suffix}")
+    list(APPEND _host_outputs "${PRIME_PACK}")
+    list(APPEND _pack_args "-DPRIME_ZSTD_DIR:PATH=${PRIME_ZSTD_DIR}")
   endif()
   ExternalProject_Add(dicttool_host
     SOURCE_DIR "${CMAKE_SOURCE_DIR}/tools/dicttool"
     BINARY_DIR "${_host_dir}"
-    CMAKE_ARGS -DCMAKE_C_COMPILER=${PRIME_HOST_C_COMPILER} -DCMAKE_BUILD_TYPE=Release
+    CMAKE_ARGS -DCMAKE_C_COMPILER=${PRIME_HOST_C_COMPILER} -DCMAKE_BUILD_TYPE=Release ${_pack_args}
     INSTALL_COMMAND ""
     BUILD_ALWAYS ON
-    BUILD_BYPRODUCTS "${PRIME_DICTTOOL}"
+    BUILD_BYPRODUCTS ${_host_outputs}
     USES_TERMINAL_BUILD ON)
   # Target plus file dependency: dictionaries are rebuilt when dicttool
   # (and thus possibly the format) changes.
@@ -305,16 +329,16 @@ set(_fontgen "${CMAKE_SOURCE_DIR}/tools/fontgen/fontgen.py")
 set(_uf_info "GNU Unifont ${_uf_v}, converted by PRIME fontgen. License: SIL Open Font License 1.1 (licenses/Unifont-OFL-1.1.txt).")
 
 add_custom_command(
-  OUTPUT "${PRIME_STAGE_DIR}/fonts/unifont.bin"
-  COMMAND Python3::Interpreter -I "${_fontgen}" -o "${PRIME_STAGE_DIR}/fonts/unifont.bin"
+  OUTPUT "${PRIME_ASSET_DIR}/fonts/unifont.bin"
+  COMMAND Python3::Interpreter -I "${_fontgen}" -o "${PRIME_ASSET_DIR}/fonts/unifont.bin"
           "${_uf_base}" "${_uf_upper}" --combining "${_uf_comb}"
           --info "${_uf_info} Variant: unifont + unifont_upper."
   DEPENDS "${_fontgen}" "${_uf_base}" "${_uf_upper}" "${_uf_comb}"
   COMMENT "fontgen: unifont.bin"
   VERBATIM)
 add_custom_command(
-  OUTPUT "${PRIME_STAGE_DIR}/fonts/unifont_jp.bin"
-  COMMAND Python3::Interpreter -I "${_fontgen}" -o "${PRIME_STAGE_DIR}/fonts/unifont_jp.bin"
+  OUTPUT "${PRIME_ASSET_DIR}/fonts/unifont_jp.bin"
+  COMMAND Python3::Interpreter -I "${_fontgen}" -o "${PRIME_ASSET_DIR}/fonts/unifont_jp.bin"
           "${_uf_upper}" "${_uf_jp}" --combining "${_uf_comb}"
           --info "${_uf_info} Variant: unifont_jp + unifont_upper."
   DEPENDS "${_fontgen}" "${_uf_jp}" "${_uf_upper}" "${_uf_comb}"
@@ -336,13 +360,13 @@ if(EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
     COMMENT "dictgen: wubi86.tsv"
     VERBATIM)
   add_custom_command(
-    OUTPUT "${PRIME_STAGE_DIR}/dict/wubi86.dict"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_STAGE_DIR}/dict"
-    COMMAND "${PRIME_DICTTOOL}" build -k table -o "${PRIME_STAGE_DIR}/dict/wubi86.dict" "${_tsv}"
+    OUTPUT "${PRIME_ASSET_DIR}/dict/wubi86.dict"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_ASSET_DIR}/dict"
+    COMMAND "${PRIME_DICTTOOL}" build -k table -o "${PRIME_ASSET_DIR}/dict/wubi86.dict" "${_tsv}"
     DEPENDS "${_tsv}" ${PRIME_DICTTOOL_DEP}
     COMMENT "dicttool: wubi86.dict"
     VERBATIM)
-  list(APPEND _dict_outputs "${PRIME_STAGE_DIR}/dict/wubi86.dict")
+  list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/wubi86.dict")
   list(APPEND _dict_stage_files
     "methods/wubi86.ini|${CMAKE_SOURCE_DIR}/methods/wubi/wubi86.ini"
     "licenses/rime-wubi-LGPL-3.0.txt|${PRIME_RIME_WUBI_DIR}/LICENSE")
@@ -379,13 +403,13 @@ if(EXISTS "${_luna}" AND EXISTS "${_essay}" AND EXISTS "${_t2s}/TSCharacters.txt
     COMMENT "dictgen: pinyin.tsv"
     VERBATIM)
   add_custom_command(
-    OUTPUT "${PRIME_STAGE_DIR}/dict/pinyin.dict"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_STAGE_DIR}/dict"
-    COMMAND "${PRIME_DICTTOOL}" build -k phonetic -o "${PRIME_STAGE_DIR}/dict/pinyin.dict" "${_tsv}"
+    OUTPUT "${PRIME_ASSET_DIR}/dict/pinyin.dict"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_ASSET_DIR}/dict"
+    COMMAND "${PRIME_DICTTOOL}" build -k phonetic -o "${PRIME_ASSET_DIR}/dict/pinyin.dict" "${_tsv}"
     DEPENDS "${_tsv}" ${PRIME_DICTTOOL_DEP}
     COMMENT "dicttool: pinyin.dict"
     VERBATIM)
-  list(APPEND _dict_outputs "${PRIME_STAGE_DIR}/dict/pinyin.dict")
+  list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/pinyin.dict")
   list(APPEND _dict_stage_files
     "methods/pinyin.ini|${CMAKE_SOURCE_DIR}/methods/pinyin/pinyin.ini"
     "licenses/rime-luna-pinyin-LGPL-3.0.txt|${PRIME_RIME_LUNA_DIR}/LICENSE"
@@ -438,8 +462,41 @@ endif()
 # Methods sharing upstream data list the same license file.
 list(REMOVE_DUPLICATES _stage_files)
 
-set(_stage_outputs "${PRIME_STAGE_DIR}/fonts/unifont.bin" "${PRIME_STAGE_DIR}/fonts/unifont_jp.bin"
+set(_stage_outputs "${PRIME_ASSET_DIR}/fonts/unifont.bin" "${PRIME_ASSET_DIR}/fonts/unifont_jp.bin"
   ${_dict_outputs})
+if(PRIME_UEFI)
+  # Retire just the opposite representation of these generated resources
+  # when reconfiguring a build or deploying over an older ESP.
+  set(_assets ${_stage_outputs})
+  set(_stage_outputs)
+  set(_obsolete)
+  if(PRIME_COMPRESS_ASSETS)
+    list(APPEND _stage_files "licenses/Zstd-BSD-3-Clause.txt|${PRIME_ZSTD_DIR}/LICENSE")
+  endif()
+  foreach(_raw IN LISTS _assets)
+    file(RELATIVE_PATH _rel "${PRIME_ASSET_DIR}" "${_raw}")
+    if(PRIME_COMPRESS_ASSETS)
+      set(_dst "${PRIME_STAGE_DIR}/${_rel}.zst")
+      get_filename_component(_dir "${_dst}" DIRECTORY)
+      add_custom_command(OUTPUT "${_dst}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_dir}"
+        COMMAND "${PRIME_PACK}" "${_raw}" "${_dst}"
+        DEPENDS "${_raw}" dicttool_host "${PRIME_PACK}" VERBATIM)
+      list(APPEND _stage_outputs "${_dst}")
+      list(APPEND _obsolete "${_rel}")
+    else()
+      list(APPEND _stage_outputs "${_raw}")
+      list(APPEND _obsolete "${_rel}.zst")
+    endif()
+  endforeach()
+  if(NOT PRIME_COMPRESS_ASSETS)
+    list(APPEND _obsolete "licenses/Zstd-BSD-3-Clause.txt")
+  endif()
+  set(_stage_old ${_obsolete})
+  list(TRANSFORM _stage_old PREPEND "${PRIME_STAGE_DIR}/")
+  list(TRANSFORM _obsolete PREPEND "${PRIME_DEPLOY_DIR}/EFI/PRIME/")
+  set(_cleanup COMMAND ${CMAKE_COMMAND} -E rm -f ${_stage_old})
+endif()
 foreach(_entry IN LISTS _stage_files)
   string(REPLACE "|" ";" _pair "${_entry}")
   list(GET _pair 0 _dst)
@@ -451,7 +508,7 @@ foreach(_entry IN LISTS _stage_files)
     VERBATIM)
   list(APPEND _stage_outputs "${PRIME_STAGE_DIR}/${_dst}")
 endforeach()
-add_custom_target(prime_data ALL DEPENDS ${_stage_outputs})
+add_custom_target(prime_data ALL ${_cleanup} DEPENDS ${_stage_outputs})
 endif() # PRIME_BUILD_DATA
 
 # ---------------------------------------------------------- applications
@@ -495,6 +552,7 @@ if(PRIME_UEFI)
   add_custom_target(deploy
     COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_DEPLOY_DIR}/EFI/PRIME"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${PRIME_STAGE_DIR}" "${PRIME_DEPLOY_DIR}/EFI/PRIME"
+    COMMAND ${CMAKE_COMMAND} -E rm -f ${_obsolete}
     DEPENDS keyinspect notepad prime_dxe prime_test prime_data
     COMMENT "Deploying to ${PRIME_DEPLOY_DIR}/EFI/PRIME"
     VERBATIM)
@@ -542,7 +600,11 @@ if(PRIME_DESKTOP)
   target_compile_definitions(test_core PRIVATE
     PRIME_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     PRIME_STAGE_DIR="${PRIME_STAGE_DIR}")
-  target_sources(test_core PRIVATE widgets/font/prime_unifont.c)
+  include(cmake/zstd.cmake)
+  target_sources(test_core PRIVATE widgets/font/prime_unifont.c tests/test_unpack.c
+    platform/common/prime_unpack.c)
+  target_include_directories(test_core PRIVATE platform/common)
+  target_link_libraries(test_core PRIVATE prime_zstd)
   target_link_libraries(test_core PRIVATE prime prime_protocol prime_dictbuild prime_md)
   # setjmp/longjmp use the MS x64 ABI, which a Windows x64 host shares.
   if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")

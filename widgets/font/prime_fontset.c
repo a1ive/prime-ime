@@ -171,7 +171,7 @@ static bool load_unifont(prime_fontset_t *s, const prime_font_config_t *cfg)
         void *data;
         size_t size;
         prime_unifont_data_t check;
-        prime_status_t st = prime_platform_read_file(files[i], &data, &size);
+        prime_status_t st = prime_platform_read_asset(files[i], &data, &size);
         if (st != PRIME_OK) {
             if (i == n - 1 || st != PRIME_E_NOT_FOUND)
                 prime_platform_log("%s: cannot read", files[i]);

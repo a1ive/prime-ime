@@ -116,6 +116,8 @@ scripts/tsf.ps1 install              # assemble build/package/PRIME and install 
 
 Each build writes a `build/<preset>/stage/` directory laid out like `EFI\PRIME\`. With the tools on `PATH`, the presets also work directly (`cmake --preset uefi-x64`, `cmake --build --preset uefi-x64`, `ctest --preset sdl`).
 
+UEFI builds pack static dictionaries and both Unifont files with Zstd by default. Keep the logical paths in the INI files unchanged. The loader looks for `dict/*.dict.zst` and `fonts/unifont*.bin.zst` first and tries the original file only if the compressed file is absent. Replace old copies when updating a USB drive. User dictionaries, the streamed TTC, SDL and Windows TSF data stay uncompressed.
+
 Testing:
 
 - `tools/qemu/qemu_smoke.py` boots a stage directory in QEMU/OVMF without a window, sends keys and takes screenshots; it needs QEMU and OVMF in `qemu/` (see [plan.md §5.4](plan.md)).
@@ -139,6 +141,7 @@ PRIME builds on these projects:
 | [MD4C](https://github.com/mity/md4c) | Markdown parser | MIT |
 | [FreeType](https://freetype.org/) | Outline font rendering | FTL |
 | [SDL](https://libsdl.org/) | Desktop backend | zlib |
+| [Zstandard](https://github.com/facebook/zstd) | UEFI asset compression and decompression | BSD-3-Clause |
 | [EDK2](https://github.com/tianocore/edk2) | UEFI headers | BSD-2-Clause-Patent |
 | [GNU Unifont](https://unifoundry.com/unifont/) | Bitmap font | OFL-1.1 (chosen from GPL-2.0+ with font exception / OFL-1.1) |
 | [Noto Sans CJK](https://github.com/notofonts/noto-cjk) | Regional CJK glyphs (optional) | OFL-1.1 |

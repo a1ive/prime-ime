@@ -49,6 +49,8 @@ uint32_t prime_platform_ticks_ms(void);
  * in *size). Free it with prime_platform_free_file().
  */
 prime_status_t prime_platform_read_file(const char *path, void **data, size_t *size);
+/* Like read_file, resolving packaged static resources on UEFI. */
+prime_status_t prime_platform_read_asset(const char *path, void **data, size_t *size);
 void prime_platform_free_file(void *data);
 
 /*

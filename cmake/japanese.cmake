@@ -30,12 +30,12 @@ foreach(_profile full lite reference)
     set(_output "${_jp}/reference.dict")
   elseif(_profile STREQUAL "lite")
     set(_vocab "${_jp}/lite.tsv")
-    set(_output "${PRIME_STAGE_DIR}/dict/japanese-lite.dict")
+    set(_output "${PRIME_ASSET_DIR}/dict/japanese-lite.dict")
   else()
-    set(_output "${PRIME_STAGE_DIR}/dict/japanese.dict")
+    set(_output "${PRIME_ASSET_DIR}/dict/japanese.dict")
   endif()
   add_custom_command(OUTPUT "${_output}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_STAGE_DIR}/dict"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PRIME_ASSET_DIR}/dict"
     COMMAND "${PRIME_DICTTOOL}" build -k japanese ${_quantize} --grammar "${_jp}/penalties" "${_jp}/reference"
             "${_jp}/boundaries" "${_jp}/romaji" "${_jp}/halfwidth" -o "${_output}" "${_vocab}"
     DEPENDS ${_inputs} ${PRIME_DICTTOOL_DEP} VERBATIM)

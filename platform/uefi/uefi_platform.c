@@ -65,6 +65,11 @@ uint32_t prime_platform_ticks_ms(void)
     return prime_uefi_ticks_ms();
 }
 
+prime_status_t prime_platform_read_asset(const char *path, void **data, size_t *size)
+{
+    return prime_uefi_read_asset(path, data, size, NULL);
+}
+
 prime_status_t prime_platform_read_file(const char *path, void **data, size_t *size)
 {
     return prime_uefi_read_file(path, data, size);

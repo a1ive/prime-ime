@@ -25,6 +25,13 @@ bool prime_uefi_has_files(void);
  * or to the volume root with a leading separator (prime_platform.h).
  */
 prime_status_t prime_uefi_read_file(const char *path, void **data, size_t *size);
+/* Sequential reads of shipped dictionaries and bitmap fonts only. */
+typedef struct prime_asset_stats {
+    uint32_t reads, bytes, read_ms, unpack_ms;
+} prime_asset_stats_t;
+
+prime_status_t prime_uefi_read_asset(const char *path, void **data, size_t *size,
+                                     prime_asset_stats_t *stats);
 void prime_uefi_free_file(void *data);
 /* Random access (prime_platform_file_open): an open file and its size. */
 prime_status_t prime_uefi_open_file(const char *path, EFI_FILE_PROTOCOL **file, uint64_t *size);
