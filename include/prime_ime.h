@@ -105,6 +105,18 @@ prime_status_t prime_engine_load_method(prime_engine_t *engine, const char *id);
  */
 prime_status_t prime_engine_open_method(prime_engine_t *engine, uint32_t index);
 
+/* Same operation with an optional monotonic clock. Times are zero for
+ * cached methods. Validation excludes CRC; initialization includes INI
+ * options and any learning data loaded after validation. */
+typedef struct prime_method_profile {
+    uint32_t (*ticks_ms)(void);
+    uint32_t crc_ms, validate_ms, init_ms;
+    bool crc_checked;
+} prime_method_profile_t;
+
+prime_status_t prime_engine_open_method_profiled(prime_engine_t *engine, uint32_t index,
+                                                 prime_method_profile_t *profile);
+
 /*
  * Add a method from INI text already in memory. If dict is not NULL it is
  * used instead of the [method] dictionary file; it must stay valid until

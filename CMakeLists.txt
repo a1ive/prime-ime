@@ -542,7 +542,8 @@ if(PRIME_UEFI)
   add_dependencies(prime_dxe prime_data)
 
   # PrimeTest.efi: protocol, unload and learning checks in firmware (text only).
-  add_executable(prime_test apps/primetest/primetest.c)
+  add_executable(prime_test apps/primetest/primetest.c widgets/font/prime_unifont.c)
+  target_include_directories(prime_test PRIVATE widgets/font)
   target_link_libraries(prime_test PRIVATE prime_protocol prime_uefi_base prime_libc)
   prime_warnings(prime_test)
   set_target_properties(prime_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PRIME_STAGE_DIR}"

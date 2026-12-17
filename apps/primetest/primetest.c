@@ -6,6 +6,7 @@
  *
  *   PrimeTest.efi          connect like an application (locate the protocol
  *                          or load PrimeDxe.efi), protocol and unload checks
+ *   PrimeTest.efi bench    profile configured methods and both bitmap fonts
  *   PrimeTest.efi learn    then learn a pick, unload the driver (saving the
  *                          user dictionary), load it again and check the pick
  *
@@ -21,6 +22,7 @@
 #include "prime.h"
 #include "prime_client.h"
 #include "prime_protocol.h"
+#include "prime_unifont.h"
 #include "uefi_base.h"
 
 static EFI_HANDLE g_image;
@@ -284,6 +286,69 @@ static void run(bool learn)
     T(p->DestroyContext(p, a) == EFI_SUCCESS);
 }
 
+/* Use a fresh engine per method. No resident cache, learning or writes.
+ * Keep console output outside timed sections, even on a slow serial link. */
+static void report(const char *name, prime_status_t st, const prime_asset_stats_t *io,
+                   const prime_method_profile_t *p, uint32_t total)
+{
+    if (st != PRIME_OK) {
+        printf("FAIL %s: %d\n", name, (int)st);
+        g_fail++;
+        return;
+    }
+    printf("%s %u B / %u reads  total=%u ms\n", name, io->bytes, io->reads, total);
+    printf("  read=%u unpack=%u ", io->read_ms, io->unpack_ms);
+    if (p->crc_checked)
+        printf("crc=%u ", p->crc_ms);
+    printf("validate=%u init=%u ms\n", p->validate_ms, p->init_ms);
+    g_pass++;
+}
+
+static void bench(void)
+{
+    prime_asset_stats_t io;
+    prime_host_t host = { &io, h_alloc, h_free, h_read, h_free_file, h_log };
+    prime_engine_t *list;
+    if (!T(g_ini && prime_engine_create(&host, &list) == PRIME_OK))
+        return;
+    T(prime_engine_load_config(list, g_ini, g_ini_size) == PRIME_OK);
+    uint32_t count = prime_engine_method_count(list);
+    T(count > 0);
+    for (uint32_t i = 0; i < count; i++) {
+        prime_method_info_t info;
+        prime_engine_method_info(list, i, &info);
+        prime_engine_t *e;
+        prime_status_t st = prime_engine_create(&host, &e);
+        if (st == PRIME_OK)
+            st = prime_engine_load_method(e, info.id);
+        prime_method_profile_t p = { prime_uefi_ticks_ms };
+        memset(&io, 0, sizeof(io));
+        uint32_t start = prime_uefi_ticks_ms();
+        if (st == PRIME_OK)
+            st = prime_engine_open_method_profiled(e, 0, &p);
+        report(info.id, st, &io, &p, prime_uefi_ticks_ms() - start);
+        prime_engine_destroy(e);
+    }
+    prime_engine_destroy(list);
+
+    const char *fonts[] = { "fonts/unifont.bin", "fonts/unifont_jp.bin" };
+    for (size_t i = 0; i < sizeof(fonts) / sizeof(fonts[0]); i++) {
+        prime_method_profile_t p = { 0 };
+        prime_unifont_data_t font;
+        void *data;
+        size_t size;
+        uint32_t start = prime_uefi_ticks_ms();
+        prime_status_t st = prime_uefi_read_asset(fonts[i], &data, &size, &io);
+        uint32_t loaded = prime_uefi_ticks_ms();
+        if (st == PRIME_OK)
+            st = prime_unifont_open(&font, data, size);
+        uint32_t end = prime_uefi_ticks_ms();
+        p.validate_ms = end - loaded;
+        report(fonts[i], st, &io, &p, end - start);
+        prime_uefi_free_file(data);
+    }
+}
+
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     g_image = image;
@@ -296,19 +361,27 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     if (prime_uefi_read_file("prime.ini", &g_ini, &g_ini_size) != PRIME_OK)
         g_ini = NULL;
 
-    /* "PrimeTest.efi learn" (the Shell passes the whole command line). */
-    bool learn = false;
+    /* The Shell passes the whole command line, possibly with a full path. */
+    bool learn = false, profile = false;
     EFI_LOADED_IMAGE_PROTOCOL *li = NULL;
     if (g_bs->HandleProtocol(image, &guid_loaded_image, (VOID **)&li) == EFI_SUCCESS && li &&
         li->LoadOptions) {
         const CHAR16 *s = li->LoadOptions;
         size_t n = li->LoadOptionsSize / sizeof(CHAR16);
-        for (size_t i = 0; i + 5 <= n && !learn; i++)
-            learn = s[i] == L'l' && s[i + 1] == L'e' && s[i + 2] == L'a' && s[i + 3] == L'r' &&
-                    s[i + 4] == L'n';
+        for (size_t i = 0; i + 5 <= n && !learn && !profile; i++) {
+            if ((i && s[i - 1] != L' ' && s[i - 1] != L'\t') ||
+                (i + 5 < n && s[i + 5] && s[i + 5] != L' ' && s[i + 5] != L'\t'))
+                continue;
+            learn = !memcmp(s + i, L"learn", 5 * sizeof(CHAR16));
+            profile = !memcmp(s + i, L"bench", 5 * sizeof(CHAR16));
+        }
     }
-    printf("PrimeTest %s (%s)\n", PRIME_VERSION_STRING, learn ? "learn" : "protocol");
-    run(learn);
+    printf("PrimeTest %s (%s)\n", PRIME_VERSION_STRING,
+           profile ? "bench" : learn ? "learn" : "protocol");
+    if (profile)
+        bench();
+    else
+        run(learn);
     printf("PrimeTest: %d passed, %d failed\n", g_pass, g_fail);
     if (g_ini)
         prime_uefi_free_file(g_ini);

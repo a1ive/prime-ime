@@ -705,6 +705,12 @@ static void check_atomic(prime_engine_t *e, const prime_keymap_t *km, const char
     }
 }
 
+static uint32_t profile_tick(void)
+{
+    static uint32_t ticks = UINT32_MAX - 2;
+    return ticks++;
+}
+
 void test_ime(void)
 {
     int allocs = 0;
@@ -959,6 +965,17 @@ void test_ime(void)
         CHECK(prime_engine_destroy(e) == PRIME_OK);
         free(edict);
     }
+
+    /* CRC, validation and initialization are disjoint even across timer wrap. */
+    prime_method_profile_t profile = { profile_tick };
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    CHECK(prime_engine_load_method(e, "t") == PRIME_OK);
+    CHECK(prime_engine_open_method_profiled(e, 0, &profile) == PRIME_OK);
+    CHECK(profile.crc_checked && profile.crc_ms == 1 && profile.validate_ms == 2 &&
+          profile.init_ms == 1);
+    CHECK(prime_engine_open_method_profiled(e, 0, &profile) == PRIME_OK);
+    CHECK(!profile.crc_checked && !profile.crc_ms && !profile.validate_ms && !profile.init_ms);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
 
     /* An unopened method is released without its engine finalizer. */
     CHECK(prime_engine_create(&host, &e) == PRIME_OK);

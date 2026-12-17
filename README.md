@@ -118,6 +118,8 @@ Each build writes a `build/<preset>/stage/` directory laid out like `EFI\PRIME\`
 
 UEFI builds pack static dictionaries and both Unifont files with Zstd by default. Keep the logical paths in the INI files unchanged. The loader looks for `dict/*.dict.zst` and `fonts/unifont*.bin.zst` first and tries the original file only if the compressed file is absent. Replace old copies when updating a USB drive. User dictionaries, the streamed TTC, SDL and Windows TSF data stay uncompressed.
 
+To measure a USB drive, run `PrimeTest.efi bench` from the UEFI Shell. It opens each configured method in a fresh engine with CRC enabled and learning off, then checks both bitmap fonts. Each result gives bytes and firmware read calls, time in Read, unpacking (including buffer allocation), dictionary CRC, format validation, method initialization and total elapsed milliseconds including file open and close. It bypasses PrimeDxe but cannot flush firmware caches. For a comparison on the same device, replace the compressed files with their counterparts from `build/<preset>/raw/` and reboot. To build without the decoder, configure with `cmake --preset uefi-x64 -DPRIME_COMPRESS_ASSETS=OFF` and rebuild. Use `ON` to restore the default.
+
 Testing:
 
 - `tools/qemu/qemu_smoke.py` boots a stage directory in QEMU/OVMF without a window, sends keys and takes screenshots; it needs QEMU and OVMF in `qemu/` (see [plan.md §5.4](plan.md)).

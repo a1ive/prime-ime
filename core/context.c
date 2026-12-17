@@ -221,15 +221,13 @@ static bool method_ini_cb(void *user, prime_span_t section, prime_span_t key, pr
 
 /* Open the dictionary, initialize the engine and apply its INI options. */
 static prime_status_t method_open(prime_method_t *m, const char *ini, size_t len,
-                                  const void *dict, size_t dict_size)
+                                  const void *dict, size_t dict_size, prime_method_profile_t *profile)
 {
     prime_engine_t *e = m->engine;
     uint32_t flags = e->verify_checksum ? PRIME_DICT_OPEN_VERIFY_CHECKSUM : 0;
     prime_status_t st;
 
-    if (dict) {
-        st = prime_dict_open(&m->dict, dict, dict_size, flags);
-    } else if (m->dict_path[0]) {
+    if (!dict && m->dict_path[0]) {
         void *data = NULL;
         size_t size = 0;
         st = e->host.read_file ? e->host.read_file(e->host.user, m->dict_path, &data, &size)
@@ -239,9 +237,19 @@ static prime_status_t method_open(prime_method_t *m, const char *ini, size_t len
             return st;
         }
         m->dict_file = data;
-        st = prime_dict_open(&m->dict, data, size, flags);
+        dict = data;
+        dict_size = size;
+    }
+    uint32_t start = profile ? profile->ticks_ms() : 0;
+    if (dict || m->dict_path[0]) {
+        st = prime_dict_open_profiled(&m->dict, dict, dict_size, flags, profile);
     } else {
         st = m->cls->needs_dict ? PRIME_E_NOT_FOUND : PRIME_OK;
+    }
+    if (profile) {
+        uint32_t now = profile->ticks_ms();
+        profile->validate_ms = now - start - profile->crc_ms;
+        start = now;
     }
     m->has_dict = st == PRIME_OK && (dict || m->dict_path[0]);
     if (st != PRIME_OK) {
@@ -267,6 +275,8 @@ static prime_status_t method_open(prime_method_t *m, const char *ini, size_t len
         prime_log(e, m->id, ": ignored an invalid option", NULL);
     if (e->learning)
         prime_user_load(m);
+    if (profile)
+        profile->init_ms = profile->ticks_ms() - start;
     return PRIME_OK;
 }
 
@@ -341,7 +351,7 @@ static prime_status_t add_method(prime_engine_t *e, const char *ini, size_t len,
         memcpy(m->ini, ini, len);
         m->ini_len = len;
     } else {
-        st = method_open(m, ini, len, dict, dict_size);
+        st = method_open(m, ini, len, dict, dict_size, NULL);
         if (st != PRIME_OK) {
             method_free(e, m);
             return st;
@@ -398,12 +408,24 @@ prime_status_t prime_engine_load_method(prime_engine_t *e, const char *id)
 
 prime_status_t prime_engine_open_method(prime_engine_t *e, uint32_t index)
 {
+    return prime_engine_open_method_profiled(e, index, NULL);
+}
+
+prime_status_t prime_engine_open_method_profiled(prime_engine_t *e, uint32_t index,
+                                                 prime_method_profile_t *profile)
+{
+    if (profile) {
+        profile->crc_ms = profile->validate_ms = profile->init_ms = 0;
+        profile->crc_checked = false;
+        if (!profile->ticks_ms)
+            profile = NULL;
+    }
     if (index >= e->method_count)
         return PRIME_E_NOT_FOUND;
     prime_method_t *m = e->methods[index];
     if (m->ready || m->error != PRIME_OK)
         return m->error;
-    prime_status_t st = method_open(m, m->ini, m->ini_len, NULL, 0);
+    prime_status_t st = method_open(m, m->ini, m->ini_len, NULL, 0, profile);
     if (st == PRIME_E_NOMEM)
         return st; /* may succeed later */
     m->error = st;

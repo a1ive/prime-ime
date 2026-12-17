@@ -24,6 +24,9 @@
 
 typedef struct prime_method prime_method_t;
 
+prime_status_t prime_dict_open_profiled(prime_dict_t *d, const void *data, size_t size,
+                                        unsigned flags, prime_method_profile_t *profile);
+
 /* Growable byte buffer allocated through the host. */
 typedef struct prime_buf {
     char *data;

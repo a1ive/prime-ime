@@ -106,6 +106,12 @@ static bool check_syllables(const char *s, size_t size, uint32_t count)
 
 prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, unsigned flags)
 {
+    return prime_dict_open_profiled(d, data, size, flags, NULL);
+}
+
+prime_status_t prime_dict_open_profiled(prime_dict_t *d, const void *data, size_t size,
+                                        unsigned flags, prime_method_profile_t *profile)
+{
     const uint8_t *p = data;
     const prime_dict_header_t *h = data;
 
@@ -134,9 +140,14 @@ prime_status_t prime_dict_open(prime_dict_t *d, const void *data, size_t size, u
     if (flags & PRIME_DICT_OPEN_VERIFY_CHECKSUM) {
         static const uint8_t zero[4];
         size_t off = offsetof(prime_dict_header_t, checksum);
+        uint32_t start = profile ? profile->ticks_ms() : 0;
         uint32_t crc = prime_crc32(0, p, off);
         crc = prime_crc32(crc, zero, 4);
         crc = prime_crc32(crc, p + off + 4, size - off - 4);
+        if (profile) {
+            profile->crc_ms = profile->ticks_ms() - start;
+            profile->crc_checked = true;
+        }
         if (crc != h->checksum)
             return PRIME_E_FORMAT;
     }
