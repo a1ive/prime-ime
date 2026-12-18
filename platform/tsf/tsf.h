@@ -127,6 +127,8 @@ struct CandidateList {
 
 class TextService;
 class FinishSession;
+class CandidateElement;
+enum class CandidateCommand { Highlight, Finalize, Abort };
 
 class CandidateWindow final {
 public:
@@ -134,6 +136,7 @@ public:
     ~CandidateWindow();
     void Show(const CandidateList &list, const RECT &anchor, bool vertical);
     void Hide();
+    bool Visible() const { return hwnd_ && IsWindowVisible(hwnd_); }
     HWND EnsureWindow();
     static void UnregisterClass();
 
@@ -224,7 +227,7 @@ public:
     STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr *) override { return S_OK; }
     STDMETHODIMP OnSetFocus(ITfDocumentMgr *focus, ITfDocumentMgr *prev) override;
     STDMETHODIMP OnPushContext(ITfContext *) override { return S_OK; }
-    STDMETHODIMP OnPopContext(ITfContext *) override { return S_OK; }
+    STDMETHODIMP OnPopContext(ITfContext *pic) override;
 
     /* ITfKeyEventSink */
     STDMETHODIMP OnSetFocus(BOOL foreground) override;
@@ -263,6 +266,11 @@ public:
 
 private:
     ~TextService();
+    friend class CandidateElement;
+    void PublishCandidates(ITfContext *pic, const CandidateList &list, const RECT *anchor);
+    void EndCandidates();
+    bool HostPage(prime_candidate_page_t *page);
+    HRESULT CandidateAction(CandidateElement *source, UINT index, CandidateCommand command);
 
     bool ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp);
     bool ProcessKeyUp(ITfContext *pic, WPARAM wp, LPARAM lp);
@@ -314,6 +322,10 @@ private:
     Engine *engine_ = nullptr;
     prime_context_t *ctx_ = nullptr;
     CandidateWindow *cand_ = nullptr;
+    CandidateElement *element_ = nullptr;
+    bool ui_only_ = false;
+    bool thread_blurred_ = false;
+    bool candidates_stale_ = false;
     LangBarButton *langbar_ = nullptr;
 
     /* Key event bookkeeping (see OnTestKeyDown). */

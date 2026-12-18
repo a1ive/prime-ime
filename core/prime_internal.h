@@ -232,6 +232,7 @@ struct prime_context {
     prime_cand_t *cands;
     uint32_t cand_count, cand_cap;
     uint32_t highlight;
+    const prime_candidate_page_t *host_page; /* borrowed for one key */
     prime_segment_t seg[PRIME_MAX_SEGMENTS];
     uint32_t seg_count;
     uint32_t cursor;
@@ -313,6 +314,8 @@ uint32_t prime_ctx_user_prefixes(const prime_context_t *c, const char *s, size_t
 void prime_ctx_set_highlight(prime_context_t *c, int64_t index);
 /* Highlight the first candidate of the previous / next page. */
 void prime_ctx_page(prime_context_t *c, int dir);
+uint32_t prime_ctx_page_target(const prime_context_t *c, int dir);
+uint32_t prime_ctx_page_digit(const prime_context_t *c, uint32_t digit);
 /* Clear preedit, segments and candidates. */
 void prime_ctx_clear(prime_context_t *c);
 

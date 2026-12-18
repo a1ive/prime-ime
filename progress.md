@@ -139,7 +139,8 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 |---|---|
 | DLL | `platform/tsf/`：x64 约 300 KB，只导入 kernel32、user32、gdi32、advapi32、ole32、oleaut32（加 ntdll）；五个 profile：zh-CN（拼音、五笔）、zh-TW（注音、倉頡）、zh-HK（粤拼、倉頡、速成）、ja-JP、ko-KR |
 | 按键 | `platform/win32/win32_key_translate.c`；韩语 profile 下 VK 0x15 / 0x19 译为 Hangul / Hanja |
-| 激活 | 识别 `ActivateEx` 和 `GetActiveFlags` 的标志，记录控制台和沉浸模式，拒绝安全模式、仅 UIElement 和无 COM 激活。完整安全桌面支持已移出目标 |
+| 激活 | 识别 `ActivateEx` 和 `GetActiveFlags` 的标志，支持仅 UIElement 激活，记录控制台和沉浸模式，拒绝安全模式和无 COM 激活。完整安全桌面支持已移出目标 |
+| UILess | 注册 `TIPCAP_UIELEMENTENABLED`。通过 `ITfUIElementMgr` 协商候选窗的显示，宿主可读取完整候选、自定义分页、移动高亮、确认和取消。仅 UIElement 线程不添加语言栏按钮 |
 | 输入模式 | 注册 `TIPCAP_INPUTMODECOMPARTMENT`。`OPENCLOSE`、`INPUTMODE_CONVERSION` 与 Core 双向同步开关和标点，日语开启时发布 `NATIVE \| FULLSHAPE \| ROMAN` |
 | 用户词典 | `[windows] learning = false` 默认关闭。启用后 `platform/tsf/user_store.cpp` 按方法独占锁文件，Core 以磁盘最新版本重放未保存记录。按文件变化刷新，写失败保留增量，不依赖服务进程 |
 | 隐私 | `platform/tsf/privacy.cpp` 检查当前输入范围和密码控件。隐私 context 不查用户词典、不学习。AppContainer、低完整性及提权进程禁用个性化 |
@@ -154,10 +155,12 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 
 学习验证（Windows 11 x64）：`tsf_learning` 在临时目录中用两个 TSF 宿主加载 DLL，验证默认关闭、普通与隐私范围切换、同词并发计数、重新加载、锁冲突、替换失败重试、删除与损坏文件保护。独立解析文件检查 CRC、使用次数和次序。另用 Release x64 和 x86 两个进程混合验证。安装后在经典记事本中按默认配置连续输入 `shi3`、`shi1`，得到「事是」，未生成用户词典目录。测试宿主主动提供输入范围，真实应用若未标记隐私字段，PRIME 无法保证识别。文件未加密，停用学习不会删除已有词典。
 
+UILess 验证（Windows 11 x64）：`tsf_uiless` 使用系统线程管理器和测试宿主的 `ITfUIElementSink`，分别测试普通线程和仅 UIElement 线程。覆盖无光标位置、隐藏和恢复自绘、非等长分页、拼音分段选词、日语确认、取消、失焦、回调中停用和过期接口。安装后用 x64 和 x86 宿主分别复测，两个架构的 `GetProfile` 均报告五个 profile 支持 `TF_IPP_CAPS_UIELEMENTENABLED`。经典记事本走 PRIME 自绘路径，输入 `shi` 后翻到第二页按 `3`，保存并读回「石」。
+
 未完成：
 
-- 繁体、香港、日语 profile 和 32 位应用尚缺实际输入验证。ARM64、浏览器、UWP、控制台、Windows 7 / 8.1 / WinPE 未实测。
-- 没有 UILess。
+- 繁体、香港、日语 profile 和 32 位应用尚缺第三方应用中的实际输入验证。ARM64、浏览器、UWP、控制台、Windows 7 / 8.1 / WinPE 未实测。
+- 尚未在第三方全屏游戏中验证 UILess。
 - 应用自己终止组字时，文档保留显示的 preedit。托盘右键菜单在点击外部时可能不立即关闭。
 - Word 打开文档时把 OPENCLOSE 设为关闭，并按文档语言自动切换键盘。
 - Windows 8.1 上候选窗度量退回系统 DPI；`ToUnicodeEx` 的 flag 4 在 Windows 10 1607 之前被忽略，死键布局下会消耗死键状态。

@@ -181,10 +181,12 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *tm, TfClientId tid, DWORD fla
         SUCCEEDED(ex->GetActiveFlags(&active)))
         flags |= active;
     /* Decline unsupported modes before logging, opening files or adding UI. */
-    if (flags & (TF_TMF_SECUREMODE | TF_TMF_UIELEMENTENABLEDONLY | TF_TMF_COMLESS))
+    if (flags & (TF_TMF_SECUREMODE | TF_TMF_COMLESS))
         return E_NOTIMPL;
-    Log("ActivateEx flags=%08lx%s%s", flags, (flags & TF_TMF_CONSOLE) ? " console" : "",
-        (flags & TF_TMF_IMMERSIVEMODE) ? " immersive" : "");
+    ui_only_ = (flags & TF_TMF_UIELEMENTENABLEDONLY) != 0;
+    thread_blurred_ = false;
+    Log("ActivateEx flags=%08lx%s%s%s", flags, (flags & TF_TMF_CONSOLE) ? " console" : "",
+        (flags & TF_TMF_IMMERSIVEMODE) ? " immersive" : "", ui_only_ ? " UIElement" : "");
     thread_mgr_ = tm;
     thread_mgr_->AddRef();
     client_id_ = tid;
@@ -216,7 +218,8 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *tm, TfClientId tid, DWORD fla
             cat->RegisterGUID(kAttrGuid[i], &attr_atom_[i]);
 
     cand_ = new (std::nothrow) CandidateWindow(this);
-    langbar_ = new (std::nothrow) LangBarButton(this);
+    if (!ui_only_)
+        langbar_ = new (std::nothrow) LangBarButton(this);
     Ref<ITfLangBarItemMgr> lbm;
     if (langbar_ && SUCCEEDED(tm->QueryInterface(IID_ITfLangBarItemMgr, lbm.put_void())))
         lbm->AddItem(langbar_);
@@ -245,6 +248,7 @@ STDMETHODIMP TextService::Deactivate()
     }
     deactivating_ = true;
     deactivate_pending_ = false;
+    EndCandidates();
     FinishComposition(false);
     DestroyContext();
     ReleaseFinishes();
@@ -423,7 +427,7 @@ void TextService::GetUiState(UiState *ui)
 
 void TextService::ShowMethodMenu(POINT pt)
 {
-    if (!ctx_ || !cand_)
+    if (!ctx_ || !cand_ || ui_only_)
         return;
     HWND owner = cand_->EnsureWindow();
     HMENU menu = CreatePopupMenu();
@@ -478,13 +482,13 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr *, ITfDocumentMgr *)
      * LVGL front end does when its target changes. */
     FinishComposition(true);
     SaveUsers(engine_);
-    if (cand_)
-        cand_->Hide();
+    EndCandidates();
     return S_OK;
 }
 
 STDMETHODIMP TextService::OnSetThreadFocus()
 {
+    thread_blurred_ = false;
     Ref<ITfContext> pic;
     if (FocusContext(pic))
         RetryFinishes(pic.get());
@@ -494,9 +498,9 @@ STDMETHODIMP TextService::OnSetThreadFocus()
 
 STDMETHODIMP TextService::OnKillThreadFocus()
 {
+    thread_blurred_ = true;
     SaveUsers(engine_);
-    if (cand_)
-        cand_->Hide();
+    EndCandidates();
     return S_OK;
 }
 
@@ -573,7 +577,9 @@ bool TextService::ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp)
             return false;
         /* On error the context is unchanged and the key must not reach the
          * application (prime_ime.h). */
-        if (prime_context_process_key(ctx_, &ev, &r) != PRIME_OK)
+        prime_candidate_page_t page;
+        if (prime_context_process_key_paged(ctx_, &ev, HostPage(&page) ? &page : nullptr, &r)
+            != PRIME_OK)
             return true;
     }
     if (ev.action == PRIME_ACTION_IME_TOGGLE || ev.action == PRIME_ACTION_METHOD_NEXT)

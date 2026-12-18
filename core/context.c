@@ -695,6 +695,19 @@ static uint32_t next_method(prime_context_t *c)
 prime_status_t prime_context_process_key(prime_context_t *c, const prime_key_event_t *ev,
                                          uint32_t *result)
 {
+    return prime_context_process_key_paged(c, ev, NULL, result);
+}
+
+prime_status_t prime_context_process_key_paged(prime_context_t *c, const prime_key_event_t *ev,
+                                               const prime_candidate_page_t *page, uint32_t *result)
+{
+    if (page && (page->start > c->highlight || c->highlight >= page->end ||
+                 page->end > c->cand_count ||
+                 (page->start ? page->previous >= page->start : page->previous != 0))) {
+        if (result)
+            *result = 0;
+        return PRIME_E_INVALID;
+    }
     uint32_t ch = prime_key_event_char(ev);
     uint32_t r = 0;
 
@@ -726,7 +739,9 @@ prime_status_t prime_context_process_key(prime_context_t *c, const prime_key_eve
         c->last_char = ch;
         return end_call(c, 0, result);
     }
+    c->host_page = page;
     r = c->method->cls->process_key(c, ev, ch);
+    c->host_page = NULL;
     track_last_char(c, r, ch);
     return end_call(c, r, result);
 }

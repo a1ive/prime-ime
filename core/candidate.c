@@ -149,14 +149,30 @@ void prime_ctx_set_highlight(prime_context_t *c, int64_t index)
         c->highlight = (uint32_t)index;
 }
 
+/* An out-of-range target means there is no such page or digit. */
+uint32_t prime_ctx_page_target(const prime_context_t *c, int dir)
+{
+    const prime_candidate_page_t *p = c->host_page;
+    if (p)
+        return dir > 0 ? p->end : (p->start ? p->previous : c->cand_count);
+    uint32_t ps = c->method ? c->method->page_size : 5;
+    uint32_t start = c->highlight - c->highlight % ps;
+    return dir > 0 ? start + ps : (start ? start - ps : c->cand_count);
+}
+
+uint32_t prime_ctx_page_digit(const prime_context_t *c, uint32_t digit)
+{
+    const prime_candidate_page_t *p = c->host_page;
+    uint32_t ps = c->method->page_size;
+    uint32_t start = p ? p->start : c->highlight - c->highlight % ps;
+    return digit < (p ? p->end - start : ps) ? start + digit : c->cand_count;
+}
+
 void prime_ctx_page(prime_context_t *c, int dir)
 {
-    uint32_t ps = c->method ? c->method->page_size : 5;
-    int64_t start = (int64_t)(c->highlight - c->highlight % ps);
-    int64_t to = start + (int64_t)dir * ps;
-    if (to < 0 || to >= (int64_t)c->cand_count)
-        return; /* first / last page */
-    c->highlight = (uint32_t)to;
+    uint32_t to = prime_ctx_page_target(c, dir);
+    if (to < c->cand_count)
+        c->highlight = to;
 }
 
 void prime_ctx_clear(prime_context_t *c)

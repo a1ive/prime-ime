@@ -1102,9 +1102,8 @@ static uint32_t ph_process_key(prime_context_t *c, const prime_key_event_t *ev, 
     case PRIME_ACTION_SELECT_8:
     case PRIME_ACTION_SELECT_9: {
         uint32_t n = act - PRIME_ACTION_SELECT_1;
-        uint32_t ps = c->method->page_size;
-        uint32_t index = c->highlight - c->highlight % ps + n;
-        if (n < ps && index < c->cand_count)
+        uint32_t index = prime_ctx_page_digit(c, n);
+        if (index < c->cand_count)
             return ph_select(c, index) | PRIME_RESULT_CONSUMED;
         return PRIME_RESULT_CONSUMED;
     }

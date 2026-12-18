@@ -48,7 +48,8 @@ static int Test(HMODULE dll)
                                          conv.put())));
     CHECK(Set(oc.get(), tid, 0) && Set(conv.get(), tid, 0));
     CHECK(service->ActivateEx(tm.get(), tid, TF_TMAE_SECUREMODE) == E_NOTIMPL);
-    CHECK(service->ActivateEx(tm.get(), tid, TF_TMAE_UIELEMENTENABLEDONLY) == E_NOTIMPL);
+    CHECK(service->ActivateEx(tm.get(), tid, TF_TMAE_UIELEMENTENABLEDONLY | TF_TMAE_SECUREMODE)
+          == E_NOTIMPL);
     CHECK(service->ActivateEx(tm.get(), tid, TF_TMAE_COMLESS) == E_NOTIMPL);
     CHECK(Is(oc.get(), 0) && Is(conv.get(), 0));
     CHECK(SUCCEEDED(service->Activate(tm.get(), tid)));
@@ -91,7 +92,8 @@ static int Test(HMODULE dll)
     CHECK(SUCCEEDED(tm->Deactivate()));
     /* The legacy Activate entry point must respect the thread's flags too. */
     CHECK(SUCCEEDED(tm->ActivateEx(&tid, TF_TMAE_NOACTIVATETIP | TF_TMAE_UIELEMENTENABLEDONLY)));
-    CHECK(service->Activate(tm.get(), tid) == E_NOTIMPL);
+    CHECK(SUCCEEDED(service->Activate(tm.get(), tid)));
+    CHECK(SUCCEEDED(service->Deactivate()));
     CHECK(SUCCEEDED(tm->Deactivate()));
     return 0;
 }

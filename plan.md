@@ -205,7 +205,7 @@ SDL3 提供显示、键盘、鼠标，可直接映射真实的半角/全角、�
 
 **激活与输入模式**
 
-- 合并 `ITfTextInputProcessorEx::ActivateEx` 的参数和 `ITfThreadMgrEx::GetActiveFlags` 的结果。控制台和沉浸模式记入日志。遇到 `SECUREMODE`、`UIELEMENTENABLEDONLY` 或 `COMLESS` 时，在写日志、打开词典和创建界面前拒绝激活。完整安全桌面支持不列入目标，不注册 `TIPCAP_SECUREMODE`。UILess 留待候选列表支持 UIElement 后再启用。
+- 合并 `ITfTextInputProcessorEx::ActivateEx` 的参数和 `ITfThreadMgrEx::GetActiveFlags` 的结果。控制台、沉浸模式和 `UIELEMENTENABLEDONLY` 记入日志。遇到 `SECUREMODE` 或 `COMLESS` 时，在写日志、打开词典和创建界面前拒绝激活。完整安全桌面支持不列入目标，不注册 `TIPCAP_SECUREMODE`。
 - profile 激活时按 `[windows] enabled` 初始化，向线程管理器发布 `KEYBOARD_OPENCLOSE` 和 `KEYBOARD_INPUTMODE_CONVERSION`。之后两者双向同步。开关对应 `NATIVE`，关闭时保留上下文中的标点偏好。具有标点表的方法开启时用 `SYMBOL` 表示使用该表，清除此位选择 ASCII 标点。日语开启时另设 `FULLSHAPE | ROMAN`，F6–F10 仅转换当前组字。
 - 仅接受 `VT_I4` 通知，空值不改变状态。宿主写入转换模式时只应用支持的开关与标点位，回调期间不回写通知来源。下次 PRIME 主动更新时按实际输入模式发布，保留与脚本、宽度及标点无关的位。
 
@@ -221,6 +221,8 @@ SDL3 提供显示、键盘、鼠标，可直接映射真实的半角/全角、�
 - 焦点离开、切换 profile 或停用时按显示的内容提交；组字立即脱离，由单独的 edit session 在原文档中结束。
 - 韩语 profile 把组字音节设为 interim character，否则经 CUAS 的 IMM 程序会在每次更新后结束组字。
 - 候选窗是不抢焦点的 popup（`WS_EX_NOACTIVATE`），GDI 双缓冲，按显示器 DPI 缩放，位置取自 `GetTextExt`。字体用系统 UI 字体，缺字由字体链接处理。
+- [UILess](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview) 使用 `ITfUIElementMgr` 协商显示。普通线程和 `UIELEMENTENABLEDONLY` 线程都先调用 `BeginUIElement`。宿主接管时隐藏候选窗，以 `UpdateUIElement` 通知变化，首次通知包含全部字段。宿主可随时用 `Show` 切换。仅 UIElement 线程不添加语言栏按钮，不打开方法菜单，也不回退到未经协商的候选窗。
+- `ITfCandidateListUIElementBehavior` 提供所属文档、完整候选文本、绝对高亮索引和页首索引。宿主绘制时无需光标坐标。自定义分页在候选文本不变时保留，翻页和数字选词通过 `prime_context_process_key_paged` 使用宿主提供的边界，编码键仍由引擎判定。宿主可移动高亮、确认选词或取消组字。候选消失、失焦、切换 profile 或停用时调用 `EndUIElement`，旧接口无法操作下一次组字。
 
 **词典与内存**
 
@@ -238,7 +240,7 @@ SDL3 提供显示、键盘、鼠标，可直接映射真实的半角/全角、�
 
 **注册与部署**
 
-- `DllRegisterServer` 注册 COM 类（Apartment），每种语言一个 profile（zh-CN、zh-TW、zh-HK、ja-JP、ko-KR），共用一个 CLSID；分类 `GUID_TFCAT_TIP_KEYBOARD`、`TIPCAP_IMMERSIVESUPPORT`、`TIPCAP_SYSTRAYSUPPORT`、`TIPCAP_INPUTMODECOMPARTMENT`、`DISPLAYATTRIBUTEPROVIDER`。
+- `DllRegisterServer` 注册 COM 类（Apartment），每种语言一个 profile（zh-CN、zh-TW、zh-HK、ja-JP、ko-KR），共用一个 CLSID。分类为 `GUID_TFCAT_TIP_KEYBOARD`、`TIPCAP_IMMERSIVESUPPORT`、`TIPCAP_SYSTRAYSUPPORT`、`TIPCAP_INPUTMODECOMPARTMENT`、`TIPCAP_UIELEMENTENABLED`、`DISPLAYATTRIBUTEPROVIDER`。
 - 安装程序 `PrimeSetup.exe`（C + Win32）不依赖 PowerShell：Windows 7 的 PowerShell 2.0 太旧，WinPE 默认没有。安装包与安装目录布局相同（x64 在顶层，x86、ARM64 在 `x86\`、`arm64\`），文件放在 `%ProgramFiles%\PRIME`，用 regsvr32 注册本机架构和 x86 的 DLL。没有变化的文件跳过；正在使用的文件先改名为 `*.old` 再复制，旧文件在重启时删除。
 - WinPE：注册表在内存中，每次启动都要注册，或写入离线 SOFTWARE hive。
 
@@ -328,7 +330,7 @@ licenses/
 | M7 | 倉頡、速成、粤拼、注音；FreeType + Noto Sans CJK 地区字形 | 完成 |
 | M8 | 兼容性与发布：实机固件、键盘与 CPU 架构；Secure Boot 签名说明；发布包 | 未开始 |
 | M9 | 后续扩展：韩文两套式（完成）、韩文汉字、自定义 USB HID 驱动、双拼等方案、Agent 组件、串口文本前端 | 部分完成 |
-| M10 | Windows TSF：① 注册、内嵌 preedit、候选窗、词典映射（完成）；② 全部 profile、x86 / ARM64、Windows 7、PrimeSetup、激活标志和输入模式同步（完成，未全面实测）；③ WinPE 验证、Unifont 候选窗字体；④ 多进程用户词典和隐私控制（完成）、UILess（待做） | 进行中 |
+| M10 | Windows TSF：① 注册、内嵌 preedit、候选窗、词典映射（完成）；② 全部 profile、x86 / ARM64、Windows 7、PrimeSetup、激活标志和输入模式同步（完成，未全面实测）；③ WinPE 验证、Unifont 候选窗字体；④ 多进程用户词典、隐私控制和 UILess（完成） | 进行中 |
 
 ## 12. 待验证的技术决策
 

@@ -35,7 +35,7 @@ A small, portable, fully offline input method engine for Chinese, Japanese and K
 
 **Windows**
 
-- `PrimeTsf.dll`, a TSF text service with Chinese (Simplified, Traditional, Hong Kong), Japanese and Korean profiles; inline preedit and a GDI candidate window.
+- `PrimeTsf.dll`, a TSF text service with Chinese (Simplified, Traditional, Hong Kong), Japanese and Korean profiles, inline preedit and a GDI candidate window. Apps using TSF UILess mode can draw the candidate list themselves, set page boundaries and control selection.
 - About 300 KB, only system DLLs, Windows 7 and later (ARM64: Windows 10). Dictionaries are memory-mapped and shared by all processes.
 - `PrimeSetup.exe` installs without PowerShell, so the package also works on Windows 7 and WinPE.
 

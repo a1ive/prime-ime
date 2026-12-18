@@ -54,6 +54,7 @@ zhongguoren2{Backspace}{Backspace}{Backspace}{Backspace} -> | zhong guo | 中国
 # Highlight and paging.
 xian{Down}{Space} -> 线
 nihao{PageDown}{PageUp}1 -> 你好
+shi{PageDown}{PageUp}3 -> 事
 nihao=-1 -> 你好
 
 # Enter commits the input as typed, Esc discards, punctuation commits.

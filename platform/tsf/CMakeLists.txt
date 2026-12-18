@@ -60,6 +60,7 @@ add_library(prime_tsf SHARED
   composition.cpp
   display_attr.cpp
   candidate_window.cpp
+  candidate_element.cpp
   langbar.cpp
   PrimeTsf.def
   prime.rc

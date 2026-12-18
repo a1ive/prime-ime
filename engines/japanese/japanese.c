@@ -214,9 +214,8 @@ static uint32_t process(prime_context_t *c, const prime_key_event_t *ev, uint32_
     }
     if (active && old->count) {
         if (act >= PRIME_ACTION_SELECT_1 && act <= PRIME_ACTION_SELECT_9) {
-            unsigned ps = c->method->page_size, digit = act - PRIME_ACTION_SELECT_1;
-            unsigned index = c->highlight - c->highlight % ps + digit;
-            if (digit < ps && index < c->cand_count)
+            unsigned index = prime_ctx_page_digit(c, act - PRIME_ACTION_SELECT_1);
+            if (index < c->cand_count)
                 return select_candidate(c, index);
             if (c->cand_count)
                 return PRIME_RESULT_CONSUMED;
@@ -230,11 +229,8 @@ static uint32_t process(prime_context_t *c, const prime_key_event_t *ev, uint32_
             if (act == PRIME_ACTION_CANDIDATE_PREV)
                 return select_candidate(c, (h + n - 1) % n);
             if (act == PRIME_ACTION_PAGE_NEXT || act == PRIME_ACTION_PAGE_PREV) {
-                unsigned ps = c->method->page_size;
-                int step = act == PRIME_ACTION_PAGE_NEXT ? (int)ps : -(int)ps;
-                int target = (int)(h - h % ps) + step;
-                return target >= 0 && (unsigned)target < n ? select_candidate(c, (unsigned)target)
-                                                           : PRIME_RESULT_CONSUMED;
+                unsigned target = prime_ctx_page_target(c, act == PRIME_ACTION_PAGE_NEXT ? 1 : -1);
+                return target < n ? select_candidate(c, target) : PRIME_RESULT_CONSUMED;
             }
         }
     }

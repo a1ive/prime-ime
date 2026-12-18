@@ -776,6 +776,26 @@ void test_ime(void)
 
     CHECK_STR(run(ctx, &km, "a "), "工");
     CHECK_STR(run(ctx, &km, "a2"), "戈");
+    /* A host can put two candidates on page one and four on page two.
+     * The host's boundaries apply only to the key that supplied them. */
+    CHECK_STR(run(ctx, &km, "a"), "");
+    prime_candidate_page_t layout = {0, 0, 2};
+    prime_key_event_t event = { .action = PRIME_ACTION_PAGE_NEXT };
+    uint32_t result;
+    CHECK(prime_context_process_key_paged(ctx, &event, &layout, &result) == PRIME_OK);
+    prime_context_get_state(ctx, &st);
+    CHECK(st.highlight == 2 && st.page_size == 3);
+    CHECK(prime_context_process_key_paged(ctx, &event, &layout, &result) == PRIME_E_INVALID);
+    CHECK(!result);
+    layout.start = 2;
+    layout.end = 6;
+    event.action = PRIME_ACTION_SELECT_4;
+    CHECK(prime_context_process_key_paged(ctx, &event, &layout, &result) == PRIME_OK);
+    CHECK(result & PRIME_RESULT_COMMIT);
+    size_t pending;
+    const char *picked = prime_context_peek_commit(ctx, &pending);
+    CHECK(pending == strlen("功") && !memcmp(picked, "功", pending));
+    prime_context_consume_commit(ctx, pending);
     CHECK_STR(run(ctx, &km, "a{Down} "), "戈");
     CHECK_STR(run(ctx, &km, "a{Down}{Down}{Up} "), "戈");
     CHECK_STR(run(ctx, &km, "a="), "");

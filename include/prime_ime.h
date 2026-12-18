@@ -258,6 +258,17 @@ prime_status_t prime_context_set_enabled(prime_context_t *ctx, bool enabled, uin
 prime_status_t prime_context_process_key(prime_context_t *ctx, const prime_key_event_t *ev,
                                          uint32_t *result);
 
+/* A host drawing its own candidates may paginate them differently. Override
+ * just this key's paging and numbered selection, after engine-specific code
+ * keys have been handled. Indices are absolute, end is exclusive. */
+typedef struct prime_candidate_page {
+    uint32_t previous; /* first index of the previous page, 0 on page one */
+    uint32_t start;
+    uint32_t end;
+} prime_candidate_page_t;
+prime_status_t prime_context_process_key_paged(prime_context_t *ctx, const prime_key_event_t *ev,
+                                               const prime_candidate_page_t *page, uint32_t *result);
+
 void prime_context_get_state(const prime_context_t *ctx, prime_state_t *state);
 
 /*

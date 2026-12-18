@@ -276,8 +276,7 @@ bool TextService::FinishComposition(bool keep_context)
     } else {
         f->Release();
     }
-    if (cand_)
-        cand_->Hide();
+    EndCandidates();
     return true;
 }
 
@@ -324,6 +323,49 @@ bool TextService::PrepareUser(ITfContext *pic)
     return true;
 }
 
+STDMETHODIMP TextService::OnPopContext(ITfContext *pic)
+{
+    if (target_ && target_->pic == pic) {
+        FinishComposition(true);
+        EndCandidates();
+    }
+    return S_OK;
+}
+
+HRESULT TextService::CandidateAction(CandidateElement *source, UINT index, CandidateCommand command)
+{
+    if (source != element_ || !target_ || !ctx_ || candidates_stale_ || syncing_ ||
+        retrying_ || deactivating_)
+        return E_UNEXPECTED;
+    if (engine_->learning && command != CandidateCommand::Abort && !PrepareUser(target_->pic))
+        return E_UNEXPECTED;
+    if (source != element_ || candidates_stale_)
+        return E_UNEXPECTED;
+    uint32_t result = 0;
+    prime_status_t status;
+    {
+        CoreGuard g;
+        if (command == CandidateCommand::Abort) {
+            status = prime_context_reset(ctx_, &result);
+        } else if (command == CandidateCommand::Finalize) {
+            status = prime_context_select_candidate(ctx_, index, &result);
+            /* Selecting a Japanese segment only changes the preedit. */
+            if (status == PRIME_OK && PRIMARYLANGID(kProfiles[profile_].lang) == LANG_JAPANESE) {
+                uint32_t commit = 0;
+                status = prime_context_commit(ctx_, &commit);
+                result |= commit;
+            }
+        } else {
+            status = prime_context_highlight_candidate(ctx_, index, &result);
+        }
+    }
+    /* A partial phonetic selection may open a new list for the remainder. */
+    if (command == CandidateCommand::Finalize && status == PRIME_OK)
+        EndCandidates();
+    Apply(result);
+    return status == PRIME_OK ? S_OK : E_FAIL;
+}
+
 void TextService::RequestSync()
 {
     if (!target_ || client_id_ == TF_CLIENTID_NULL || syncing_)
@@ -338,8 +380,10 @@ void TextService::RequestSync()
 
 void TextService::Apply(uint32_t r)
 {
-    if (r & (PRIME_RESULT_COMMIT | PRIME_RESULT_UPDATE | PRIME_RESULT_STATE))
+    if (r & (PRIME_RESULT_COMMIT | PRIME_RESULT_UPDATE | PRIME_RESULT_STATE)) {
+        candidates_stale_ = true;
         RequestSync();
+    }
     if (r & PRIME_RESULT_STATE)
         StateChanged();
     SaveUsers(engine_);
@@ -379,8 +423,7 @@ STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition *
         CoreGuard g;
         prime_context_reset(ctx_, nullptr);
     }
-    if (cand_)
-        cand_->Hide();
+    EndCandidates();
     return S_OK;
 }
 
@@ -571,8 +614,7 @@ HRESULT TextService::SyncDocument(TfEditCookie ec, ITfContext *pic)
     if (preedit.len) {
         if (!composition_ && FAILED(StartComposition(ec, pic))) {
             HeapFree(GetProcessHeap(), 0, cands);
-            if (cand_)
-                cand_->Hide();
+            EndCandidates();
             return S_OK;
         }
         Ref<ITfRange> range;
@@ -609,14 +651,12 @@ HRESULT TextService::SyncDocument(TfEditCookie ec, ITfContext *pic)
         }
     }
 
-    /* 3. Candidates under the composition. */
+    /* 3. Host-rendered lists don't need a caret rectangle. */
     RECT rc;
-    if (cand_) {
-        if (cands->count && composition_ && CompositionRect(ec, pic, &rc))
-            cand_->Show(*cands, rc, engine_ && engine_->vertical);
-        else
-            cand_->Hide();
-    }
+    if (cands->count && composition_ && !thread_blurred_ && !deactivate_pending_)
+        PublishCandidates(pic, *cands, CompositionRect(ec, pic, &rc) ? &rc : nullptr);
+    else
+        EndCandidates();
     HeapFree(GetProcessHeap(), 0, cands);
     return S_OK;
 }
