@@ -1718,6 +1718,13 @@ static void test_user_format(void)
         has_last |= u.v[i]->key_len == 5 && !memcmp(u.v[i]->data, "k4105", 5);
     }
     CHECK(!has_first && has_last);
+    CHECK(prime_user_serialize(e, &u, &data, &size) == PRIME_OK);
+    CHECK(prime_user_parse(e, &v, data, size) == PRIME_OK && v.count == PRIME_USER_MAX_ENTRIES);
+    /* The index allocation may fail without losing the previous dictionary. */
+    fail_after = 1;
+    CHECK(prime_user_parse(e, &v, data, size) == PRIME_E_NOMEM && v.count == u.count);
+    fail_after = -1;
+    prime_free(e, data);
     /* The clock is renumbered before it overflows; use order is kept. */
     prime_user_free(e, &u);
     u.state = PRIME_USER_READY;
@@ -1760,6 +1767,75 @@ static void *build_japanese_test(size_t *size)
     return data;
 }
 
+static void test_shared_user(const prime_host_t *host, const prime_keymap_t *km,
+                             const void *dict, size_t dsize)
+{
+    prime_engine_t *a, *b;
+    prime_context_t *x, *y, *secret;
+    CHECK(prime_engine_create(host, &a) == PRIME_OK);
+    CHECK(prime_engine_create(host, &b) == PRIME_OK);
+    CHECK(prime_engine_enable_shared_user(a) == PRIME_OK);
+    CHECK(prime_engine_enable_shared_user(b) == PRIME_OK);
+    CHECK(prime_engine_add_method(a, S(test_method_ini), dict, dsize) == PRIME_OK);
+    CHECK(prime_engine_add_method(b, S(test_method_ini), dict, dsize) == PRIME_OK);
+    CHECK(prime_context_create(a, &x) == PRIME_OK);
+    CHECK(prime_context_create(b, &y) == PRIME_OK);
+    CHECK(prime_context_create(a, &secret) == PRIME_OK);
+    prime_context_set_enabled(x, true, NULL);
+    prime_context_set_enabled(y, true, NULL);
+    prime_context_set_enabled(secret, true, NULL);
+    prime_context_set_private(secret, true);
+    CHECK_STR(run(x, km, "a2"), "戈");
+    CHECK_STR(run(y, km, "a2"), "戈");
+    run(secret, km, "a");
+    CHECK_STR(page(secret), "工 戈 式~a");
+    prime_context_set_private(secret, false); /* still composing privately */
+    t_select(secret, 1);
+    CHECK(a->methods[0]->user.clock == 1);
+    prime_context_set_private(secret, false);
+    run(secret, km, "a");
+    CHECK_STR(page(secret), "戈 工 式~a");
+
+    const void *one, *two;
+    size_t n1, n2;
+    CHECK(prime_engine_save_user(a, 0, true) == PRIME_E_UNSUPPORTED);
+    CHECK(prime_engine_merge_user(a, 0, NULL, 0, &one, &n1) == PRIME_OK && one);
+    CHECK(prime_engine_clear_user(a, 0) == PRIME_E_BUSY);
+    CHECK(prime_engine_merge_user(a, 0, NULL, 0, &two, &n2) == PRIME_E_BUSY);
+    /* A second pick arrives while the host is writing the first image. */
+    CHECK_STR(run(x, km, "a2"), "工");
+    CHECK(prime_engine_merge_user(b, 0, one, n1 - 1, &two, &n2) == PRIME_E_FORMAT);
+    fail_after = 0;
+    CHECK(prime_engine_merge_user(b, 0, one, n1, &two, &n2) == PRIME_E_NOMEM);
+    fail_after = -1;
+    CHECK(b->methods[0]->user.clock == 1 && prime_engine_method_dirty(b, 0));
+    CHECK(prime_engine_merge_user(b, 0, one, n1, &two, &n2) == PRIME_OK && two);
+    prime_engine_finish_user(b, 0, false);
+    CHECK(prime_engine_user_dirty(b));
+    CHECK(prime_engine_merge_user(b, 0, one, n1, &two, &n2) == PRIME_OK && two);
+    CHECK(b->methods[0]->user.clock == 2 && b->methods[0]->user.v[0]->uses == 2);
+    prime_engine_finish_user(a, 0, true);
+    CHECK(prime_engine_method_dirty(a, 0));
+    CHECK(prime_engine_merge_user(a, 0, two, n2, &one, &n1) == PRIME_OK && one);
+    prime_engine_finish_user(b, 0, true);
+    CHECK(prime_engine_merge_user(b, 0, one, n1, &two, &n2) == PRIME_OK && !two);
+    prime_engine_finish_user(a, 0, true);
+    CHECK(!prime_engine_user_dirty(a) && !prime_engine_user_dirty(b));
+    CHECK(b->methods[0]->user.clock == 3 && b->methods[0]->user.v[0]->uses == 2);
+    run(y, km, "a");
+    CHECK_STR(page(y), "工 戈 式~a");
+    CHECK_STR(run(y, km, "a2"), "戈");
+    CHECK(prime_engine_merge_user(b, 0, NULL, 0, &two, &n2) == PRIME_OK && !two);
+    CHECK(!prime_engine_user_dirty(b) && !b->methods[0]->user.count);
+    CHECK(prime_engine_clear_user(a, 0) == PRIME_OK);
+    CHECK(prime_engine_merge_user(a, 0, NULL, 0, &one, &n1) == PRIME_OK && one);
+    prime_engine_finish_user(a, 0, true);
+    prime_context_destroy(secret);
+    prime_context_destroy(x);
+    prime_context_destroy(y);
+    CHECK(prime_engine_destroy(a) == PRIME_OK && prime_engine_destroy(b) == PRIME_OK);
+}
+
 void test_learning(void)
 {
     test_user_format();
@@ -1775,6 +1851,7 @@ void test_learning(void)
 
     prime_keymap_load_default(&km, "sdl");
     fs_clear();
+    test_shared_user(&host, &km, tdict, tsize);
     g_fs_writes = 0;
     CHECK(prime_engine_create(&host, &e) == PRIME_OK);
     CHECK(!prime_engine_learning(e));

@@ -723,6 +723,11 @@ static bool win32_key(uint32_t vk, uint32_t text, bool extended, const uint8_t *
 
 static void test_win32_input_mode(void)
 {
+    CHECK(!prime_win32_private_scope(0) && !prime_win32_private_scope(57));
+    CHECK(prime_win32_private_scope(31) && prime_win32_private_scope(61));
+    CHECK(!prime_win32_private_scope(62) && !prime_win32_private_scope(67));
+    for (int i = 63; i <= 66; i++)
+        CHECK(prime_win32_private_scope(i));
     prime_state_t st = {0};
     st.has_punct = true;
     const uint32_t other = 0x80000080u;

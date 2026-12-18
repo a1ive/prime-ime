@@ -112,6 +112,10 @@ Use `arm64\PrimeSetup.exe` on ARM64 and `x86\PrimeSetup.exe` on 32-bit Windows. 
 
 Reinstalling skips unchanged files; files in use are renamed to `*.old` and deleted at the next restart. Set `PRIME_TSF_LOG=<file>` to log to a file.
 
+**Windows learning is off by default.** To enable it, set `learning = true` in the `[windows]` section of the installed `prime.ini` and restart applications that use PRIME. The separate `[ime]` setting does not enable Windows learning. Desktop applications under your account share selections by input method without a background service. Input codes, chosen words and phrases are stored **unencrypted** in `%LOCALAPPDATA%\PRIME\user\<id>.dict`.
+
+PRIME suppresses personalization for recognized password, PIN and private fields, and when the scope query fails. Apps can omit privacy hints, so leave learning off if you cannot rely on an app to identify sensitive fields. AppContainer, low-integrity and elevated processes use only static dictionaries. To erase learned data, turn learning off, close applications using PRIME and remove the corresponding dictionary files from the user directory. Disabling learning or uninstalling PRIME leaves existing user files in place.
+
 ### Desktop (SDL3)
 
 `build/sdl/stage/notepad.exe [--size 1280x800] [--zoom 2] [FILE]` and `keyinspect.exe` run the UEFI applications on Windows (Linux is untested). They do not use the system input method, so PRIME sees raw keys as in firmware.

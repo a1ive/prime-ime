@@ -54,6 +54,8 @@ endfunction()
 add_library(prime_tsf SHARED
   dll.cpp
   engine.cpp
+  user_store.cpp
+  privacy.cpp
   text_service.cpp
   composition.cpp
   display_attr.cpp

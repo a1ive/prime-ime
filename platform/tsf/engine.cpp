@@ -177,6 +177,7 @@ struct Config {
     int profile;
     char methods[256];
     bool enabled;
+    bool learning;
     bool ascii_punct;
     bool shift_toggle;
     int vertical; /* -1: by language */
@@ -217,6 +218,8 @@ static bool ConfigCb(void *user, prime_span_t section, prime_span_t key, prime_s
             CopySpan(c->methods, sizeof(c->methods), value);
         else if (prime_span_eq(key, "enabled") && SpanBool(value, &b))
             c->enabled = b;
+        else if (prime_span_eq(key, "learning") && SpanBool(value, &b))
+            c->learning = b;
         else if (prime_span_eq(key, "shift_toggle") && SpanBool(value, &b))
             c->shift_toggle = b;
         else if (prime_span_eq(key, "candidate_layout"))
@@ -271,13 +274,15 @@ static Engine *CreateEngine(int profile)
         HostFree(nullptr, e);
         return nullptr;
     }
-    /* Learning stays off: every process has its own engine (plan.md §7.4).
-     * Checksums are verified when installing, not in every process. */
+    /* Static dictionaries stay read-only. User files have a separate root
+     * and are merged outside the core lock by the Windows front end. */
     char opts[128];
     int n = snprintf(opts, sizeof(opts), "[ime]\nenabled = %s\nascii_punct = %s\n"
-                                         "verify_checksum = false\nlearning = false\n",
+                                         "verify_checksum = false\n",
                      cfg.enabled ? "true" : "false", cfg.ascii_punct ? "true" : "false");
     prime_engine_load_config(e->engine, opts, (size_t)n);
+    e->learning = cfg.learning && InitUserStore(e) &&
+                  prime_engine_enable_shared_user(e->engine) == PRIME_OK;
 
     const char *p = cfg.methods;
     while (*p) {

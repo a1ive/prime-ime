@@ -32,6 +32,7 @@
  * fresh, the engine and its learning are not):
  *
  *   @learning on | off      [ime] learning (in memory: nothing is saved)
+ *   @private on | off       disable learning and personalization per context
  *   @forget                 clear what the method learned
  */
 #include <stdarg.h>
@@ -364,6 +365,7 @@ static int run_cases(harness_t *h, const char *path)
     const char *text = data;
     size_t pos = 0;
     unsigned line = 0, cases = 0, failures = 0;
+    bool private_input = false;
     while (pos < size) {
         const char *l = text + pos;
         const char *nl = memchr(l, '\n', size - pos);
@@ -378,6 +380,10 @@ static int run_cases(harness_t *h, const char *path)
                 prime_engine_set_learning(h->engine, true);
             } else if (eq(l, ll, "@learning off")) {
                 prime_engine_set_learning(h->engine, false);
+            } else if (eq(l, ll, "@private on")) {
+                private_input = true;
+            } else if (eq(l, ll, "@private off")) {
+                private_input = false;
             } else if (eq(l, ll, "@forget")) {
                 prime_engine_clear_user(h->engine, h->method);
             } else {
@@ -412,6 +418,8 @@ static int run_cases(harness_t *h, const char *path)
         trim(&keys, &klen);
 
         prime_context_t *ctx = new_context(h);
+        if (ctx)
+            prime_context_set_private(ctx, private_input);
         editor_t ed = { { 0 }, 0 };
         cases++;
         if (!ctx || !run_keys(h, ctx, keys, klen, &ed, false)) {

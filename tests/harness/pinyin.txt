@@ -91,6 +91,11 @@ xian{Down}{Ctrl+.}? -> 线?
 @learning on
 shi3 -> 事
 shi -> | shi | 事 是 时
+@private on
+shi -> | shi | 是 时 事
+shi2 -> 时
+@private off
+shi -> | shi | 事 是 时
 jiqiren3{Space} -> 极其人
 jiqiren -> | ji qi ren | 极其人 机器人 极其 机器
 # Longer input: the learned phrase leads the words of its length (the

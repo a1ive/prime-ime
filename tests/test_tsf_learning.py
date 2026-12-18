@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Two live TSF hosts sharing an isolated per-user dictionary."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import ctypes
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+
+def entries(path):
+    data = path.read_bytes()
+    magic, version, count, clock, size, crc, reserved = struct.unpack_from("<8s6I", data)
+    assert (magic, version, reserved, size) == (b"PRIMEUSR", 1, 0, len(data) - 32)
+    assert zlib.crc32(data[:24] + data[32:]) == crc
+    pos = 32
+    result = {}
+    for _ in range(count):
+        tick, uses, k, t = struct.unpack_from("<IIBB", data, pos)
+        pos += 10
+        key = data[pos:pos + k].decode()
+        text = data[pos + k:pos + k + t].decode()
+        pos += k + t
+        result[key, text] = (tick, uses)
+    assert pos == len(data) and len(result) == count
+    return clock, result
+
+
+def test(exe, dll, root):
+    home = root / "profile"
+    home.mkdir()
+    users = home / "PRIME" / "user"
+    path = users / "pinyin.dict"
+    for name in ("PrimeTsf.dll", "methods/pinyin.ini", "dict/pinyin.dict"):
+        dest = root / name
+        dest.parent.mkdir(exist_ok=True)
+        shutil.copyfile(dll.parent / name, dest)
+    ini = root / "prime.ini"
+    # The firmware option must not opt Windows in.
+    config = "[ime]\nlearning = true\n[windows]\nzh_CN = pinyin\n"
+    ini.write_text(config, encoding="utf-8")
+
+    @contextmanager
+    def host():
+        env = dict(os.environ, LOCALAPPDATA=str(home), PRIME_TSF_LOG="")
+        with subprocess.Popen([exe, root / "PrimeTsf.dll"], env=env, text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+            def send(keys, scope=0):
+                p.stdin.write(f"{scope} {keys}\n")
+                p.stdin.flush()
+                response = p.stdout.readline().split()
+                assert response, "TSF host exited before reporting document text"
+                return int(response[0]), "".join(chr(int(x, 16)) for x in response[1:])
+            try:
+                yield send
+            finally:
+                p.stdin.close()
+                assert p.wait(timeout=5) == 0
+
+    with host() as send:
+        assert send("SHI3") == (0, "事")
+    assert not users.exists()
+    # The TIP declines personalization in high-integrity processes.
+    if ctypes.windll.shell32.IsUserAnAdmin():
+        return 77
+    ini.write_text(config + "learning = true\n", encoding="utf-8")
+    with host() as send:
+        for scope in (31, 61, 63, 64, 65, 66, -4):
+            queries, text = send("SHI3", scope)
+            assert queries and text.endswith("事")
+        send("SH", 61)
+        assert send("I2")[1].endswith("时")  # finish a private composition
+    assert not users.exists()
+    with host() as a, host() as b:
+        # Both build a candidate list from the same empty snapshot.
+        a("SHI")
+        b("SHI")
+        assert a("3")[1] == "事"
+        assert b("3")[1] == "事"
+        assert entries(path) == (2, {("shi", "事"): (2, 2)})
+        old = path.read_bytes()
+        assert a("SHI1", 61)[1].endswith("是")
+        assert b("SHI2", 31)[1].endswith("时")
+        assert path.read_bytes() == old
+        assert a("SHI1")[1].endswith("事")
+        assert b("SHI2")[1].endswith("是")
+        assert a("SHI1")[1].endswith("是")  # reload at the next composition
+        assert entries(path) == (3, {("shi", "事"): (2, 2), ("shi", "是"): (3, 1)})
+        # Deny replacement, then retry without double counting.
+        old = path.read_bytes()
+        with path.open("rb"):
+            assert a("SHI2")[1].endswith("事")
+            assert path.read_bytes() == old
+        a("SHI1")
+        assert entries(path) == (4, {("shi", "事"): (4, 3), ("shi", "是"): (3, 1)})
+        # Both writers lose the file lock, then retry in parallel.
+        a("SHI")
+        b("SHI")
+        with (users / "pinyin.dict.lock").open("rb"):
+            assert a("2")[1].endswith("是")
+            assert b("2")[1].endswith("是")
+            assert entries(path)[0] == 4
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda send: send("SHI1"), (a, b)))
+        a("SHI1")
+        b("SHI1")
+        assert entries(path) == (6, {("shi", "事"): (4, 3), ("shi", "是"): (6, 3)})
+        path.unlink()
+        assert b("SHI3")[1].endswith("事")
+        assert entries(path) == (1, {("shi", "事"): (1, 1)})
+        path.unlink()
+        assert b("SHI1")[1].endswith("是")
+    assert not path.exists()
+    path.write_bytes(b"damaged")
+    with host() as send:
+        send("SHI3")
+    assert path.read_bytes() == b"damaged"
+    return 0
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=Path(sys.argv[1]).parent) as work:
+        sys.exit(test(Path(sys.argv[1]), Path(sys.argv[2]), Path(work)))

@@ -151,6 +151,21 @@ prime_status_t prime_user_parse(prime_engine_t *e, prime_user_dict_t *u, const v
     prime_status_t st = PRIME_E_FORMAT;
     if (count && !reserve(e, &t, count))
         return PRIME_E_NOMEM;
+    /* A shared dictionary is revalidated at every merge. Index key/text
+     * pairs in a half-full table instead of comparing every pair of entries.
+     * Zero denotes a free slot; indices fit in 16 bits (4096 entries). */
+    uint32_t slots = 1;
+    while (slots < count * 2)
+        slots *= 2;
+    uint16_t *seen = NULL;
+    if (count) {
+        seen = prime_alloc(e, slots * sizeof(*seen));
+        if (!seen) {
+            prime_user_free(e, &t);
+            return PRIME_E_NOMEM;
+        }
+        memset(seen, 0, slots * sizeof(*seen));
+    }
     size_t pos = USER_HEADER;
     for (uint32_t i = 0; i < count; i++) {
         if (size - pos < USER_ENTRY_FIXED)
@@ -163,10 +178,13 @@ prime_status_t prime_user_parse(prime_engine_t *e, prime_user_dict_t *u, const v
         const char *key = (const char *)p + pos, *text = key + klen;
         if (!valid_utf8(key, klen) || !valid_utf8(text, tlen))
             goto fail;
-        for (uint32_t k = 0; k < t.count; k++) {
-            if (same(t.v[k], key, klen, text, tlen))
+        uint32_t slot = prime_crc32(0, p + pos - 2, 2 + klen + tlen) & (slots - 1);
+        while (seen[slot]) {
+            if (same(t.v[seen[slot] - 1], key, klen, text, tlen))
                 goto fail;
+            slot = (slot + 1) & (slots - 1);
         }
+        seen[slot] = (uint16_t)(i + 1);
         prime_user_entry_t *x = entry_new(e, key, klen, text, tlen);
         if (!x) {
             st = PRIME_E_NOMEM;
@@ -181,10 +199,12 @@ prime_status_t prime_user_parse(prime_engine_t *e, prime_user_dict_t *u, const v
         goto fail;
     t.clock = clock;
     t.state = PRIME_USER_READY;
+    prime_free(e, seen);
     prime_user_free(e, u);
     *u = t;
     return PRIME_OK;
 fail:
+    prime_free(e, seen);
     prime_user_free(e, &t);
     return st;
 }
@@ -300,7 +320,8 @@ static void add_hit(prime_user_hit_t *out, uint32_t *n, uint32_t max, const prim
 
 static const prime_user_dict_t *active_user(const prime_context_t *c)
 {
-    if (!c->method || !c->engine->learning || c->method->user.state != PRIME_USER_READY)
+    if (c->private_input || !c->method || !c->engine->learning ||
+        c->method->user.state != PRIME_USER_READY)
         return NULL;
     return &c->method->user;
 }
@@ -338,6 +359,12 @@ uint32_t prime_ctx_user_prefixes(const prime_context_t *c, const char *s, size_t
 bool prime_ctx_learning(const prime_context_t *c)
 {
     return active_user(c) != NULL;
+}
+
+void prime_context_set_private(prime_context_t *c, bool private_input)
+{
+    if (private_input || !c->preedit.len)
+        c->private_input = private_input;
 }
 
 void prime_ctx_learn(prime_context_t *c, const char *key, size_t klen, const char *text1,
@@ -401,7 +428,7 @@ void prime_user_load(prime_method_t *m)
     prime_user_dict_t *u = &m->user;
     if (u->state != PRIME_USER_UNLOADED || !m->ready)
         return;
-    if (!m->engine->host.read_file) {
+    if (m->engine->shared_user || !m->engine->host.read_file) {
         u->state = PRIME_USER_READY;
         return;
     }
@@ -450,6 +477,8 @@ bool prime_engine_user_dirty(const prime_engine_t *e)
 
 prime_status_t prime_engine_save_user(prime_engine_t *e, uint32_t now, bool force)
 {
+    if (e->shared_user)
+        return PRIME_E_UNSUPPORTED;
     if (!prime_engine_user_dirty(e)) {
         e->dirty_seen = false;
         return PRIME_OK;
@@ -510,6 +539,12 @@ prime_status_t prime_engine_clear_user(prime_engine_t *e, uint32_t index)
     if (index >= e->method_count)
         return PRIME_E_NOT_FOUND;
     prime_method_t *m = e->methods[index];
+    if (m->image)
+        return PRIME_E_BUSY;
+    if (e->shared_user) {
+        m->changes.len = 0;
+        m->clear_pending = true;
+    }
     /* Saved as an empty file, also over one that could not be read. */
     prime_user_free(e, &m->user);
     m->user.state = PRIME_USER_READY;
@@ -517,13 +552,103 @@ prime_status_t prime_engine_clear_user(prime_engine_t *e, uint32_t index)
     return PRIME_OK;
 }
 
+prime_status_t prime_engine_enable_shared_user(prime_engine_t *e)
+{
+    if (e->method_count || e->context_count)
+        return PRIME_E_BUSY;
+    e->shared_user = e->learning = true;
+    return PRIME_OK;
+}
+
+bool prime_engine_method_dirty(const prime_engine_t *e, uint32_t index)
+{
+    return index < e->method_count && e->methods[index]->user.dirty;
+}
+
+prime_status_t prime_engine_merge_user(prime_engine_t *e, uint32_t index, const void *file,
+                                       size_t size, const void **image, size_t *image_size)
+{
+    if (!e->shared_user || index >= e->method_count || (!file && size) || !image || !image_size)
+        return PRIME_E_INVALID;
+    *image = NULL;
+    *image_size = 0;
+    prime_method_t *m = e->methods[index];
+    if (m->image)
+        return PRIME_E_BUSY;
+    prime_user_dict_t next = {0};
+    next.state = PRIME_USER_READY;
+    if (file && !m->clear_pending) {
+        prime_status_t st = prime_user_parse(e, &next, file, size);
+        if (st != PRIME_OK)
+            return st;
+    }
+    /* Deleting the file is a privacy reset. Never republish outstanding
+     * picks from the old file after noticing its removal. */
+    if (!file && m->had_file)
+        m->changes.len = 0;
+    for (size_t pos = 0; pos < m->changes.len;) {
+        const char *p = m->changes.data + pos;
+        size_t k = (uint8_t)p[0], t = (uint8_t)p[1];
+        if (!prime_user_learn(e, &next, p + 2, k, p + 2 + k, t)) {
+            prime_user_free(e, &next);
+            return PRIME_E_NOMEM;
+        }
+        pos += 2 + k + t;
+    }
+    next.dirty = m->clear_pending || m->changes.len != 0;
+    if (next.dirty) {
+        prime_status_t st = prime_user_serialize(e, &next, &m->image, image_size);
+        if (st != PRIME_OK) {
+            prime_user_free(e, &next);
+            return st;
+        }
+        m->writing = m->changes.len;
+        *image = m->image;
+    }
+    m->had_file = file != NULL;
+    prime_user_free(e, &m->user);
+    m->user = next;
+    return PRIME_OK;
+}
+
+void prime_engine_finish_user(prime_engine_t *e, uint32_t index, bool saved)
+{
+    if (index >= e->method_count)
+        return;
+    prime_method_t *m = e->methods[index];
+    if (!m->image)
+        return;
+    if (saved) {
+        if (m->writing < m->changes.len)
+            memmove(m->changes.data, m->changes.data + m->writing, m->changes.len - m->writing);
+        m->changes.len -= m->writing;
+        m->user.dirty = m->changes.len != 0;
+        m->clear_pending = false;
+        m->had_file = true;
+    }
+    prime_free(e, m->image);
+    m->image = NULL;
+    m->writing = 0;
+}
+
 /* Apply what the call learned (it succeeded). */
 void prime_ctx_learn_apply(prime_context_t *c)
 {
     for (uint32_t i = 0; i < c->nlearn && c->method; i++) {
         const char *p = c->learn_buf + c->learn[i].offset;
-        prime_user_learn(c->engine, &c->method->user, p, c->learn[i].key_len,
-                         p + c->learn[i].key_len, c->learn[i].text_len);
+        size_t k = c->learn[i].key_len, t = c->learn[i].text_len;
+        prime_buf_t *b = &c->method->changes;
+        /* Bounded even if the user directory remains unwritable. */
+        if (c->engine->shared_user &&
+            (b->len + 2 + k + t > 65536 || !prime_buf_reserve(c->engine, b, b->len + 2 + k + t)))
+            break;
+        if (prime_user_learn(c->engine, &c->method->user, p, k, p + k, t) &&
+            c->engine->shared_user) {
+            b->data[b->len++] = (char)k;
+            b->data[b->len++] = (char)t;
+            memcpy(b->data + b->len, p, k + t);
+            b->len += k + t;
+        }
     }
     c->nlearn = 0;
     c->learn_used = 0;

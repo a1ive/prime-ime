@@ -109,6 +109,8 @@ static void method_free(prime_engine_t *e, prime_method_t *m)
     if (m->dict_file && e->host.free_file)
         e->host.free_file(e->host.user, m->dict_file);
     prime_user_free(e, &m->user);
+    prime_buf_free(e, &m->changes);
+    prime_free(e, m->image);
     prime_free(e, m->ini);
     prime_free(e, m);
 }

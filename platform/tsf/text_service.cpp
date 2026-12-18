@@ -283,6 +283,7 @@ STDMETHODIMP TextService::Deactivate()
 
 void TextService::DestroyContext()
 {
+    SaveUsers(engine_, true);
     CoreGuard g;
     if (ctx_)
         prime_context_destroy(ctx_);
@@ -298,6 +299,7 @@ void TextService::SwitchProfile(int profile)
         return;
     if (!FinishComposition(false) || !thread_mgr_)
         return;
+    SaveUsers(engine_, true);
     {
         CoreGuard g;
         if (ctx_)
@@ -475,6 +477,7 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr *, ITfDocumentMgr *)
     /* Commit what is shown into the document that loses the focus, as the
      * LVGL front end does when its target changes. */
     FinishComposition(true);
+    SaveUsers(engine_);
     if (cand_)
         cand_->Hide();
     return S_OK;
@@ -491,6 +494,7 @@ STDMETHODIMP TextService::OnSetThreadFocus()
 
 STDMETHODIMP TextService::OnKillThreadFocus()
 {
+    SaveUsers(engine_);
     if (cand_)
         cand_->Hide();
     return S_OK;
@@ -556,7 +560,7 @@ bool TextService::ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp)
         return false;
     prime_keymap_apply(&engine_->keymap, &ev);
 
-    if (!BindTarget(pic))
+    if (!BindTarget(pic) || !PrepareUser(pic))
         return false;
     uint32_t r = 0;
     {
@@ -677,6 +681,11 @@ void TextService::SelectCandidate(uint32_t index)
 {
     if (!ctx_)
         return;
+    if (engine_->learning) {
+        Ref<ITfContext> pic;
+        if (!FocusContext(pic) || !PrepareUser(pic.get()))
+            return;
+    }
     uint32_t r = 0;
     {
         CoreGuard g;

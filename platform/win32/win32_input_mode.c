@@ -23,3 +23,8 @@ bool prime_win32_ascii_punct(const prime_state_t *state, uint32_t conversion)
         return state->ascii_punct;
     return !(conversion & PRIME_MODE_SYMBOL);
 }
+
+bool prime_win32_private_scope(int scope)
+{
+    return scope == 31 || scope == 61 || (scope >= 63 && scope <= 66);
+}

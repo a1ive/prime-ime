@@ -147,6 +147,24 @@ uint32_t prime_engine_find_method(const prime_engine_t *engine, const char *id);
 void prime_engine_set_learning(prime_engine_t *engine, bool on);
 bool prime_engine_learning(const prime_engine_t *engine);
 
+/* Suppress both personalization and recording for this context. A private
+ * composition stays private until it ends, even if the input scope changes. */
+void prime_context_set_private(prime_context_t *ctx, bool private_input);
+
+/* Multi-writer hosts opt in before adding methods. They own the disk lock
+ * and file I/O instead of using save_user. Merge the latest validated file
+ * (NULL, 0 only if absent) with this method's pending picks in order.
+ * On success the in-memory view is refreshed. A non-NULL image is owned
+ * by the engine: atomically replace the file and call finish_user exactly
+ * once, still under the disk lock. Failure keeps the picks for retry.
+ * Other contexts can continue learning during the write. */
+prime_status_t prime_engine_enable_shared_user(prime_engine_t *engine);
+bool prime_engine_method_dirty(const prime_engine_t *engine, uint32_t index);
+prime_status_t prime_engine_merge_user(prime_engine_t *engine, uint32_t index,
+                                       const void *file, size_t size,
+                                       const void **image, size_t *image_size);
+void prime_engine_finish_user(prime_engine_t *engine, uint32_t index, bool saved);
+
 /*
  * Save changed user dictionaries through host.write_file. Without force,
  * changes are saved only once they are save_interval old ([ime]); call it

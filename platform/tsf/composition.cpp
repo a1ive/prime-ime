@@ -48,7 +48,7 @@ static HRESULT WriteText(TfEditCookie ec, ITfContext *pic, ITfComposition *comp,
  * ownership of the old core and can finish even after the service detaches. */
 class FinishSession {
 public:
-    explicit FinishSession(ITfContext *context) : pic(context)
+    FinishSession(ITfContext *context, Engine *owner) : pic(context), engine(owner)
     {
         pic->AddRef();
         DllAddRef();
@@ -60,6 +60,7 @@ public:
             delete this;
     }
     ITfContext *const pic;
+    Engine *const engine;
     ITfComposition *comp = nullptr;
     prime_context_t *core = nullptr;
     FinishSession *next = nullptr;
@@ -111,6 +112,7 @@ private:
             CoreGuard g;
             prime_context_consume_commit(core, n);
         }
+        SaveUsers(engine);
         return comp ? Close(ec) : S_OK;
     }
 
@@ -288,8 +290,38 @@ bool TextService::BindTarget(ITfContext *pic)
     if (!RetryFinishes(pic) || !ctx_ || client_id_ == TF_CLIENTID_NULL)
         return false;
     if (!target_)
-        target_ = new (std::nothrow) FinishSession(pic);
+        target_ = new (std::nothrow) FinishSession(pic, engine_);
     return target_ != nullptr;
+}
+
+bool TextService::PrepareUser(ITfContext *pic)
+{
+    if (!engine_ || !engine_->learning)
+        return ctx_ != nullptr;
+    if (!target_ || target_->pic != pic || syncing_ || retrying_)
+        return false;
+    /* A synchronous edit request may re-enter us or deactivate the TIP. */
+    FinishSession *target = target_;
+    target->AddRef();
+    bool allowed = CheckInputScope(pic, client_id_);
+    bool current = target_ == target && ctx_ && !deactivating_;
+    target->Release();
+    if (!current)
+        return false;
+    prime_state_t st;
+    {
+        CoreGuard g;
+        prime_context_set_private(ctx_, !allowed);
+        prime_context_get_state(ctx_, &st);
+    }
+    if (allowed && st.enabled && !st.composing && st.method != PRIME_METHOD_NONE &&
+        !SyncUser(engine_, st.method, false)) {
+        /* Leave a damaged or unreadable file untouched. Avoid stale personal
+         * suggestions until a later composition can refresh successfully. */
+        CoreGuard g;
+        prime_context_set_private(ctx_, true);
+    }
+    return true;
 }
 
 void TextService::RequestSync()
@@ -310,6 +342,7 @@ void TextService::Apply(uint32_t r)
         RequestSync();
     if (r & PRIME_RESULT_STATE)
         StateChanged();
+    SaveUsers(engine_);
 }
 
 void TextService::ReleaseComposition()

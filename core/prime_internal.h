@@ -172,6 +172,11 @@ struct prime_method {
     bool ready;            /* dictionary open, engine initialized */
     prime_status_t error;  /* set once opening failed; never retried */
     prime_user_dict_t user;
+    /* Shared-file hosts replay only local changes, never a stale snapshot. */
+    prime_buf_t changes;
+    void *image;
+    size_t writing;
+    bool clear_pending, had_file;
 };
 
 struct prime_engine {
@@ -183,6 +188,7 @@ struct prime_engine {
     bool default_ascii_punct;
     bool verify_checksum;
     bool learning;
+    bool shared_user;
     uint32_t save_interval_ms;
     bool dirty_seen;         /* save throttle: changes noticed at dirty_since */
     uint32_t dirty_since;
@@ -216,6 +222,7 @@ struct prime_context {
     uint32_t method_index;
     bool enabled;
     bool ascii_punct;
+    bool private_input;
 
     prime_buf_t preedit;
     prime_buf_t commit;      /* committed text not yet taken (accumulates) */

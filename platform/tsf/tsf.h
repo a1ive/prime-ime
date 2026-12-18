@@ -93,7 +93,17 @@ struct Engine {
     prime_keymap_t keymap;
     bool shift_toggle;  /* a tap on Shift toggles the IME */
     bool vertical;      /* candidate list layout */
+    bool learning;      /* explicit Windows opt-in, allowed process token */
+    wchar_t user_dir[MAX_PATH];
+    uint32_t cached_method;
+    BY_HANDLE_FILE_INFORMATION cached_file;
 };
+
+bool InitUserStore(Engine *engine);
+bool UserThreadAllowed();
+bool CheckInputScope(ITfContext *pic, TfClientId tid);
+bool SyncUser(Engine *engine, uint32_t index, bool closing);
+void SaveUsers(Engine *engine, bool closing = false);
 
 /* The engine of a profile, created on first use (core lock held). NULL if
  * it cannot be created; the reason went to the debug log. */
@@ -259,6 +269,7 @@ private:
     void Apply(uint32_t result);
     void RequestSync();
     bool BindTarget(ITfContext *pic);
+    bool PrepareUser(ITfContext *pic);
     bool RetryFinishes(ITfContext *pic);
     void ReleaseFinishes();
     bool FocusContext(Ref<ITfContext> &out);

@@ -17,4 +17,7 @@ uint32_t prime_win32_conversion(const prime_state_t *state, bool japanese, uint3
 /* A direct-input request must not reset the user's punctuation preference. */
 bool prime_win32_ascii_punct(const prime_state_t *state, uint32_t conversion);
 
+/* Password, private and PIN InputScope values. */
+bool prime_win32_private_scope(int scope);
+
 #endif
