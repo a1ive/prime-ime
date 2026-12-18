@@ -203,6 +203,12 @@ SDL3 提供显示、键盘、鼠标，可直接映射真实的半角/全角、�
 - 需要 x64 和 x86 两个 DLL，ARM64 设备另需 ARM64 版。
 - 最低 Windows 7（ARM64 为 Windows 10）：MSVC 14.50 起不再支持以 Windows 7 为目标，因此 x86 / x64 链接 YY-Thunks 的 Windows 7 导入库，Windows 7 之后的函数在首次调用时查找，找不到时用替代实现（如系统 DPI）。`tools/check_win7_imports.py` 检查导入表。
 
+**激活与输入模式**
+
+- 合并 `ITfTextInputProcessorEx::ActivateEx` 的参数和 `ITfThreadMgrEx::GetActiveFlags` 的结果。控制台和沉浸模式记入日志。遇到 `SECUREMODE`、`UIELEMENTENABLEDONLY` 或 `COMLESS` 时，在写日志、打开词典和创建界面前拒绝激活。完整安全桌面支持不列入目标，不注册 `TIPCAP_SECUREMODE`。UILess 留待候选列表支持 UIElement 后再启用。
+- profile 激活时按 `[windows] enabled` 初始化，向线程管理器发布 `KEYBOARD_OPENCLOSE` 和 `KEYBOARD_INPUTMODE_CONVERSION`。之后两者双向同步。开关对应 `NATIVE`，关闭时保留上下文中的标点偏好。具有标点表的方法开启时用 `SYMBOL` 表示使用该表，清除此位选择 ASCII 标点。日语开启时另设 `FULLSHAPE | ROMAN`，F6–F10 仅转换当前组字。
+- 仅接受 `VT_I4` 通知，空值不改变状态。宿主写入转换模式时只应用支持的开关与标点位，回调期间不回写通知来源。下次 PRIME 主动更新时按实际输入模式发布，保留与脚本、宽度及标点无关的位。
+
 **按键**
 
 - VK + 扫描码 + 键盘状态 → `prime_key_event_t`（`platform/win32/win32_key_translate.c`），再经 `[keymap.windows]` 映射。IME 关闭时只把开关和 `method_next` 交给 Core。
@@ -226,7 +232,7 @@ SDL3 提供显示、键盘、鼠标，可直接映射真实的半角/全角、�
 
 **注册与部署**
 
-- `DllRegisterServer` 注册 COM 类（Apartment），每种语言一个 profile（zh-CN、zh-TW、zh-HK、ja-JP、ko-KR），共用一个 CLSID；分类 `GUID_TFCAT_TIP_KEYBOARD`、`TIPCAP_IMMERSIVESUPPORT`、`TIPCAP_SYSTRAYSUPPORT`、`TIPCAP_INPUTMODECOMPARTMENT`、`DISPLAYATTRIBUTEPROVIDER`。`TIPCAP_SECUREMODE`、UILess 以后再加。
+- `DllRegisterServer` 注册 COM 类（Apartment），每种语言一个 profile（zh-CN、zh-TW、zh-HK、ja-JP、ko-KR），共用一个 CLSID；分类 `GUID_TFCAT_TIP_KEYBOARD`、`TIPCAP_IMMERSIVESUPPORT`、`TIPCAP_SYSTRAYSUPPORT`、`TIPCAP_INPUTMODECOMPARTMENT`、`DISPLAYATTRIBUTEPROVIDER`。
 - 安装程序 `PrimeSetup.exe`（C + Win32）不依赖 PowerShell：Windows 7 的 PowerShell 2.0 太旧，WinPE 默认没有。安装包与安装目录布局相同（x64 在顶层，x86、ARM64 在 `x86\`、`arm64\`），文件放在 `%ProgramFiles%\PRIME`，用 regsvr32 注册本机架构和 x86 的 DLL。没有变化的文件跳过；正在使用的文件先改名为 `*.old` 再复制，旧文件在重启时删除。
 - WinPE：注册表在内存中，每次启动都要注册，或写入离线 SOFTWARE hive。
 
@@ -316,7 +322,7 @@ licenses/
 | M7 | 倉頡、速成、粤拼、注音；FreeType + Noto Sans CJK 地区字形 | 完成 |
 | M8 | 兼容性与发布：实机固件、键盘与 CPU 架构；Secure Boot 签名说明；发布包 | 未开始 |
 | M9 | 后续扩展：韩文两套式（完成）、韩文汉字、自定义 USB HID 驱动、双拼等方案、Agent 组件、串口文本前端 | 部分完成 |
-| M10 | Windows TSF：① 注册、内嵌 preedit、候选窗、词典映射（完成）；② 全部 profile、x86 / ARM64、Windows 7、PrimeSetup（完成，未全面实测）；③ WinPE 验证、Unifont 候选窗字体；④ 多进程用户词典、UILess、安全桌面 | 进行中 |
+| M10 | Windows TSF：① 注册、内嵌 preedit、候选窗、词典映射（完成）；② 全部 profile、x86 / ARM64、Windows 7、PrimeSetup、激活标志和输入模式同步（完成，未全面实测）；③ WinPE 验证、Unifont 候选窗字体；④ 多进程用户词典、UILess | 进行中 |
 
 ## 12. 待验证的技术决策
 

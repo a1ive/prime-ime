@@ -10,6 +10,7 @@
 #include "prime.h"
 #include "prime_unifont.h"
 #include "uefi_key_translate.h"
+#include "win32_input_mode.h"
 #include "win32_key_translate.h"
 #include "win32_setup.h"
 #include "win32_utf16.h"
@@ -720,6 +721,30 @@ static bool win32_key(uint32_t vk, uint32_t text, bool extended, const uint8_t *
     return prime_win32_translate_key(&k, ev);
 }
 
+static void test_win32_input_mode(void)
+{
+    prime_state_t st = {0};
+    st.has_punct = true;
+    const uint32_t other = 0x80000080u;
+    const uint32_t chinese = PRIME_MODE_NATIVE | PRIME_MODE_SYMBOL;
+    const uint32_t japanese = PRIME_MODE_NATIVE | PRIME_MODE_FULLSHAPE | PRIME_MODE_ROMAN;
+    CHECK(prime_win32_conversion(&st, false, chinese) == 0);
+    CHECK(!prime_win32_ascii_punct(&st, 0));
+    st.enabled = true;
+    CHECK(prime_win32_conversion(&st, false, other | japanese) == (other | chinese));
+    CHECK(prime_win32_ascii_punct(&st, PRIME_MODE_NATIVE));
+    st.ascii_punct = true;
+    CHECK(prime_win32_conversion(&st, false, chinese) == PRIME_MODE_NATIVE);
+    CHECK(!prime_win32_ascii_punct(&st, chinese));
+    CHECK(prime_win32_ascii_punct(&st, 0));
+    st.has_punct = false;
+    CHECK(prime_win32_ascii_punct(&st, chinese));
+    CHECK(prime_win32_conversion(&st, true, chinese | PRIME_MODE_KATAKANA) == japanese);
+    CHECK(prime_win32_conversion(&st, false, japanese) == PRIME_MODE_NATIVE);
+    st.enabled = false;
+    CHECK(prime_win32_conversion(&st, true, other | japanese) == other);
+}
+
 static void test_win32_translate(void)
 {
     static prime_keymap_t km;
@@ -1038,6 +1063,7 @@ int main(void)
     RUN(test_keymap);
     RUN(test_uefi_translate);
     RUN(test_layout);
+    RUN(test_win32_input_mode);
     RUN(test_win32_translate);
     RUN(test_utf16);
     RUN(test_setup);

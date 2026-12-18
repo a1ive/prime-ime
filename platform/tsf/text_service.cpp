@@ -3,6 +3,7 @@
 #include "tsf.h"
 
 extern "C" {
+#include "win32_input_mode.h"
 #include "win32_key_translate.h"
 }
 
@@ -70,16 +71,40 @@ static bool GetCompartment(IUnknown *owner, REFGUID guid, Ref<ITfCompartment> &o
     return SUCCEEDED(mgr->GetCompartment(guid, out.put())) && out;
 }
 
+static_assert(PRIME_MODE_NATIVE == TF_CONVERSIONMODE_NATIVE &&
+              PRIME_MODE_KATAKANA == TF_CONVERSIONMODE_KATAKANA &&
+              PRIME_MODE_FULLSHAPE == TF_CONVERSIONMODE_FULLSHAPE &&
+              PRIME_MODE_ROMAN == TF_CONVERSIONMODE_ROMAN &&
+              PRIME_MODE_SYMBOL == TF_CONVERSIONMODE_SYMBOL);
+
+/* S_FALSE/VT_EMPTY is not a request for direct input. */
+static bool ReadDword(ITfCompartment *c, DWORD *value)
+{
+    VARIANT v;
+    VariantInit(&v);
+    bool valid = c->GetValue(&v) == S_OK && v.vt == VT_I4;
+    if (valid)
+        *value = (DWORD)v.lVal;
+    VariantClear(&v);
+    return valid;
+}
+
+static void WriteDword(ITfCompartment *c, TfClientId tid, DWORD value)
+{
+    VARIANT v;
+    VariantInit(&v);
+    v.vt = VT_I4;
+    v.lVal = (LONG)value;
+    HRESULT hr = c->SetValue(tid, &v);
+    if (FAILED(hr))
+        Log("SetValue(%08lx) failed (%08lx)", value, (DWORD)hr);
+}
+
 static bool ReadCompartment(IUnknown *owner, REFGUID guid)
 {
     Ref<ITfCompartment> c;
-    if (!GetCompartment(owner, guid, c))
-        return false;
-    VARIANT v;
-    VariantInit(&v);
-    bool on = SUCCEEDED(c->GetValue(&v)) && v.vt == VT_I4 && v.lVal != 0;
-    VariantClear(&v);
-    return on;
+    DWORD value;
+    return GetCompartment(owner, guid, c) && ReadDword(c.get(), &value) && value != 0;
 }
 
 static void AdviseSink(IUnknown *source, REFIID riid, IUnknown *sink, DWORD *cookie)
@@ -105,23 +130,36 @@ bool TextService::KeyboardDisabled(ITfContext *pic)
            ReadCompartment(pic, GUID_COMPARTMENT_EMPTYCONTEXT);
 }
 
-void TextService::WriteOpenClose()
+void TextService::WriteInputMode()
 {
-    Ref<ITfCompartment> c;
-    if (!ctx_ || !GetCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, c))
+    if (!ctx_ || writing_mode_ || deactivating_)
         return;
     prime_state_t st;
     {
         CoreGuard g;
         prime_context_get_state(ctx_, &st);
     }
-    VARIANT v;
-    VariantInit(&v);
-    v.vt = VT_I4;
-    v.lVal = st.enabled ? 1 : 0;
-    writing_openclose_ = true;
-    c->SetValue(client_id_, &v);
-    writing_openclose_ = false;
+    bool japanese = PRIMARYLANGID(kProfiles[profile_].lang) == LANG_JAPANESE;
+    /* SetValue can synchronously notify both sinks. Publish one snapshot,
+     * without holding the core lock or echoing unchanged values. */
+    writing_mode_ = true;
+    Ref<ITfCompartment> oc, conv;
+    DWORD value = 0;
+    if (GetCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, oc) &&
+        (!ReadDword(oc.get(), &value) || (value != 0) != st.enabled))
+        WriteDword(oc.get(), client_id_, st.enabled ? 1 : 0);
+    /* TSF rejects SetValue on the compartment delivering OnChange. A host
+     * may request additional modes (e.g. Katakana); consume only supported
+     * bits and publish our full mode on the next local change. */
+    if (!reading_conversion_ &&
+        GetCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, conv)) {
+        DWORD previous = 0;
+        bool valid = ReadDword(conv.get(), &previous);
+        DWORD mode = prime_win32_conversion(&st, japanese, previous);
+        if (!valid || mode != previous)
+            WriteDword(conv.get(), client_id_, mode);
+    }
+    writing_mode_ = false;
 }
 
 /* ------------------------------------------------------------- activation */
@@ -131,8 +169,22 @@ STDMETHODIMP TextService::Activate(ITfThreadMgr *tm, TfClientId tid)
     return ActivateEx(tm, tid, 0);
 }
 
-STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *tm, TfClientId tid, DWORD)
+STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *tm, TfClientId tid, DWORD flags)
 {
+    if (!tm)
+        return E_INVALIDARG;
+    /* Activate has no flags. GetActiveFlags also supplies IMMERSIVEMODE
+     * on Windows 8+. Never discard restrictions passed by ActivateEx. */
+    Ref<ITfThreadMgrEx> ex;
+    DWORD active = 0;
+    if (SUCCEEDED(tm->QueryInterface(IID_ITfThreadMgrEx, ex.put_void())) &&
+        SUCCEEDED(ex->GetActiveFlags(&active)))
+        flags |= active;
+    /* Decline unsupported modes before logging, opening files or adding UI. */
+    if (flags & (TF_TMF_SECUREMODE | TF_TMF_UIELEMENTENABLEDONLY | TF_TMF_COMLESS))
+        return E_NOTIMPL;
+    Log("ActivateEx flags=%08lx%s%s", flags, (flags & TF_TMF_CONSOLE) ? " console" : "",
+        (flags & TF_TMF_IMMERSIVEMODE) ? " immersive" : "");
     thread_mgr_ = tm;
     thread_mgr_->AddRef();
     client_id_ = tid;
@@ -147,6 +199,10 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *tm, TfClientId tid, DWORD)
     if (GetCompartment(tm, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, oc))
         AdviseSink(oc.get(), IID_ITfCompartmentEventSink,
                    static_cast<ITfCompartmentEventSink *>(this), &openclose_cookie_);
+    Ref<ITfCompartment> conv;
+    if (GetCompartment(tm, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, conv))
+        AdviseSink(conv.get(), IID_ITfCompartmentEventSink,
+                   static_cast<ITfCompartmentEventSink *>(this), &conversion_cookie_);
 
     Ref<ITfKeystrokeMgr> km;
     if (SUCCEEDED(tm->QueryInterface(IID_ITfKeystrokeMgr, km.put_void())))
@@ -211,6 +267,9 @@ STDMETHODIMP TextService::Deactivate()
     Ref<ITfCompartment> oc;
     if (GetCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, oc))
         UnadviseSink(oc.get(), &openclose_cookie_);
+    Ref<ITfCompartment> conv;
+    if (GetCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, conv))
+        UnadviseSink(conv.get(), &conversion_cookie_);
     UnadviseSink(thread_mgr_, &thread_focus_cookie_);
     UnadviseSink(thread_mgr_, &activation_cookie_);
     UnadviseSink(thread_mgr_, &thread_mgr_cookie_);
@@ -271,20 +330,33 @@ STDMETHODIMP TextService::OnActivated(DWORD type, LANGID, REFCLSID clsid, REFGUI
 
 void TextService::StateChanged()
 {
-    WriteOpenClose();
+    WriteInputMode();
     if (langbar_)
         langbar_->Update();
 }
 
 STDMETHODIMP TextService::OnChange(REFGUID guid)
 {
-    if (writing_openclose_ || !ctx_ || !IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE))
+    if (writing_mode_ || deactivating_ || !ctx_)
         return S_OK;
-    SetEnabled(ReadCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE));
+    bool conversion = IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
+    if (!conversion && !IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE))
+        return S_OK;
+    Ref<ITfCompartment> c;
+    DWORD value;
+    if (GetCompartment(thread_mgr_, guid, c) && ReadDword(c.get(), &value)) {
+        if (conversion) {
+            reading_conversion_ = true;
+            SetEnabled((value & TF_CONVERSIONMODE_NATIVE) != 0, &value);
+            reading_conversion_ = false;
+        } else {
+            SetEnabled(value != 0);
+        }
+    }
     return S_OK;
 }
 
-void TextService::SetEnabled(bool enabled)
+void TextService::SetEnabled(bool enabled, const DWORD *conversion)
 {
     if (!ctx_)
         return;
@@ -293,12 +365,19 @@ void TextService::SetEnabled(bool enabled)
         CoreGuard g;
         prime_state_t st;
         prime_context_get_state(ctx_, &st);
-        if (st.enabled == enabled)
+        if (st.enabled != enabled && prime_context_set_enabled(ctx_, enabled, &r) != PRIME_OK)
             return;
-        if (prime_context_set_enabled(ctx_, enabled, &r) != PRIME_OK)
-            return;
+        if (conversion) {
+            bool ascii = prime_win32_ascii_punct(&st, *conversion);
+            if (ascii != st.ascii_punct) {
+                uint32_t punct = 0;
+                prime_context_set_ascii_punct(ctx_, ascii, &punct);
+                r |= punct;
+            }
+        }
     }
-    Apply(r | PRIME_RESULT_STATE);
+    if (r)
+        Apply(r);
 }
 
 void TextService::ToggleEnabled()

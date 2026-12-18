@@ -266,8 +266,8 @@ private:
     void SwitchProfile(int profile);
     void DestroyContext();
     void StateChanged();
-    void WriteOpenClose();
-    void SetEnabled(bool enabled);
+    void WriteInputMode();
+    void SetEnabled(bool enabled, const DWORD *conversion = nullptr);
 
     /* Commit (or drop) the composition and detach it at once; an edit
      * session of its own ends it in its document later. */
@@ -286,6 +286,7 @@ private:
     DWORD activation_cookie_ = TF_INVALID_COOKIE;
     DWORD thread_focus_cookie_ = TF_INVALID_COOKIE;
     DWORD openclose_cookie_ = TF_INVALID_COOKIE;
+    DWORD conversion_cookie_ = TF_INVALID_COOKIE;
     bool key_sink_ = false;
     TfGuidAtom attr_atom_[DA_COUNT] = {};
 
@@ -309,7 +310,8 @@ private:
     WPARAM pending_down_vk_ = 0, pending_up_vk_ = 0;
     uint8_t eaten_[32] = {}; /* VKs whose key-down was eaten */
     bool shift_armed_ = false;
-    bool writing_openclose_ = false;
+    bool writing_mode_ = false;
+    bool reading_conversion_ = false;
 };
 
 HRESULT CreateDisplayAttributeEnum(IEnumTfDisplayAttributeInfo **out);

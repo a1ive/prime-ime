@@ -139,6 +139,8 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 |---|---|
 | DLL | `platform/tsf/`：x64 约 300 KB，只导入 kernel32、user32、gdi32、advapi32、ole32、oleaut32（加 ntdll）；五个 profile：zh-CN（拼音、五笔）、zh-TW（注音、倉頡）、zh-HK（粤拼、倉頡、速成）、ja-JP、ko-KR |
 | 按键 | `platform/win32/win32_key_translate.c`；韩语 profile 下 VK 0x15 / 0x19 译为 Hangul / Hanja |
+| 激活 | 识别 `ActivateEx` 和 `GetActiveFlags` 的标志，记录控制台和沉浸模式，拒绝安全模式、仅 UIElement 和无 COM 激活。完整安全桌面支持已移出目标 |
+| 输入模式 | 注册 `TIPCAP_INPUTMODECOMPARTMENT`。`OPENCLOSE`、`INPUTMODE_CONVERSION` 与 Core 双向同步开关和标点，日语开启时发布 `NATIVE \| FULLSHAPE \| ROMAN` |
 | 组字 | edit session 按 Core 状态同步；UTF-8 ↔ UTF-16 偏移在 `platform/win32/win32_utf16.c`；韩语 profile 用 interim character |
 | 候选窗 | 中文横排、日文竖排（`candidate_layout`），鼠标选字；托盘按钮按方法的 indicator 绘制，左键开关，右键方法菜单 |
 | Windows 7 | 链接 YY-Thunks 1.2.3 的 Windows 7 导入库（目录下的 `.lib` 按完整路径放在其他库之前，除 vertdll.lib；不能用 `-L`，否则 SDK 目录优先），`/SUBSYSTEM:WINDOWS,6.01`，`check_win7_imports.py` 在链接后检查 |
@@ -146,10 +148,12 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 
 实测（Windows 11 x64）：Notepad3、Word、记事本中拼音、五笔、韩文输入正常；安装后 x64 / x86 DLL 分别注册到 64 / 32 位视图。激活时打开拼音词典（映射 + 结构检查）15 ms。PrimeSetup 在临时目录中以 `PRIME_SETUP_TEST=1` 验证了全新安装、重装、占用文件替换、清单认领与越界路径、卸载等 10 组场景。
 
+输入模式验证（Windows 11 x64）：`tsf_input_mode` 在独立 TSF 线程中直接加载构建的 DLL，检查激活限制、宿主写入、标点偏好、日语模式和停用后解除监听。另用 x64 / x86 测试进程对五个 profile 发送激活通知，核对模式、Shift、Ctrl+. 和托盘切换。安装后在经典记事本中用拼音输入「你好」，验证 Shift 直通和中英文标点切换。
+
 未完成：
 
-- 繁体、香港、日语 profile，32 位程序，ARM64，浏览器、UWP、控制台，Windows 7 / 8.1 / WinPE 都未实测。
-- 学习关闭（多进程用户词典）；没有 UILess 和安全桌面；没有写 `INPUTMODE_CONVERSION` compartment。
+- 繁体、香港、日语 profile 和 32 位应用尚缺实际输入验证。ARM64、浏览器、UWP、控制台、Windows 7 / 8.1 / WinPE 未实测。
+- 学习关闭（多进程用户词典）；没有 UILess。
 - 应用自己终止组字时，文档保留显示的 preedit。托盘右键菜单在点击外部时可能不立即关闭。
 - Word 打开文档时把 OPENCLOSE 设为关闭，并按文档语言自动切换键盘。
 - Windows 8.1 上候选窗度量退回系统 DPI；`ToUnicodeEx` 的 flag 4 在 Windows 10 1607 之前被忽略，死键布局下会消耗死键状态。

@@ -61,6 +61,7 @@ add_library(prime_tsf SHARED
   langbar.cpp
   PrimeTsf.def
   prime.rc
+  ../win32/win32_input_mode.c
   ../win32/win32_key_translate.c
   ../win32/win32_utf16.c)
 target_include_directories(prime_tsf PRIVATE . ../win32)

@@ -82,6 +82,8 @@ xian{Down}{Ctrl+.}? -> 线?
 {Ctrl+.}.,!?"[]{Ctrl+.}.,!? -> .,!?"[]。，！？
 "{Ctrl+.}"{Ctrl+.}" -> “"”
 3{Ctrl+.}{Ctrl+.}.14 -> 3.14
+# Direct input preserves the punctuation preference when re-enabled.
+{Ctrl+.}ni{F12},{F12},{Ctrl+.}, -> ni,,，
 
 # Learning ([ime] learning, plan.md §6): a picked word leads the input's
 # candidates; picks over several words also learn the phrase, which then

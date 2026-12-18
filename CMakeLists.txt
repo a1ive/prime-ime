@@ -593,6 +593,7 @@ if(PRIME_DESKTOP)
     tests/textbuf_alloc.c
     widgets/textedit/prime_textcodec.c
     platform/uefi/uefi_key_translate.c
+    platform/win32/win32_input_mode.c
     platform/win32/win32_key_translate.c
     platform/win32/win32_setup.c
     platform/win32/win32_utf16.c
@@ -618,6 +619,16 @@ if(PRIME_DESKTOP)
   prime_warnings(test_core)
   add_dependencies(test_core prime_data)
   add_test(NAME core COMMAND test_core)
+
+  if(WIN32 AND TARGET prime_tsf)
+    add_executable(test_tsf_mode platform/tsf/test_input_mode.cpp)
+    target_compile_features(test_tsf_mode PRIVATE cxx_std_17)
+    target_compile_options(test_tsf_mode PRIVATE -fno-exceptions -fno-rtti)
+    target_link_libraries(test_tsf_mode PRIVATE prime ole32 oleaut32 uuid)
+    add_dependencies(test_tsf_mode prime_tsf prime_data)
+    prime_warnings(test_tsf_mode)
+    add_test(NAME tsf_input_mode COMMAND test_tsf_mode "$<TARGET_FILE:prime_tsf>")
+  endif()
 
   if(WIN32 AND TARGET prime_setup AND TARGET Python3::Interpreter)
     add_test(NAME setup_parent_conflict

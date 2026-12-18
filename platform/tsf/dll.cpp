@@ -103,6 +103,7 @@ static const GUID *const kCategories[] = {
     &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     &GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
     &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    &GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
 };
 
 static void ClsidKey(wchar_t *buf, size_t n)
