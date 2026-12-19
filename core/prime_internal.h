@@ -160,6 +160,7 @@ typedef struct prime_dict_file {
     bool verified;
 } prime_dict_file_t;
 
+bool prime_table_extended_cjk(uint32_t ch);
 void prime_table_query(prime_context_t *c, const prime_dict_t *d, const char *input,
                        uint32_t len, bool extended, uint32_t limit);
 void prime_table_hint(prime_context_t *c, const prime_dict_t *d, uint32_t index,
@@ -308,6 +309,7 @@ void prime_ctx_clear_candidates(prime_context_t *c);
 /* Append a candidate; comment may be NULL. Returns false when full. */
 bool prime_ctx_add_candidate(prime_context_t *c, const char *text, uint32_t text_len,
                              uint32_t cost, uint32_t node);
+uint32_t prime_text_hash(const char *t, size_t n);
 /* seen has 2 * PRIME_MAX_CANDIDATES zero-initialized entries. */
 bool prime_ctx_add_unique(prime_context_t *c, uint32_t *seen, bool compare_end,
                           const char *text, uint32_t len, uint32_t cost, uint32_t end);

@@ -133,6 +133,17 @@ def test(exe, dll, root):
             assert send("NI1")[1] == "悄"
             assert send("NI1", 61)[1] == "悄你"
         assert entries(users / "wubi_pinyin.dict") == (1, {("ni", "悄"): (1, 1)})
+        with host() as send:
+            assert send("SHI2WO2")[1] == "椒伙"
+        with host() as send:
+            assert send("HAO1")[1] == "虚"
+            assert send("HAO1", 61)[1] == "虚好"
+            assert send("WQVBKHLGNIHAO1")[1] == "虚好你好中国你好"
+        method = root / "methods/wubi_pinyin.ini"
+        method.write_text(method.read_text(encoding="utf-8") + "\n[mixed]\nadaptive=false\n",
+                          encoding="utf-8")
+        with host() as send:
+            assert send("HAO1NI1")[1] == "好悄"  # exact picks still apply
         assert path.read_bytes() == b"damaged" and not (users / "wubi86.dict").exists()
     return 0
 

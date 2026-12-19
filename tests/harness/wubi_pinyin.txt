@@ -27,7 +27,22 @@ nihao, -> 你好，
 wqvb{Ctrl+.},nihao. -> 你好,你好.
 3.14 -> 3.14
 
-# These prefixes also name unique Wubi words. No auto-commit or overflow.
+# At four letters keep composing. A weak fifth letter can start a new code.
+wqvbkhlg -> 你好 | khlg | 中国 跨国
+wqvbkhlgnihao{Space} -> 你好中国你好
+khlgwqvb{Space} -> 中国你好
+wqvb{Down}khlg{Space} -> 您好中国
+ggllggll{Space} -> 一一
+wqvbk{Backspace} -> 你好 |
+wqvb{Down}{Down}{Down}k{Esc} -> |
+wqvb'a{Esc} -> |
+jsj -> | j s j | 计算机 𣄿
+jsj2 -> 𣄿
+
+# Do not break full spellings, unfinished syllables or dictionary abbreviations.
+shichang{Space} -> 市场
+ysmqb{Space} -> 有什么区别
+jsjkx{Space} -> 计算机科学
 ggll -> | ggll | 一 光怪陆离
 ggll{Space} -> 一
 ruan -> | ruan | 软 披头散发
@@ -62,4 +77,24 @@ wqv4 -> 你好
 wqv{Space} -> 我去
 @forget
 wqvb{Space} -> 你好
+# Use distinct corrections, never let a single repeated code set the bias.
+ni2shi2 -> 悄椒
+hao -> | hao | 好 虚
+wo2 -> 伙
+hao -> | hao | 虚 好
+@private on
+hao -> | hao | 好 虚
+@private off
+hao -> | hao | 虚 好
+@forget
+hao -> | hao | 好 虚
+nh2sj2wx2 -> 你会时间我想
+jd -> | j d | 觉得 晨
+a -> | a | 工 啊
+wqvb -> | wqvb | 你好 您好
+@forget
+jd -> | jd | 晨 觉得
+wqvb{Down}khlg{Space} -> 您好中国
+wqvbkhlg{Space} -> 您好中国
+@forget
 @learning off

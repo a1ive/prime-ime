@@ -162,6 +162,7 @@ add_library(prime STATIC
   core/utf8.c
   engines/phonetic/phonetic.c
   engines/mixed/mixed.c
+  engines/mixed/reverse.c
   engines/japanese/japanese.c
   engines/japanese/kkc.c
   engines/japanese/romaji.c
@@ -736,6 +737,9 @@ if(PRIME_DESKTOP)
     add_test(NAME harness_wubi_pinyin
       COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method wubi_pinyin
               --cases "${CMAKE_SOURCE_DIR}/tests/harness/wubi_pinyin.txt")
+    add_test(NAME mixed_eval
+      COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/harness/mixed_eval.py"
+              "$<TARGET_FILE:prime_harness>" "${PRIME_STAGE_DIR}" "${CMAKE_BINARY_DIR}/dictgen")
   endif()
   if(PRIME_HAVE_PINYIN)
     add_test(NAME harness_pinyin

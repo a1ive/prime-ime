@@ -151,7 +151,7 @@ static bool same_text(const prime_cand_t *k, const char *text, uint32_t len)
 }
 
 /* librime charset_filter: CJK Extension A-J and compatibility ideographs. */
-static bool extended_cjk(uint32_t ch)
+bool prime_table_extended_cjk(uint32_t ch)
 {
     return (ch >= 0x3400 && ch <= 0x4dbf) || (ch >= 0x20000 && ch <= 0x2a6df) ||
            (ch >= 0x2a700 && ch <= 0x2ee5f) || (ch >= 0x30000 && ch <= 0x3347f) ||
@@ -165,7 +165,7 @@ static bool in_charset(bool extended, const char *text, size_t len)
     for (size_t i = 0; i < len;) {
         uint32_t ch;
         i += prime_utf8_decode(text + i, len - i, &ch);
-        if (extended_cjk(ch))
+        if (prime_table_extended_cjk(ch))
             return false;
     }
     return true;

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "mixed.h"
+#include "prime_utf8.h"
 
 bool prime_mixed_option(mixed_opts_t *o, prime_span_t key, prime_span_t value)
 {
@@ -18,6 +19,12 @@ bool prime_mixed_option(mixed_opts_t *o, prime_span_t key, prime_span_t value)
             return false;
         return true;
     }
+    if (prime_span_eq(key, "smart_overflow"))
+        return prime_span_bool(value, &o->smart_overflow);
+    if (prime_span_eq(key, "adaptive"))
+        return prime_span_bool(value, &o->adaptive);
+    if (prime_span_eq(key, "show_wubi"))
+        return prime_span_bool(value, &o->show_wubi);
     if (prime_span_eq(key, "show_source"))
         return prime_span_bool(value, &o->show_source);
     if (prime_span_eq(key, "table_completion"))
@@ -41,7 +48,6 @@ enum { LEARNED, FULL, WEAK, PARTIAL, RAW, EXACT, PREDICT, GROUP_COUNT };
 typedef struct {
     prime_context_t *c;
     mixed_state_t *s;
-    const mixed_opts_t *opts;
     uint32_t *seen;
     uint32_t len, np, nt;
     uint32_t next[GROUP_COUNT];
@@ -79,43 +85,86 @@ static void emit(merge_t *m, unsigned which, uint32_t until)
             continue;
         if (!index)
             m->table_first = table;
-        m->s->completion[index] = which == PREDICT;
+        m->s->source[index] = which == PREDICT ? MIX_PREDICT : table ? MIX_EXACT :
+                              which == LEARNED ? MIX_USER : which == RAW ? MIX_LITERAL : MIX_PINYIN;
         if (which == PREDICT)
             prime_table_hint(c, &c->method->table_file->dict, index, k->node, m->len);
-        else if (m->opts->show_source) {
-            const char *label = table ? "五" : which == LEARNED ? "习" : "拼";
-            prime_ctx_set_comment(c, index, label, strlen(label));
-        }
     }
 }
 
 /* A learned table code is only a preference for the complete code.
  * It must not become a Pinyin prefix for a longer composition. */
-bool prime_mixed_table_hit(const prime_dict_t *d, const char *input, uint32_t len,
-                           const char *text, uint32_t text_len)
+const char *prime_mixed_table_hit(const prime_dict_t *d, const char *input, uint32_t len,
+                                 const char *text, uint32_t text_len)
 {
     uint32_t key, first;
     if (len > d->max_key_len || !prime_dict_lookup(d, input, len, &key))
-        return false;
+        return NULL;
     uint32_t count = prime_dict_key_entries(d, key, &first);
     for (uint32_t i = 0; i < count; i++) {
         prime_dict_entry_view_t e;
         if (!prime_dict_entry(d, first + i, &e))
             break;
         if (e.text_len == text_len && !memcmp(e.text, text, text_len))
-            return true;
+            return e.text;
     }
-    return false;
+    return NULL;
+}
+
+/* Infer a preference from existing corrections, without recording default
+ * picks or creating synthetic entries in the user file. Only the newest
+ * choice per ambiguous code votes. Three net votes change Smart ordering. */
+static int preference(const prime_context_t *c, const prime_dict_t *table)
+{
+    if (!prime_ctx_learning(c))
+        return 0;
+    const prime_user_dict_t *u = &c->method->user;
+    const prime_user_entry_t *recent[16] = { 0 };
+    for (uint32_t i = 0; i < u->count; i++) {
+        const prime_user_entry_t *x = u->v[i];
+        uint32_t age = u->clock - x->tick;
+        if (age < 16 && x->key_len >= 2 && x->key_len <= table->max_key_len)
+            recent[age] = x;
+    }
+    int score = 0;
+    for (unsigned i = 0; i < 16; i++) {
+        const prime_user_entry_t *x = recent[i];
+        if (!x)
+            continue;
+        uint32_t key;
+        if (!prime_dict_lookup(table, x->data, x->key_len, &key))
+            continue;
+        for (unsigned j = i + 1; j < 16; j++) {
+            const prime_user_entry_t *y = recent[j];
+            if (y && y->key_len == x->key_len && !memcmp(x->data, y->data, x->key_len))
+                recent[j] = NULL;
+        }
+        score += prime_mixed_table_hit(table, x->data, x->key_len,
+                                       x->data + x->key_len, x->text_len) ? 1 : -1;
+    }
+    return score >= 3 ? 1 : score <= -3 ? -1 : 0;
+}
+
+/* A lone extension ideograph (e.g. jsj) should not bury a dictionary
+ * abbreviation. Keep the ideograph selectable immediately after it. */
+static bool lone_extension(const merge_t *m)
+{
+    const prime_cand_t *k = m->s->table;
+    if (k->node != PRIME_DICT_NODE_NONE ||
+        (m->nt > 1 && k[1].node == PRIME_DICT_NODE_NONE))
+        return false;
+    uint32_t cp;
+    return prime_utf8_decode(k->text, k->text_len, &cp) == k->text_len &&
+           prime_table_extended_cjk(cp);
 }
 
 bool prime_mixed_merge(prime_context_t *c, mixed_state_t *s, const mixed_opts_t *o,
-                       const char *input, uint32_t len, uint32_t *seen)
+                       const char *input, uint32_t len, uint32_t *seen, bool word)
 {
     const prime_dict_t *table = &c->method->table_file->dict;
-    memset(s->completion, 0, c->cand_count * sizeof(*s->completion));
     if (len > o->max_length || len > table->max_key_len || memchr(input, '\'', len))
         return false;
-    merge_t m = { .c = c, .s = s, .opts = o, .seen = seen, .len = len, .np = c->cand_count };
+    merge_t m = { .c = c, .s = s, .seen = seen, .len = len, .np = c->cand_count };
     if (m.np)
         memcpy(s->phonetic, c->cands, m.np * sizeof(*c->cands));
     prime_ctx_clear_candidates(c);
@@ -133,18 +182,24 @@ bool prime_mixed_merge(prime_context_t *c, mixed_state_t *s, const mixed_opts_t 
     prime_ctx_clear_candidates(c);
     memset(seen, 0, 2 * PRIME_MAX_CANDIDATES * sizeof(*seen));
 
-    /* Smart gives single-letter codes to Wubi. A complete spelling wins
-     * from two letters on. An abbreviation or correction never beats an
-     * exact table code. Leave space on page one for the other source. */
+    /* Smart protects single-letter codes and keeps inferred preferences
+     * below explicit choices for the current code. Never promote a guessed
+     * multiword sentence over a table hit on the basis of preference. */
     uint32_t page = c->method->page_size;
     uint32_t lead = page > 1 ? page - 1 : 1;
     if (lead > 3)
         lead = 3;
-    bool prefer_full = o->priority == MIX_PINYIN_FIRST ||
-                       (o->priority == MIX_SMART && len > 1);
     emit(&m, LEARNED, PRIME_MAX_CANDIDATES);
-    if (prefer_full)
+    if (o->priority == MIX_PINYIN_FIRST) {
         emit(&m, FULL, 1);
+    } else if (o->priority == MIX_SMART && len > 1 && !c->cand_count) {
+        int bias = o->adaptive && s->table[0].node == PRIME_DICT_NODE_NONE
+                       ? preference(c, table) : 0;
+        if (bias <= 0)
+            emit(&m, FULL, 1);
+        if (word && (bias < 0 || (!bias && lone_extension(&m))))
+            emit(&m, WEAK, 1);
+    }
     bool full_leads = c->cand_count != 0;
     emit(&m, EXACT, lead);
     uint32_t first_phonetic = c->cand_count;
@@ -170,7 +225,7 @@ bool prime_mixed_merge(prime_context_t *c, mixed_state_t *s, const mixed_opts_t 
     /* Learned exact table picks lead as learned words on later queries. */
     if (m.np && c->cand_count && group(&m, 0) == LEARNED) {
         const prime_cand_t *k = &c->cands[0];
-        return prime_mixed_table_hit(table, input, len, k->text, k->text_len);
+        return prime_mixed_table_hit(table, input, len, k->text, k->text_len) != NULL;
     }
     return m.table_first;
 }

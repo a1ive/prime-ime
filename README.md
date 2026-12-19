@@ -85,9 +85,20 @@ Japanese example: type `nihongo`, press Space to get 日本語, Enter to commit.
 
 #### Wubi + Pinyin
 
-Select **五笔拼音** (`wubi_pinyin`, indicator **混**). Type `wqvb`, Space, `nihao`, Space to enter **你好你好** without changing methods. Each selection uses one encoding. For a Wubi word followed by a pinyin word, confirm the first word before typing the second. Mixed input waits for confirmation even after a unique four-letter code, so `ruanjiankaifa` can produce **软件开发**. Standalone Wubi keeps automatic commit and overflow.
+Select **五笔拼音** (`wubi_pinyin`, indicator **混**). Both `wqvb` and `nihao` offer **你好**. Try `wqvbkhlgnihao` followed by Space for **你好中国你好**. The fifth letter can start a new code after an exact Wubi match. A plausible pinyin continuation keeps the composition open, so `ruanjiankaifa` still gives **软件开发**. Press Space between words to force a boundary, especially after a short code or before an ambiguous abbreviation.
 
-The default `priority = smart` in [wubi_pinyin.ini](methods/mixed/wubi_pinyin.ini) favors single-letter Wubi codes, then fully spelled pinyin from two letters on. Exact Wubi beats abbreviated or corrected pinyin. For example, `ni` offers 你 and 悄. You can set `priority = wubi_first` or `pinyin_first` under `[mixed]` to favor exact Wubi or fully spelled pinyin even for short codes. Set `show_source = true` for source hints in mixed lists. Learning, when enabled, uses a separate `wubi_pinyin.dict` user file.
+The default `priority = smart` favors single-letter Wubi and fully spelled pinyin from two letters on. For example, `ni` offers 你 and 悄. Exact Wubi normally beats abbreviations. When its only match is an extension or compatibility ideograph, a matching pinyin word can lead instead (`jsj` → 计算机). Choose `wubi_first` or `pinyin_first` to give exact Wubi or full pinyin a fixed preference.
+
+The following settings are under `[mixed]` in [wubi_pinyin.ini](methods/mixed/wubi_pinyin.ini). Standalone Wubi and pinyin keep their own settings.
+
+| Setting | Effect |
+| --- | --- |
+| `smart_overflow = true` | Wait for the fifth letter before committing the highlighted Wubi match. Set to `false` to always confirm manually. |
+| `show_wubi = true` | Show the shortest known Wubi code beside a pinyin candidate, such as `你 wq` or `你好 wqvb`. Wubi completions keep their missing-letter hints. |
+| `show_source = false` | Set to `true` to also label candidates 五, 拼 or 习. |
+| `adaptive = true` | With Smart and learning enabled, recent corrections can favor one method on other ambiguous codes. Explicit choices for the current code take precedence. |
+
+Learning is off by default. Enable `learning = true` in `prime.ini` under `[windows]` for TSF or `[ime]` for UEFI and SDL. Mixed input uses a separate `wubi_pinyin.dict` user file. Private input ignores learned preferences.
 
 #### Notepad display settings
 

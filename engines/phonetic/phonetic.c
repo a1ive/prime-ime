@@ -145,7 +145,8 @@ typedef struct ph_state {
     uint32_t dp[PH_MAX_INPUT + 1];
     uint8_t from[PH_MAX_INPUT + 1];
     uint64_t path_bounds;
-    uint8_t sentence_quality;
+    uint8_t sentence_quality, graph_type;
+    bool word_prefix; /* a single dictionary path spans the remaining input */
     mixed_state_t *mixed;
 
     ph_cand_t *pool;
@@ -200,6 +201,7 @@ static void ph_method_fini(prime_method_t *m)
     ph_opts_t *o = m->data;
     if (!o)
         return;
+    prime_free(m->engine, o->mixed.reverse);
     prime_free(m->engine, o->syl);
     prime_free(m->engine, o->syl_len);
     prime_free(m->engine, o->sp);
@@ -440,6 +442,7 @@ static void prune_graph(ph_state_t *s)
                 best[e] = type;
         }
     }
+    s->graph_type = best[s->len];
     if (best[s->len] == PH_UNREACHED)
         return;
     uint8_t last = best[s->len];
@@ -562,6 +565,8 @@ static void walk_child(prime_context_t *c, const ph_token_t *t, uint32_t child, 
 
     if (t->end < 64)
         bounds |= (uint64_t)1 << t->end;
+    if (s->collect && next == s->len)
+        s->word_prefix = true;
     cost += t->penalty;
     if (t->quality > quality)
         quality = t->quality;
@@ -617,6 +622,7 @@ static void build_lattice(prime_context_t *c)
             s->edge[i][j].cost = PH_INF;
     }
     s->npool = 0;
+    s->word_prefix = false;
     for (uint32_t i = first; i < s->len; i++) {
         if (s->input[i] == PH_DELIMITER)
             continue;
@@ -705,8 +711,12 @@ static void add_unique(prime_context_t *c, const char *text, uint32_t len, uint3
                        uint32_t end, uint8_t quality)
 {
     ph_state_t *s = S(c);
-    if (prime_ctx_add_unique(c, s->seen, s->mixed != NULL, text, len, cost, end) && s->mixed)
-        s->mixed->quality[c->cand_count - 1] = quality;
+    if (prime_ctx_add_unique(c, s->seen, s->mixed != NULL, text, len, cost, end) && s->mixed) {
+        uint32_t i = c->cand_count - 1;
+        s->mixed->quality[i] = quality;
+        s->mixed->source[i] = quality == MIX_RAW ? MIX_LITERAL :
+                              quality == MIX_LEARNED ? MIX_USER : MIX_PINYIN;
+    }
 }
 
 /*
@@ -821,9 +831,18 @@ static void update(prime_context_t *c)
     build_candidates(c);
     /* A selected phonetic prefix locks the rest to the same decoder until
      * undone. Never reinterpret a syllable boundary as a table character. */
-    if (!c->oom && s->mixed && !s->consumed && s->len &&
-        prime_mixed_merge(c, s->mixed, &opts(c)->mixed, s->input, s->len, s->seen))
-        s->path_bounds = 0; /* Show a leading table code verbatim. */
+    if (!c->oom && s->mixed && s->len) {
+        const mixed_opts_t *o = &opts(c)->mixed;
+        if (!s->consumed) {
+            const ph_edge_t *word = &s->edge[0][s->len];
+            bool direct = c->cand_count && word->cost != PH_INF && word->quality != MIX_RAW &&
+                          word->text_len == c->cands[0].text_len &&
+                          !memcmp(word->text, c->cands[0].text, word->text_len);
+            if (prime_mixed_merge(c, s->mixed, o, s->input, s->len, s->seen, direct))
+                s->path_bounds = 0; /* Show a leading table code verbatim. */
+        }
+        prime_mixed_annotate(c, s->mixed, o);
+    }
     if (!c->oom)
         update_preedit(c);
 }
@@ -862,6 +881,10 @@ static ph_state_t *state(prime_context_t *c)
     if (!s->pool || !s->seen || (c->method->table_file && !s->mixed)) {
         ph_context_fini(c);
         return NULL;
+    }
+    if (s->mixed) {
+        ph_opts_t *o = c->method->data;
+        prime_mixed_prepare(c->method, &o->mixed);
     }
     return s;
 }
@@ -943,7 +966,7 @@ static uint32_t ph_select(prime_context_t *c, uint32_t index)
         return 0;
     /* Learn a pick over the first candidate, and a phrase made of several
      * picks. Recorded now, applied only if the call succeeds. */
-    if (index > 0 && !(s->mixed && !s->consumed && s->mixed->completion[index]))
+    if (index > 0 && (!s->mixed || s->mixed->source[index] != MIX_PREDICT))
         learn_input(c, s->consumed, end, k->text, k->text_len, NULL, 0);
     if (end == s->len && s->nundo > 0)
         learn_input(c, 0, end, s->selected.data, s->selected.len, k->text, k->text_len);
@@ -1052,6 +1075,42 @@ static uint32_t backspace(prime_context_t *c)
     return PRIME_RESULT_CONSUMED | PRIME_RESULT_UPDATE;
 }
 
+/* A fifth letter can start another Wubi code. First try the extended
+ * spelling. Protect normal/corrected Pinyin, unfinished syllables, single
+ * dictionary words (even abbreviated prefixes) and learned phrases.
+ * Only table-backed text survives rebuilding the candidates. */
+static void extend_code(prime_context_t *c, char ch)
+{
+    ph_state_t *s = S(c);
+    const mixed_opts_t *o = &opts(c)->mixed;
+    const char *text = NULL;
+    uint32_t len = 0, index = c->highlight;
+    if (s->mixed && o->smart_overflow && !s->consumed && s->len == 4 &&
+        o->max_length == 4 && s->graph_type >= PH_ABBREV && index < c->cand_count &&
+        prime_dict_label(&c->method->table_file->dict, (unsigned char)ch)) {
+        const prime_cand_t *k = &c->cands[index];
+        len = k->text_len;
+        if (s->mixed->source[index] == MIX_EXACT)
+            text = k->text;
+        else if (s->mixed->source[index] == MIX_USER && k->node == s->len)
+            text = prime_mixed_table_hit(&c->method->table_file->dict, s->input, s->len,
+                                         k->text, len);
+    }
+    if (!append(s, ch, false))
+        return;
+    update(c);
+    if (!text || c->oom || s->graph_type < PH_ABBREV || s->word_prefix ||
+        (c->cand_count && s->mixed->source[0] == MIX_USER))
+        return;
+    if (!prime_ctx_commit_append(c, text, len))
+        return;
+    if (index)
+        learn_input(c, 0, 4, text, len, NULL, 0);
+    ph_reset(c);
+    append(s, ch, false);
+    update(c);
+}
+
 static uint32_t ph_process_key(prime_context_t *c, const prime_key_event_t *ev, uint32_t ch)
 {
     const ph_opts_t *o = opts(c);
@@ -1074,8 +1133,7 @@ static uint32_t ph_process_key(prime_context_t *c, const prime_key_event_t *ev, 
      * Zhuyin digits 1 2 5 8 9 0); Shift+digit still selects. */
     ph_state_t *s = S(c);
     if (is_code_char(c, ch)) {
-        if (append(s, (char)ch, false))
-            update(c);
+        extend_code(c, (char)ch);
         return done;
     }
     bool after_syllable = s->len > s->consumed && s->input[s->len - 1] != PH_DELIMITER;

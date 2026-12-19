@@ -5,10 +5,17 @@
 ## 概况（2026-12-19）
 
 - M0–M7 完成，M9 完成韩文两套式，M10 完成第一、二步。M8（实机兼容性与发布）未开始。
-- `scripts/build.ps1 sdl -Test`：21 组 CTest（主机单元测试、Notepad、字体、各方法的 harness 回归用例）全部通过。
+- `scripts/build.ps1 sdl -Test`：22 组 CTest（主机单元测试、Notepad、字体、各方法的 harness 回归用例）全部通过。
 - 拼音整句评测 `tests/harness/pinyin_eval.txt`：97 / 98（唯一错误为"喝 / 和"，见 M3）。
 - `uefi-x64`、`uefi-aa64`、`win-x64`、`win-x86`、`win-arm64` 构建无警告。
 - 只在 QEMU（OVMF / AAVMF）和一台 Windows 11 x64 上验证过，没有在实体固件上运行。
+
+## 五笔拼音混输第二阶段（2026-12-19）
+
+- 默认 Smart 保留四码候选，在第五码尝试智能顶字。`wqvbkhlgnihao` 末尾按一次空格可得「你好中国你好」。完整拼音、可继续拼读的末音节和词典简拼受到保护。首选简拼整词可排在孤立的扩展区字之前，例如 `jsj` 首选「计算机」。若两种解释都合理，仍建议手动确认边界。尚不支持任意混合串自动分段。
+- 随附方法开启 `smart_overflow`、`adaptive`、`show_wubi`，可分别关闭。自适应只在显式开启学习时生效，复用混输用户词典的近期选择，无新文件或格式变动。五笔反查展示词典内最短编码，首次使用按方法建索引，当前五笔 86 码表约占 1.57 MiB 额外内存。
+- 混输 81 例、纯五笔 55 例、纯拼音 68 例全部通过。两种拼音整句评测均为 97/98。新增 `mixed_eval` 回归，检查同码音节的首选和两方首屏覆盖、长简拼及反查提示。用 `python tests/harness/mixed_eval.py build/sdl/prime_harness.exe build/sdl/stage build/sdl/dictgen --exhaustive` 检查 177 个同码音节与 4,115 个前四码命中五笔的长简拼，均未提前上屏，排序符合预期。长简拼以纯拼音首选为对照，不代表词义准确率。
+- Windows x64、x86 打包版 TSF 宿主通过方法切换、连打、跨进程学习、隐私输入及关闭自适应测试。未重新注册或在 Windows 记事本实测本阶段。QEMU x64、AArch64 的 PRIME Notepad 验证顶字、候选提示及长拼音，最终文本均为「你好中国你好软件开发」。x64 的 `PrimeTest.efi learn` 通过 32 项。
 
 ## 五笔拼音混输第一阶段（2026-12-19）
 

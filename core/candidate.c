@@ -125,7 +125,7 @@ bool prime_ctx_add_candidate(prime_context_t *c, const char *text, uint32_t text
     return true;
 }
 
-static uint32_t text_hash(const char *t, size_t n)
+uint32_t prime_text_hash(const char *t, size_t n)
 {
     uint32_t h = 2166136261u;
     while (n--) {
@@ -140,7 +140,7 @@ bool prime_ctx_add_unique(prime_context_t *c, uint32_t *seen, bool compare_end,
                           const char *text, uint32_t len, uint32_t cost, uint32_t end)
 {
     uint32_t mask = PRIME_MAX_CANDIDATES * 2 - 1;
-    uint32_t h = text_hash(text, len) & mask;
+    uint32_t h = prime_text_hash(text, len) & mask;
     while (seen[h]) {
         const prime_cand_t *k = &c->cands[seen[h] - 1];
         if ((!compare_end || k->node == end) && k->text_len == len &&

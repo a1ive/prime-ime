@@ -1374,9 +1374,11 @@ void test_japanese(void)
 static void test_mixed(void)
 {
     static const char mix[] = "[method]\nid=mix\nengine=mixed\ndictionary=dict/py.dict\n"
-                              "table_dictionary=dict/t.dict\n[mixed]\nshow_source=true\n";
+                              "table_dictionary=dict/t.dict\n[mixed]\nshow_source=true\n"
+                              "show_wubi=true\nsmart_overflow=true\n";
     static const char codes[] = "a\t工\t1\nni\t悄\t1\nni\t你\t2\nnix\t补\t3\n"
-                                "xian\t西\t1\nlue\t形\t4\n";
+                                "xian\t西\t1\nlue\t形\t4\nwq\t你\t1\nw\t你\t2\n"
+                                "wqvb\t你好\t1\nggll\t一\t1\n";
     int allocs = 0;
     prime_host_t host = { &allocs, t_alloc, t_free, t_read, t_free_file, t_log };
     prime_engine_t *e;
@@ -1424,12 +1426,16 @@ static void test_mixed(void)
     CHECK(prime_context_create(e, &ctx) == PRIME_OK);
     prime_context_set_enabled(ctx, true, NULL);
     run(ctx, &km, "ni");
-    CHECK_STR(page(ctx), "你~拼 悄~五 补~x"); /* same text and end deduplicated */
+    CHECK_STR(page(ctx), "你~拼 w 悄~五 补~x"); /* same text and end deduplicated */
     CHECK(t_select(ctx, 1) & PRIME_RESULT_COMMIT);
     CHECK_STR(t_taken(ctx), "悄");
+    CHECK_STR(run(ctx, &km, "ggllnihao"), "一");
+    CHECK_STR(page(ctx), "你好~拼 wqvb 你~拼 w");
+    CHECK(t_select(ctx, 0) & PRIME_RESULT_COMMIT);
+    CHECK_STR(t_taken(ctx), "你好");
     CHECK_STR(run(ctx, &km, "a lue "), "工形"); /* a corrected spelling loses */
     run(ctx, &km, "xian");
-    CHECK_STR(page(ctx), "先~拼 西~五 西安~拼 西~拼");
+    CHECK_STR(page(ctx), "先~拼 西~五 西安~拼 西~拼 xian");
     CHECK(t_select(ctx, 3) & PRIME_RESULT_UPDATE);
     CHECK_STR(preedit(ctx), "西an"); /* same text, shorter coverage */
     CHECK(t_select(ctx, 0) & PRIME_RESULT_COMMIT);
@@ -1437,10 +1443,12 @@ static void test_mixed(void)
     CHECK(prime_context_set_method(ctx, 3) == PRIME_OK);
     run(ctx, &km, "ni");
     CHECK_STR(page(ctx), "悄 你");
+    CHECK_STR(run(ctx, &km, "ggllnihao{Enter}"), "ggllnihao"); /* overflow off */
     CHECK(prime_context_set_method(ctx, 4) == PRIME_OK);
     CHECK_STR(run(ctx, &km, "a "), "啊");
     prime_context_destroy(ctx);
     check_atomic(e, &km, "ni{Down} {Backspace}xian4{Backspace}n ");
+    check_atomic(e, &km, "ggllnihao ");
     CHECK(prime_engine_destroy(e) == PRIME_OK);
     CHECK(allocs == 0 && !g_open_files);
     g_files[3].path = g_files[4].path = NULL;
