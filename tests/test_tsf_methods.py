@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Check actual committed text in independent TSF processes with a shared test HKCU."""
+from contextlib import contextmanager
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+import winreg
+
+
+def test(exe, dll, root, key, prefs):
+    for name in ("PrimeTsf.dll", "methods/pinyin.ini", "dict/pinyin.dict",
+                 "methods/wubi86.ini", "dict/wubi86.dict"):
+        dest = root / name
+        dest.parent.mkdir(exist_ok=True)
+        shutil.copyfile(dll.parent / name, dest)
+    ini = root / "prime.ini"
+    ini.write_text("[windows]\nzh_CN = pinyin, wubi86\n", encoding="utf-8")
+
+    @contextmanager
+    def host():
+        with subprocess.Popen([exe, root / "PrimeTsf.dll", key], text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+            def send(keys):
+                print(0, keys, file=p.stdin, flush=True)
+                response = p.stdout.readline().split()
+                assert response, "host exited before reporting document text"
+                return "".join(chr(int(x, 16)) for x in response[1:])
+            try:
+                yield send
+            finally:
+                p.stdin.close()
+                assert p.wait(timeout=5) == 0
+
+    def selected():
+        return winreg.QueryValueEx(prefs, "zh_CN")[0]
+
+    winreg.SetValueEx(prefs, "zh_TW", 0, winreg.REG_SZ, "cangjie5")
+    with host() as a, host() as b:
+        assert b("SHI1") == "是"
+        b(":blur")
+        a(":next")
+        assert selected() == "wubi86"
+        a(":blur")
+        b(":focus")
+        assert b("WQVB1") == "是你好"
+        with host() as fresh:
+            assert fresh("WQ1") == "你"
+        # The original Wubi composition survives a preference change.
+        b("WQ")
+        b(":blur")
+        a(":focus")
+        a(":next")
+        assert selected() == "pinyin"
+        a(":blur")
+        b(":focus")
+        assert b("1") == "是你好你"
+        assert b("SHI1") == "是你好你是"
+        b(":toggle")
+        b(":blur")
+        a(":focus")
+        a(":next")
+        a(":blur")
+        b(":focus")
+        b(":next")  # direct input -> enabled, no method change
+        assert selected() == "wubi86"
+        assert b("WQ1") == "是你好你是你"
+    assert winreg.QueryValueEx(prefs, "zh_TW")[0] == "cangjie5"
+    # Missing dictionary and selective installation both fall back locally.
+    installed = root / "installed.ini"
+    installed.write_text("[installation]\nmethods = pinyin\n", encoding="utf-8")
+    with host() as single:
+        single(":next")
+        assert single("SHI1") == "是"
+    installed.unlink()
+    (root / "dict/wubi86.dict").unlink()
+    with host() as fallback:
+        assert fallback("SHI1") == "是"
+    assert selected() == "wubi86"
+
+
+if __name__ == "__main__":
+    key = rf"Software\PRIME-test-{uuid.uuid4()}"
+    with tempfile.TemporaryDirectory(dir=Path(sys.argv[1]).parent) as work:
+        try:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key + r"\Software\PRIME\Methods") as prefs:
+                test(Path(sys.argv[1]), Path(sys.argv[2]), Path(work), key, prefs)
+        finally:
+            for suffix in (r"\Software\PRIME\Methods", r"\Software\PRIME", r"\Software", ""):
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key + suffix)

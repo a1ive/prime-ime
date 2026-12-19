@@ -2,6 +2,7 @@
 /* A real TSF UIElement sink, with and without TF_TMAE_UIELEMENTENABLEDONLY.
  * No system registration, keyboard injection, window or caret required. */
 #include "tsf.h"
+#include "test_registry.h"
 
 using prime_tsf::Ref;
 using List = ITfCandidateListUIElementBehavior;
@@ -264,6 +265,8 @@ static int Test(HMODULE dll, DWORD flags)
 int wmain(int argc, wchar_t **argv)
 {
     CHECK(argc == 2 && SUCCEEDED(CoInitialize(nullptr)));
+    TestRegistry registry;
+    CHECK(registry.Init());
     HMODULE dll = LoadLibraryW(argv[1]);
     CHECK(dll);
     int result = Test(dll, TF_TMAE_UIELEMENTENABLEDONLY);

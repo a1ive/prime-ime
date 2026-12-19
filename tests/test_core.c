@@ -721,6 +721,26 @@ static bool win32_key(uint32_t vk, uint32_t text, bool extended, const uint8_t *
     return prime_win32_translate_key(&k, ev);
 }
 
+static void *method_alloc(void *user, size_t size) { return malloc(size); }
+static void method_free(void *user, void *ptr) { free(ptr); }
+
+static void test_win32_preferred_method(void)
+{
+    /* Two dictionary-free methods suffice to check ID and profile order. */
+    prime_host_t host = {NULL, method_alloc, method_free};
+    prime_engine_t *engine = NULL;
+    CHECK(prime_engine_create(&host, &engine) == PRIME_OK);
+    CHECK(prime_win32_preferred_method(engine, "missing") == PRIME_METHOD_NONE);
+    const char first[] = "[method]\nid=first\nengine=hangul\n";
+    const char second[] = "[method]\nid=second\nengine=hangul\n";
+    CHECK(prime_engine_add_method(engine, first, sizeof(first) - 1, NULL, 0) == PRIME_OK);
+    CHECK(prime_engine_add_method(engine, second, sizeof(second) - 1, NULL, 0) == PRIME_OK);
+    CHECK(prime_win32_preferred_method(engine, "second") == 1);
+    CHECK(prime_win32_preferred_method(engine, "first") == 0);
+    CHECK(prime_win32_preferred_method(engine, "uninstalled") == 0);
+    CHECK(prime_engine_destroy(engine) == PRIME_OK);
+}
+
 static void test_win32_input_mode(void)
 {
     CHECK(!prime_win32_private_scope(0) && !prime_win32_private_scope(57));
@@ -1113,6 +1133,7 @@ int main(void)
     RUN(test_uefi_translate);
     RUN(test_layout);
     RUN(test_win32_input_mode);
+    RUN(test_win32_preferred_method);
     RUN(test_win32_translate);
     RUN(test_utf16);
     RUN(test_setup);

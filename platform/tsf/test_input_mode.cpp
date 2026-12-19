@@ -2,6 +2,7 @@
 /* Exercise the staged DLL with real thread compartments. No registration,
  * profile installation, keyboard injection or changes to the default IME. */
 #include "tsf.h"
+#include "test_registry.h"
 
 using prime_tsf::Ref;
 
@@ -110,6 +111,8 @@ int wmain(int argc, wchar_t **argv)
 {
     bool japanese_only = argc == 3 && !wcscmp(argv[2], L"--japanese-only");
     CHECK((argc == 2 || japanese_only) && SUCCEEDED(CoInitialize(nullptr)));
+    TestRegistry registry;
+    CHECK(registry.Init());
     HMODULE dll = LoadLibraryW(argv[1]);
     CHECK(dll);
     int result = Test(dll, japanese_only);

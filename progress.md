@@ -141,6 +141,7 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 | 按键 | `platform/win32/win32_key_translate.c`；韩语 profile 下 VK 0x15 / 0x19 译为 Hangul / Hanja |
 | 激活 | 识别 `ActivateEx` 和 `GetActiveFlags` 的标志，支持仅 UIElement 激活，记录控制台和沉浸模式，拒绝安全模式和无 COM 激活。完整安全桌面支持已移出目标 |
 | UILess | 注册 `TIPCAP_UIELEMENTENABLED`。通过 `ITfUIElementMgr` 协商候选窗的显示，宿主可读取完整候选、自定义分页、移动高亮、确认和取消。仅 UIElement 线程不添加语言栏按钮 |
+| 方法选择 | 每个 Windows 账户按语言 profile 记住托盘或快捷键选择的方法 ID。激活或重新获得线程焦点时恢复，未完成的输入处理完后再同步 |
 | 输入模式 | 注册 `TIPCAP_INPUTMODECOMPARTMENT`。`OPENCLOSE`、`INPUTMODE_CONVERSION` 与 Core 双向同步开关和标点，日语开启时发布 `NATIVE \| FULLSHAPE \| ROMAN` |
 | 用户词典 | `[windows] learning = false` 默认关闭。启用后 `platform/tsf/user_store.cpp` 按方法独占锁文件，Core 以磁盘最新版本重放未保存记录。按文件变化刷新，写失败保留增量，不依赖服务进程 |
 | 隐私 | `platform/tsf/privacy.cpp` 检查当前输入范围和密码控件。隐私 context 不查用户词典、不学习。AppContainer、低完整性及提权进程禁用个性化 |
@@ -158,6 +159,8 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 `setup_parent_conflict` 覆盖临时目录中的冲突预检、选择变更、旧清单、非法参数和共享词典。`setup_selection` 用 TSF 宿主加载临时安装的 DLL，验证拼音搭配两版日文的选词上屏及仅装日文的激活回退。另用 x64 和 x86 Release DLL 分别复测完整版与精简版组合。`PRIME_SETUP_TEST=1` 跳过系统注册，选择变更后的实际系统语言列表与记事本输入尚未实测。
 
 实测（Windows 11 x64）：Notepad3、Word、记事本中拼音、五笔、韩文输入正常；安装后 x64 / x86 DLL 分别注册到 64 / 32 位视图。激活时打开拼音词典（映射 + 结构检查）15 ms。PrimeSetup 在临时目录中以 `PRIME_SETUP_TEST=1` 验证了全新安装、重装、占用文件替换、清单认领与越界路径、卸载等 10 组场景。
+
+方法选择验证（Windows 11 x64）：`tsf_methods` 在隔离的注册表下用多个 TSF 宿主核对五笔和拼音上屏、组字期间切换及词典不可用时的回退。另用 x64 和 x86 Release DLL 在两个进程间双向切换，并在 x64 宿主中通过语言栏右键菜单选择五笔、停用再激活。系统未注册可用的 PRIME COM 类，未验证 Windows 记事本与其他桌面应用间的实际切换。
 
 输入模式验证（Windows 11 x64）：`tsf_input_mode` 在独立 TSF 线程中直接加载构建的 DLL，检查激活限制、宿主写入、标点偏好、日语模式和停用后解除监听。另用 x64 / x86 测试进程对五个 profile 发送激活通知，核对模式、Shift、Ctrl+. 和托盘切换。安装后在经典记事本中用拼音输入「你好」，验证 Shift 直通和中英文标点切换。
 

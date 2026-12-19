@@ -627,7 +627,7 @@ if(PRIME_DESKTOP)
     foreach(_test IN ITEMS test_tsf_mode test_tsf_learning test_tsf_uiless)
       target_compile_features(${_test} PRIVATE cxx_std_17)
       target_compile_options(${_test} PRIVATE -fno-exceptions -fno-rtti)
-      target_link_libraries(${_test} PRIVATE prime ole32 oleaut32 uuid user32)
+      target_link_libraries(${_test} PRIVATE prime ole32 oleaut32 uuid user32 advapi32)
       add_dependencies(${_test} prime_tsf prime_data)
       prime_warnings(${_test})
     endforeach()
@@ -638,6 +638,12 @@ if(PRIME_DESKTOP)
         COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/test_tsf_learning.py"
           "$<TARGET_FILE:test_tsf_learning>" "$<TARGET_FILE:prime_tsf>")
       set_tests_properties(tsf_learning PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77)
+      if(PRIME_HAVE_PINYIN AND EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
+        add_test(NAME tsf_methods
+          COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/test_tsf_methods.py"
+            "$<TARGET_FILE:test_tsf_learning>" "$<TARGET_FILE:prime_tsf>")
+        set_tests_properties(tsf_methods PROPERTIES TIMEOUT 45)
+      endif()
     endif()
   endif()
 

@@ -24,6 +24,18 @@ bool prime_win32_ascii_punct(const prime_state_t *state, uint32_t conversion)
     return !(conversion & PRIME_MODE_SYMBOL);
 }
 
+uint32_t prime_win32_preferred_method(prime_engine_t *engine, const char *id)
+{
+    uint32_t preferred = prime_engine_find_method(engine, id);
+    if (preferred != PRIME_METHOD_NONE && prime_engine_open_method(engine, preferred) == PRIME_OK)
+        return preferred;
+    for (uint32_t i = 0; i < prime_engine_method_count(engine); ++i) {
+        if (i != preferred && prime_engine_open_method(engine, i) == PRIME_OK)
+            return i;
+    }
+    return PRIME_METHOD_NONE;
+}
+
 bool prime_win32_private_scope(int scope)
 {
     return scope == 31 || scope == 61 || (scope >= 63 && scope <= 66);

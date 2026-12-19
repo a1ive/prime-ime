@@ -128,6 +128,8 @@ PrimeSetup preserves the installed `prime.ini` and records the selection in `ins
 
 Use `arm64\PrimeSetup.exe` on ARM64 and `x86\PrimeSetup.exe` on 32-bit Windows. Then press Win+Space and pick **PRIME**; if it is missing, add the keyboard under Settings › Time & language › Language & region. Tap Shift, press Ctrl+Space or the Hankaku/Zenkaku / Han/Yeong key to turn the IME on or off; Ctrl+Shift+Space switches the method. The methods of each language are set in the `[windows]` section of `prime.ini`.
 
+PRIME remembers the last method you chose from the tray menu or with Ctrl+Shift+Space for each language profile. If you choose Wubi in one app, you can keep using it in the next. When you return to unfinished input, the change takes effect after you finish or cancel it. PRIME stores the choice under `HKCU\Software\PRIME\Methods` even when learning is off. If the method is unavailable, PRIME uses the first working method in the configured order.
+
 Reinstalling skips unchanged files; files in use are renamed to `*.old` and deleted at the next restart. Set `PRIME_TSF_LOG=<file>` to log to a file.
 
 **Windows learning is off by default.** To enable it, set `learning = true` in the `[windows]` section of the installed `prime.ini` and restart applications that use PRIME. The separate `[ime]` setting does not enable Windows learning. Desktop applications under your account share selections by input method without a background service. Input codes, chosen words and phrases are stored **unencrypted** in `%LOCALAPPDATA%\PRIME\user\<id>.dict`.

@@ -283,6 +283,9 @@ private:
     bool KeyboardDisabled(ITfContext *pic);
     void SwitchProfile(int profile);
     void DestroyContext();
+    void RememberMethod(uint32_t previous = PRIME_METHOD_NONE);
+    bool RestoreMethod();
+    void RetryMethodRestore();
     void StateChanged();
     void WriteInputMode();
     void SetEnabled(bool enabled, const DWORD *conversion = nullptr);
@@ -324,6 +327,7 @@ private:
     CandidateElement *element_ = nullptr;
     bool ui_only_ = false;
     bool thread_blurred_ = false;
+    bool method_pending_ = false;
     bool candidates_stale_ = false;
     LangBarButton *langbar_ = nullptr;
 

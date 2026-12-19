@@ -55,6 +55,9 @@ wq{F12}wq -> wqwq
 # Raw commit (used by Notepad Save) leaves no pending code.
 wq{Enter}wq{Space} -> wq你
 {F12}{F11}wq{Space} -> 你
+# method_next only enables a disabled IME. A single method keeps its preedit.
+{F12}{F11}wqvb1 -> 你好
+wq{F11}1 -> 你
 
 # Chinese / ASCII punctuation, including changes during composition.
 wq{Ctrl+.}, -> 你,

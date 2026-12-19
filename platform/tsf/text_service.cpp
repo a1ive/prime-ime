@@ -288,6 +288,7 @@ STDMETHODIMP TextService::Deactivate()
 
 void TextService::DestroyContext()
 {
+    method_pending_ = false;
     SaveUsers(engine_, true);
     CoreGuard g;
     if (ctx_)
@@ -298,8 +299,11 @@ void TextService::DestroyContext()
 
 void TextService::SwitchProfile(int profile)
 {
-    if (profile == profile_ && ctx_)
+    if (profile == profile_ && ctx_) {
+        if (RestoreMethod())
+            StateChanged();
         return;
+    }
     {
         CoreGuard guard;
         unsigned mask = InstalledProfilesLocked();
@@ -330,6 +334,7 @@ void TextService::SwitchProfile(int profile)
                     (unsigned)(GetTickCount64() - t0));
         }
     }
+    RestoreMethod();
     StateChanged();
 }
 
@@ -343,6 +348,69 @@ STDMETHODIMP TextService::OnActivated(DWORD type, LANGID, REFCLSID clsid, REFGUI
 }
 
 /* ----------------------------------------------------------------- state */
+
+/* Profile names and method IDs are ASCII. Store IDs, since the installed
+ * subset and the order in prime.ini can change between activations. */
+static const char kMethodsKey[] = "Software\\PRIME\\Methods";
+
+void TextService::RememberMethod(uint32_t previous)
+{
+    if (!ctx_)
+        return;
+    prime_method_info_t info;
+    {
+        CoreGuard g;
+        prime_state_t st;
+        prime_context_get_state(ctx_, &st);
+        /* method_next can just turn on a disabled IME. */
+        if (st.method == previous ||
+            prime_engine_method_info(engine_->engine, st.method, &info) != PRIME_OK)
+            return;
+    }
+    method_pending_ = false;
+    if (!UserThreadAllowed())
+        return;
+    /* Method metadata lives for the lifetime of the process engine. */
+    LONG rc = RegSetKeyValueA(HKEY_CURRENT_USER, kMethodsKey, prime_profile_keys[profile_],
+                              REG_SZ, info.id, (DWORD)strlen(info.id) + 1);
+    if (rc != ERROR_SUCCESS)
+        Log("cannot save method preference (%ld)", rc);
+}
+
+bool TextService::RestoreMethod()
+{
+    method_pending_ = false;
+    if (!ctx_ || deactivating_)
+        return false;
+    /* set_method discards preedit. Wait for the original composition and
+     * any queued commit before reading the latest choice, once, at idle. */
+    prime_state_t st;
+    {
+        CoreGuard g;
+        prime_context_get_state(ctx_, &st);
+    }
+    if (syncing_ || st.composing || st.commit_pending) {
+        method_pending_ = true;
+        return false;
+    }
+    char id[PRIME_SETUP_ID];
+    DWORD size = sizeof(id);
+    if (!UserThreadAllowed() ||
+        RegGetValueA(HKEY_CURRENT_USER, kMethodsKey, prime_profile_keys[profile_], RRF_RT_REG_SZ,
+                     nullptr, id, &size) != ERROR_SUCCESS || size < 2 || strlen(id) + 1 != size)
+        return false;
+
+    CoreGuard g;
+    uint32_t index = prime_win32_preferred_method(engine_->engine, id);
+    return index != PRIME_METHOD_NONE && index != st.method &&
+           prime_context_set_method(ctx_, index) == PRIME_OK;
+}
+
+void TextService::RetryMethodRestore()
+{
+    if (method_pending_ && !thread_blurred_ && RestoreMethod())
+        StateChanged();
+}
 
 void TextService::StateChanged()
 {
@@ -443,6 +511,7 @@ void TextService::ShowMethodMenu(POINT pt)
     HMENU menu = CreatePopupMenu();
     if (!menu || !owner)
         return;
+    int profile = profile_;
     uint32_t count, current;
     {
         CoreGuard g;
@@ -464,14 +533,19 @@ void TextService::ShowMethodMenu(POINT pt)
     int cmd = (int)TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x,
                                     pt.y, owner, nullptr);
     DestroyMenu(menu);
+    if (!ctx_ || profile_ != profile)
+        return;
     if (cmd == 1) {
         SetEnabled(false);
     } else if (cmd >= 100 && (uint32_t)(cmd - 100) < count) {
         {
             CoreGuard g;
-            if (prime_context_set_method(ctx_, (uint32_t)(cmd - 100)) != PRIME_OK)
+            if (prime_context_set_method(ctx_, (uint32_t)(cmd - 100)) != PRIME_OK) {
                 Log("cannot open method %d", cmd - 100);
+                return;
+            }
         }
+        RememberMethod();
         SetEnabled(true);
         Apply(PRIME_RESULT_UPDATE | PRIME_RESULT_STATE);
     }
@@ -502,6 +576,8 @@ STDMETHODIMP TextService::OnSetThreadFocus()
     Ref<ITfContext> pic;
     if (FocusContext(pic))
         RetryFinishes(pic.get());
+    if (RestoreMethod())
+        StateChanged();
     RequestSync();
     return S_OK;
 }
@@ -577,9 +653,9 @@ bool TextService::ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp)
     if (!BindTarget(pic) || !PrepareUser(pic))
         return false;
     uint32_t r = 0;
+    prime_state_t st;
     {
         CoreGuard g;
-        prime_state_t st;
         prime_context_get_state(ctx_, &st);
         /* Off: only the IME keys reach the core (direct input). */
         if (!st.enabled && ev.action != PRIME_ACTION_IME_TOGGLE &&
@@ -592,6 +668,8 @@ bool TextService::ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp)
             != PRIME_OK)
             return true;
     }
+    if (ev.action == PRIME_ACTION_METHOD_NEXT)
+        RememberMethod(st.method);
     if (ev.action == PRIME_ACTION_IME_TOGGLE || ev.action == PRIME_ACTION_METHOD_NEXT)
         r |= PRIME_RESULT_STATE;
     Apply(r);

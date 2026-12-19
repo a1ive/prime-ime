@@ -277,6 +277,8 @@ bool TextService::FinishComposition(bool keep_context)
         f->Release();
     }
     EndCandidates();
+    if (keep_context)
+        RetryMethodRestore();
     return true;
 }
 
@@ -424,6 +426,7 @@ STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition *
         prime_context_reset(ctx_, nullptr);
     }
     EndCandidates();
+    RetryMethodRestore();
     return S_OK;
 }
 
@@ -515,6 +518,8 @@ HRESULT TextService::Sync(TfEditCookie ec, FinishSession *target)
     syncing_ = false;
     if (deactivate_pending_)
         Deactivate();
+    else
+        RetryMethodRestore();
     return hr;
 }
 

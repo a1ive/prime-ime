@@ -205,6 +205,7 @@ SDL3 提供显示、键盘、鼠标，可直接映射真实的半角/全角、�
 
 **激活与输入模式**
 
+- 按 Windows 用户和语言 profile 记住最近选择的方法。托盘菜单选中方法或 `method_next` 实际切换后，把方法 ID 写入 `HKCU\Software\PRIME\Methods` 下以 profile 名命名的字符串值（如 `zh_CN = wubi86`）。此设置独立于词典学习。激活及线程重新获得焦点时读取，若正在组字或有待提交文本则等处理完再读。只在该 profile 已加载的方法中匹配，方法不可用时按配置顺序回退，不覆盖偏好。开关、标点和组字仍属于各自的上下文。
 - 合并 `ITfTextInputProcessorEx::ActivateEx` 的参数和 `ITfThreadMgrEx::GetActiveFlags` 的结果。控制台、沉浸模式和 `UIELEMENTENABLEDONLY` 记入日志。遇到 `SECUREMODE` 或 `COMLESS` 时，在写日志、打开词典和创建界面前拒绝激活。完整安全桌面支持不列入目标，不注册 `TIPCAP_SECUREMODE`。
 - profile 激活时按 `[windows] enabled` 初始化，向线程管理器发布 `KEYBOARD_OPENCLOSE` 和 `KEYBOARD_INPUTMODE_CONVERSION`。之后两者双向同步。开关对应 `NATIVE`，关闭时保留上下文中的标点偏好。具有标点表的方法开启时用 `SYMBOL` 表示使用该表，清除此位选择 ASCII 标点。日语开启时另设 `FULLSHAPE | ROMAN`，F6–F10 仅转换当前组字。
 - 仅接受 `VT_I4` 通知，空值不改变状态。宿主写入转换模式时只应用支持的开关与标点位，回调期间不回写通知来源。下次 PRIME 主动更新时按实际输入模式发布，保留与脚本、宽度及标点无关的位。

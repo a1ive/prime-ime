@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* A small TSF host driven by tests/test_tsf_learning.py. Each process has
+/* A small TSF host for learning and method tests. Each process has
  * its own service, document and scope. No registration or input injection. */
 #include "tsf.h"
+#include "test_registry.h"
 #include <initguid.h>
 #include <inputscope.h>
 
@@ -104,6 +105,8 @@ static int Test(HMODULE dll)
                                          zh, nullptr, TF_IPSINK_FLAG_ACTIVE)));
     Ref<ITfKeyEventSink> keys;
     CHECK(SUCCEEDED(service->QueryInterface(IID_ITfKeyEventSink, keys.put_void())));
+    Ref<ITfThreadFocusSink> focus;
+    CHECK(SUCCEEDED(service->QueryInterface(IID_ITfThreadFocusSink, focus.put_void())));
     Owner owner;
     Ref<ITfDocumentMgr> doc;
     Ref<ITfContext> ctx;
@@ -125,12 +128,26 @@ static int Test(HMODULE dll)
         char input[32];
         CHECK(sscanf(line, "%d %31s", &scope, input) == 2);
         owner.scope = (InputScope)scope;
+        if (!strcmp(input, ":blur") || !strcmp(input, ":focus")) {
+            CHECK(SUCCEEDED(input[1] == 'b' ? focus->OnKillThreadFocus() : focus->OnSetThreadFocus()));
+            input[0] = 0;
+        } else if (!strcmp(input, ":next") || !strcmp(input, ":toggle")) {
+            state[VK_CONTROL] = state[VK_LCONTROL] = 0x80;
+            if (input[1] == 'n')
+                state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
+            CHECK(SetKeyboardState(state));
+            strcpy_s(input, " ");
+        }
         for (const char *p = input; *p; ++p) {
             UINT vk = (UINT)*p;
             BOOL eaten = FALSE;
             CHECK(SUCCEEDED(keys->OnKeyDown(ctx.get(), vk, MapVirtualKeyW(vk, 0) << 16, &eaten)));
             CHECK(eaten);
             keys->OnKeyUp(ctx.get(), vk, 0, &eaten);
+        }
+        if (state[VK_CONTROL]) {
+            memset(state, 0, sizeof(state));
+            CHECK(SetKeyboardState(state));
         }
         HRESULT hr = E_FAIL;
         CHECK(ctx->RequestEditSession(tid, &owner, TF_ES_SYNC | TF_ES_READ, &hr) == S_OK);
@@ -145,7 +162,9 @@ static int Test(HMODULE dll)
 
 int wmain(int argc, wchar_t **argv)
 {
-    CHECK(argc == 2 && SUCCEEDED(CoInitialize(nullptr)));
+    CHECK((argc == 2 || argc == 3) && SUCCEEDED(CoInitialize(nullptr)));
+    TestRegistry registry;
+    CHECK(registry.Init(argc == 3 ? argv[2] : nullptr));
     HMODULE dll = LoadLibraryW(argv[1]);
     CHECK(dll);
     int result = Test(dll);
