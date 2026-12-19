@@ -11,6 +11,7 @@
 
 extern "C" {
 #include "win32_utf16.h"
+#include "win32_setup.h"
 }
 
 namespace prime_tsf {
@@ -174,8 +175,6 @@ static void HostLog(void *, const char *message)
 /* ---------------------------------------------------------------- config */
 
 struct Config {
-    int profile;
-    char methods[256];
     bool enabled;
     bool learning;
     bool ascii_punct;
@@ -214,9 +213,7 @@ static bool ConfigCb(void *user, prime_span_t section, prime_span_t key, prime_s
         SpanBool(value, &c->ascii_punct);
     } else if (prime_span_eq(section, "windows")) {
         bool b;
-        if (prime_span_eq(key, kProfiles[c->profile].key))
-            CopySpan(c->methods, sizeof(c->methods), value);
-        else if (prime_span_eq(key, "enabled") && SpanBool(value, &b))
+        if (prime_span_eq(key, "enabled") && SpanBool(value, &b))
             c->enabled = b;
         else if (prime_span_eq(key, "learning") && SpanBool(value, &b))
             c->learning = b;
@@ -239,26 +236,52 @@ static bool ValidLayoutName(const char *s)
     return true;
 }
 
+/* Called under CoreGuard, including from registration. Neither registration
+ * nor fallback needs to create engines or map dictionaries. */
+static unsigned LoadConfig(Config *cfg, prime_methods_t profiles[PRIME_PROFILE_COUNT])
+{
+    prime_methods_t installed;
+    void *ini;
+    size_t len;
+    prime_status_t status = HostReadFile(nullptr, PRIME_SETUP_STATE, &ini, &len);
+    if (status == PRIME_OK) {
+        bool valid = prime_methods_read(&installed, (const char *)ini, len);
+        HostFreeFile(nullptr, ini);
+        if (!valid)
+            return 0;
+    } else if (status != PRIME_E_NOT_FOUND) {
+        return 0;
+    }
+    if (HostReadFile(nullptr, "prime.ini", &ini, &len) != PRIME_OK) {
+        Log("cannot read prime.ini");
+        return 0;
+    }
+    if (cfg) {
+        cfg->enabled = true;
+        cfg->shift_toggle = true;
+        cfg->vertical = -1;
+        strcpy_s(cfg->layout, "ansi");
+        prime_ini_parse((const char *)ini, len, ConfigCb, cfg, nullptr);
+    }
+    unsigned mask = prime_methods_profiles((const char *)ini, len,
+                                           status == PRIME_OK ? &installed : nullptr, profiles);
+    HostFreeFile(nullptr, ini);
+    return mask;
+}
+
+unsigned InstalledProfilesLocked()
+{
+    prime_methods_t profiles[PRIME_PROFILE_COUNT];
+    return LoadConfig(nullptr, profiles);
+}
+
 static Engine *CreateEngine(int profile)
 {
-    if (!FindDataDir()) {
-        Log("prime.ini not found next to the DLL");
-        return nullptr;
-    }
     Config cfg = {};
-    cfg.profile = profile;
-    cfg.enabled = true;
-    cfg.shift_toggle = true;
-    cfg.vertical = -1;
-    strcpy_s(cfg.methods, kProfiles[profile].methods);
-    strcpy_s(cfg.layout, "ansi");
-    void *ini = nullptr;
-    size_t ini_len = 0;
-    if (HostReadFile(nullptr, "prime.ini", &ini, &ini_len) == PRIME_OK) {
-        prime_ini_parse((const char *)ini, ini_len, ConfigCb, &cfg, nullptr);
-        HostFreeFile(nullptr, ini);
-    }
-
+    prime_methods_t profiles[PRIME_PROFILE_COUNT];
+    if (!(LoadConfig(&cfg, profiles) & (1u << profile)))
+        return nullptr;
+    const prime_methods_t &methods = profiles[profile];
     Engine *e = (Engine *)HostAlloc(nullptr, sizeof(Engine));
     if (!e)
         return nullptr;
@@ -284,21 +307,15 @@ static Engine *CreateEngine(int profile)
     e->learning = cfg.learning && InitUserStore(e) &&
                   prime_engine_enable_shared_user(e->engine) == PRIME_OK;
 
-    const char *p = cfg.methods;
-    while (*p) {
-        while (*p == ' ' || *p == ',')
-            p++;
-        const char *start = p;
-        while (*p && *p != ' ' && *p != ',')
-            p++;
-        if (p == start)
-            break;
-        char id[64];
-        size_t len = (size_t)(p - start) < sizeof(id) - 1 ? (size_t)(p - start) : sizeof(id) - 1;
-        memcpy(id, start, len);
-        id[len] = 0;
+    for (int i = 0; i < methods.count; i++) {
+        const char *id = methods.id[i];
         if (prime_engine_load_method(e->engine, id) != PRIME_OK)
-            Log("%s: method %s not available", kProfiles[profile].key, id);
+            Log("%s: method %s not available", prime_profile_keys[profile], id);
+    }
+    if (!prime_engine_method_count(e->engine)) {
+        prime_engine_destroy(e->engine);
+        HostFree(nullptr, e);
+        return nullptr;
     }
 
     prime_keymap_load_default(&e->keymap, "windows");
@@ -314,7 +331,7 @@ static Engine *CreateEngine(int profile)
             HostFreeFile(nullptr, text);
         }
     }
-    Log("%s: %u method(s)", kProfiles[profile].key,
+    Log("%s: %u method(s)", prime_profile_keys[profile],
         (unsigned)prime_engine_method_count(e->engine));
     return e;
 }

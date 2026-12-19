@@ -351,6 +351,27 @@ static void RemoveEmptyDirectories(const PathSet *files)
 
 /* ----------------------------------------------------------- manifest */
 
+/* Publish generated files only after writing the complete replacement. */
+static bool WriteAtomic(const wchar_t *path, const char *buf, size_t n, bool replace)
+{
+    wchar_t temp[PATH_CAP];
+    if (_snwprintf_s(temp, PATH_CAP, _TRUNCATE, L"%s.%lu-%u.tmp", path,
+                     GetCurrentProcessId(), g_renames++) < 0)
+        return Fail(L"path too long: %s", path);
+    HANDLE f = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return Fail(L"cannot write %s: %s", path, ErrorText(GetLastError()));
+    DWORD written;
+    bool ok = WriteFile(f, buf, (DWORD)n, &written, NULL) && written == n;
+    CloseHandle(f);
+    DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+    if (ok && MoveFileExW(temp, path, flags))
+        return true;
+    DeleteFileW(temp);
+    return Fail(L"cannot write %s", path);
+}
+
 static bool WriteManifest(void)
 {
     static char buf[MAX_ENTRIES * (REL_CAP + 2)];
@@ -362,21 +383,7 @@ static bool WriteManifest(void)
         buf[n++] = '\r';
         buf[n++] = '\n';
     }
-    wchar_t temp[PATH_CAP];
-    if (_snwprintf_s(temp, PATH_CAP, _TRUNCATE, L"%s.%lu-%u.tmp", g_manifest,
-                     GetCurrentProcessId(), g_renames++) < 0)
-        return Fail(L"path too long: %s", g_manifest);
-    HANDLE f = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE)
-        return Fail(L"cannot write %s: %s", g_manifest, ErrorText(GetLastError()));
-    DWORD written;
-    bool ok = WriteFile(f, buf, (DWORD)n, &written, NULL) && written == n;
-    CloseHandle(f);
-    if (ok && MoveFileExW(temp, g_manifest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        return true;
-    DeleteFileW(temp);
-    return Fail(L"cannot write %s", g_manifest);
+    return WriteAtomic(g_manifest, buf, n, true);
 }
 
 static bool ReadManifest(void)
@@ -658,6 +665,111 @@ static bool PlanFile(const char *rel)
     return Add(&g_install, rel);
 }
 
+/* Keep ownership and selection separate. Only the manifest grants permission
+ * to replace or delete a file, including installed.ini itself. */
+static bool MethodFile(const char *rel)
+{
+    return !_strnicmp(rel, "methods\\", 8) || !_strnicmp(rel, "dict\\", 5);
+}
+
+static bool Inventory(const PathSet *files, prime_methods_t *methods)
+{
+    methods->count = 0;
+    for (int i = 0; i < files->count; i++) {
+        const char *rel = files->rel[i];
+        size_t n = strlen(rel);
+        if (n > 12 && !_strnicmp(rel, "methods\\", 8) && !_stricmp(rel + n - 4, ".ini") &&
+            !prime_methods_add(methods, rel + 8, n - 12))
+            return Fail(L"invalid method file or too many methods: %S", rel);
+    }
+    return true;
+}
+
+static bool InstalledMethods(prime_methods_t *methods)
+{
+    if (Find(&g_owned, PRIME_SETUP_STATE) < 0)
+        return Inventory(&g_owned, methods);
+    wchar_t path[PATH_CAP];
+    char *data;
+    size_t len;
+    if (!TargetPath(PRIME_SETUP_STATE, path) || !ReadAll(path, &data, &len))
+        return false;
+    bool ok = prime_methods_read(methods, data, len);
+    HeapFree(GetProcessHeap(), 0, data);
+    return ok || Fail(L"invalid %s; reinstall with --methods=... to repair", path);
+}
+
+static bool PlanMethods(const prime_methods_t *methods, bool removing)
+{
+    const PathSet *files = removing ? &g_owned : &g_data;
+    for (int i = 0; i < methods->count; i++) {
+        const char *id = methods->id[i];
+        char rel[REL_CAP], dict[REL_CAP];
+        sprintf_s(rel, REL_CAP, "methods\\%s.ini", id);
+        wchar_t path[PATH_CAP];
+        if (Find(files, rel) < 0 || !Join(path, removing ? g_target : g_package, rel))
+            return Fail(L"method unavailable: %S", id);
+        char *data;
+        size_t len;
+        if (!ReadAll(path, &data, &len))
+            return false;
+        bool ok = prime_method_dictionary(data, len, id, dict, sizeof(dict));
+        HeapFree(GetProcessHeap(), 0, data);
+        if (!ok)
+            return Fail(L"invalid method configuration: %s", path);
+        if (!PlanFile(rel))
+            return false;
+        if (*dict) {
+            if (Find(files, dict) < 0 || !Join(path, removing ? g_target : g_package, dict) ||
+                !IsFile(path))
+                return Fail(L"missing dictionary for %S: %S", id, dict);
+            if (!PlanFile(dict))
+                return false;
+        }
+    }
+    /* Preserve the installed keyboard and language settings on upgrade.
+     * Check the same profile mapping the DLL will use before changing files. */
+    wchar_t ini[PATH_CAP];
+    if (!TargetPath("prime.ini", ini))
+        return false;
+    if (Find(&g_owned, "prime.ini") < 0 || !IsFile(ini)) {
+        if (removing || !PackageFile("prime.ini", ini))
+            return Fail(L"missing prime.ini");
+    }
+    char *data;
+    size_t len;
+    if (!ReadAll(ini, &data, &len))
+        return false;
+    prime_methods_t profiles[PRIME_PROFILE_COUNT];
+    unsigned mask = prime_methods_profiles(data, len, methods, profiles);
+    HeapFree(GetProcessHeap(), 0, data);
+    if (!mask)
+        return Fail(L"no selected method is enabled in [windows] of %s", ini);
+    for (int i = 0; i < PRIME_PROFILE_COUNT; i++)
+        if (mask & (1u << i))
+            Print(L"Profile: %S", prime_profile_keys[i]);
+    return PlanFile(PRIME_SETUP_STATE);
+}
+
+static bool WriteSelection(const prime_methods_t *methods)
+{
+    char buf[64 + PRIME_SETUP_METHODS * PRIME_SETUP_ID] = "[installation]\r\nmethods = ";
+    for (int i = 0; i < methods->count; i++) {
+        if (i)
+            strcat_s(buf, sizeof(buf), ",");
+        strcat_s(buf, sizeof(buf), methods->id[i]);
+    }
+    strcat_s(buf, sizeof(buf), "\r\n");
+    wchar_t path[PATH_CAP];
+    bool owned = Find(&g_owned, PRIME_SETUP_STATE) >= 0;
+    if (!TargetPath(PRIME_SETUP_STATE, path) || !WriteAtomic(path, buf, strlen(buf), owned))
+        return false;
+    if (owned || (Add(&g_owned, PRIME_SETUP_STATE) && WriteManifest()))
+        return true;
+    DeleteFileW(path);
+    return false;
+}
+
 static bool InstallTracked(const char *rel)
 {
     wchar_t src[PATH_CAP], dst[PATH_CAP];
@@ -706,37 +818,78 @@ static int Uninstall(void)
     return 0;
 }
 
-static int Install(void)
+static int Install(const prime_methods_t *methods, bool removing)
 {
     prime_setup_plan_t plan;
     prime_setup_plan(g_arch, &plan);
     wchar_t src[PATH_CAP], path[PATH_CAP];
-    if (!PackageFile(plan.dll, src)) {
+    if (!removing && !PackageFile(plan.dll, src)) {
         Fail(L"this package has no %S for %s Windows", plan.dll, ArchName(g_arch));
         return 1;
     }
     bool have_setup = PackageFile(plan.setup, src);
     bool have_wow = plan.wow_dll && g_regsvr_wow[0] && PackageFile(plan.wow_dll, src);
-    for (int i = 0; i < g_data.count; i++)
-        if (!PlanFile(g_data.rel[i]))
+    /* Partial removal works from the installed files alone. Do not copy
+     * anything from the calling package or drop a different architecture. */
+    const PathSet *files = removing ? &g_owned : &g_data;
+    for (int i = 0; i < files->count; i++) {
+        const char *rel = files->rel[i];
+        if (!MethodFile(rel) && !PlanFile(rel))
             return 1;
-    if ((have_setup && !PlanFile(plan.setup)) || !PlanFile(plan.dll) ||
-        (have_wow && !PlanFile(plan.wow_dll)))
+    }
+    if (!removing && ((have_setup && !PlanFile(plan.setup)) || !PlanFile(plan.dll) ||
+                      (have_wow && !PlanFile(plan.wow_dll))))
         return 1;
+    if (!methods->count) {
+        Fail(L"no methods in the package");
+        return 1;
+    }
+    if (!PlanMethods(methods, removing))
+        return 1;
+    if (removing && (Find(&g_install, plan.dll) < 0 || !TargetPath(plan.dll, path) ||
+                     !IsFile(path))) {
+        Fail(L"missing installed %S; reinstall to repair", plan.dll);
+        return 1;
+    }
+    if (!IsFile(g_manifest) && Find(&g_owned, plan.dll) < 0) {
+        /* Without evidence of an earlier installation, do not remove
+         * matching files outside the requested subset as obsolete. */
+        for (int i = g_owned.count - 1; i >= 0; i--)
+            if (Find(&g_install, g_owned.rel[i]) < 0)
+                RemoveAt(&g_owned, i);
+    }
     if (!EnsureDirectory(g_target))
         return 1;
     if (!IsFile(g_manifest) && !WriteManifest())
         return 1;
 
-    for (int i = 0; i < g_install.count; i++)
-        if (!InstallTracked(g_install.rel[i]))
-            return 1;
-    if (!TargetPath(plan.dll, path) || !Register(plan.dll, path))
+    if (!removing) {
+        for (int i = 0; i < g_install.count; i++) {
+            const char *rel = g_install.rel[i];
+            if (!_stricmp(rel, PRIME_SETUP_STATE))
+                continue;
+            if (!_stricmp(rel, "prime.ini") && Find(&g_owned, rel) >= 0 &&
+                TargetPath(rel, path) && IsFile(path))
+                continue;
+            if (!InstallTracked(rel))
+                return 1;
+        }
+    }
+    if (!WriteSelection(methods))
         return 1;
-    if (have_wow) {
-        if (!TargetPath(plan.wow_dll, path) || !Register(plan.wow_dll, path))
+    for (int i = 0; i < g_install.count; i++) {
+        const char *rel = g_install.rel[i];
+        if (prime_setup_classify(rel, strlen(rel)) != PRIME_SETUP_DLL)
+            continue;
+        if (!TargetPath(rel, path))
             return 1;
-    } else if (plan.wow_dll && g_regsvr_wow[0]) {
+        bool wow = prime_setup_dll_is_wow(g_arch, rel, strlen(rel));
+        if (removing && !g_test && !IsRegistered(path, wow))
+            continue;
+        if (!Register(rel, path))
+            return 1;
+    }
+    if (!removing && !have_wow && plan.wow_dll && g_regsvr_wow[0]) {
         Print(L"The package has no %S: 32-bit programs will not see PRIME.", plan.wow_dll);
     }
 
@@ -768,6 +921,10 @@ static int Install(void)
               g_in_use);
         Print(L"files; Windows deletes the old ones at the next restart.");
     }
+    if (removing) {
+        Print(L"PRIME updated in %s. Methods remaining: %d.", g_target, methods->count);
+        return 0;
+    }
     Print(L"PRIME installed in %s (%s).", g_target, ArchName(g_arch));
     Print(L"If it is not listed, add it in the language settings (keyboards), then switch with "
           L"Win+Space.");
@@ -779,7 +936,13 @@ static void Usage(void)
     Print(L"PrimeSetup: install or remove the PRIME input method.\r\n\r\n"
           L"  PrimeSetup [install] [directory]   install or update (default: "
           L"%%ProgramFiles%%\\PRIME)\r\n"
-          L"  PrimeSetup uninstall [directory]   remove the files the install put there\r\n\r\n"
+          L"  PrimeSetup install --methods=pinyin,japanese [directory]   select exactly\r\n"
+          L"  PrimeSetup install --add=wubi86 [directory]                add methods\r\n"
+          L"  PrimeSetup list [directory]                show installed method IDs\r\n"
+          L"  PrimeSetup uninstall --methods=pinyin [directory]          remove methods\r\n"
+          L"  PrimeSetup uninstall [directory]           remove PRIME\r\n\r\n"
+          L"New installs include all methods. Updates keep the installed selection.\r\n"
+          L"IDs: pinyin,wubi86,bopomofo,cangjie5,quick5,jyutping,japanese,japanese-lite,hangul2\r\n"
           L"Needs administrator rights. Running programs keep the files they use; Windows\r\n"
           L"deletes the replaced ones at the next restart.");
 }
@@ -808,7 +971,8 @@ static void PauseIfOwnConsole(void)
 
 static int Run(int argc, wchar_t **argv)
 {
-    bool uninstall = false;
+    bool uninstall = false, list = false, add = false;
+    prime_methods_t requested = { 0 };
     const wchar_t *target = NULL;
     for (int i = 1; i < argc; i++) {
         const wchar_t *a = argv[i];
@@ -823,6 +987,22 @@ static int Run(int argc, wchar_t **argv)
             uninstall = true;
             continue;
         }
+        if (i == 1 && lstrcmpiW(a, L"list") == 0) {
+            list = true;
+            continue;
+        }
+        if (!_wcsnicmp(a, L"--methods=", 10) || !_wcsnicmp(a, L"--add=", 6)) {
+            add = !_wcsnicmp(a, L"--add=", 6);
+            const wchar_t *value = a + (add ? 6 : 10);
+            char csv[PRIME_SETUP_METHODS * (PRIME_SETUP_ID + 2)];
+            int n = WideCharToMultiByte(CP_UTF8, 0, value, -1, csv, sizeof(csv), NULL, NULL);
+            if (list || (add && uninstall) || requested.count || !n ||
+                !prime_methods_parse(&requested, csv, (size_t)n - 1)) {
+                Usage();
+                return 2;
+            }
+            continue;
+        }
         if (target || a[0] == L'/' || a[0] == L'-') {
             Usage();
             return 2;
@@ -831,7 +1011,7 @@ static int Run(int argc, wchar_t **argv)
     }
 
     g_test = GetEnvironmentVariableW(L"PRIME_SETUP_TEST", NULL, 0) > 0;
-    if (!g_test && !IsAdministrator()) {
+    if (!list && !g_test && !IsAdministrator()) {
         Fail(L"installing an input method needs administrator rights (run as administrator).");
         return 1;
     }
@@ -870,16 +1050,80 @@ static int Run(int argc, wchar_t **argv)
 
     /* The package is needed to install, and to recognise earlier installs. */
     bool have_package = FindPackage();
-    if (!have_package && !uninstall) {
+    if (!have_package && !uninstall && !list) {
         Fail(L"prime.ini not found next to PrimeSetup.exe or in its parent directory");
         return 1;
     }
-    if (have_package && !ScanPackage(g_package, "", 0))
+    bool tracked = IsFile(g_manifest);
+    if (have_package && (!tracked || (!list && !uninstall)) && !ScanPackage(g_package, "", 0))
         return 1;
 
-    if (IsFile(g_manifest) ? !ReadManifest() : !AdoptLegacy())
+    if (tracked ? !ReadManifest() : !AdoptLegacy())
         return 1;
-    return uninstall ? Uninstall() : Install();
+    if (uninstall && !requested.count)
+        return Uninstall();
+
+    prime_methods_t methods = { 0 };
+    if (list || uninstall || add || !requested.count) {
+        if (!InstalledMethods(&methods))
+            return 1;
+    }
+    if (list) {
+        for (int i = 0; i < methods.count; i++)
+            Print(L"%S", methods.id[i]);
+        if (!methods.count)
+            Print(L"No PRIME methods installed.");
+        return 0;
+    }
+    if (uninstall) {
+        /* A stale or edited selection must not turn a partial removal into
+         * a full uninstall. The manifest still owns every installed method. */
+        prime_methods_t owned;
+        if (!Inventory(&g_owned, &owned))
+            return 1;
+        for (int i = 0; i < methods.count; i++) {
+            if (owned.count != methods.count || !prime_methods_has(&owned, methods.id[i])) {
+                Fail(L"selection and manifest disagree; reinstall to repair");
+                return 1;
+            }
+        }
+        for (int i = 0; i < requested.count; i++) {
+            if (!prime_methods_has(&methods, requested.id[i])) {
+                Fail(L"method not installed: %S", requested.id[i]);
+                return 1;
+            }
+        }
+        prime_methods_t keep = { 0 };
+        for (int i = 0; i < methods.count; i++) {
+            const char *id = methods.id[i];
+            if (!prime_methods_has(&requested, id))
+                prime_methods_add(&keep, id, strlen(id));
+        }
+        if (!keep.count)
+            return Uninstall();
+        /* A legacy DLL registers all profiles. Upgrade it from the package
+         * on the first selection change. */
+        bool legacy = Find(&g_owned, PRIME_SETUP_STATE) < 0;
+        if (legacy && tracked && (!have_package || !ScanPackage(g_package, "", 0))) {
+            Fail(L"upgrading a legacy installation requires the full package");
+            return 1;
+        }
+        return Install(&keep, !legacy);
+    }
+    if (add) {
+        for (int i = 0; i < requested.count; i++) {
+            const char *id = requested.id[i];
+            if (!prime_methods_add(&methods, id, strlen(id))) {
+                Fail(L"too many methods");
+                return 1;
+            }
+        }
+    } else if (requested.count) {
+        methods = requested;
+    } else if ((!tracked || !methods.count) && !Inventory(&g_data, &methods)) {
+        return 1;
+    }
+    return Install(&methods, false);
 }
 
 int wmain(int argc, wchar_t **argv)

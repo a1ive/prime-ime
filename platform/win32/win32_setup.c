@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "win32_setup.h"
+#include "prime_ini.h"
+
+#include <string.h>
 
 static char lower(char c)
 {
@@ -55,6 +58,8 @@ prime_setup_kind_t prime_setup_classify(const char *path, size_t len)
             return PRIME_SETUP_DLL;
         if (eq_nocase(path, len, "primesetup.exe"))
             return PRIME_SETUP_EXE;
+        if (eq_nocase(path, len, "installed.ini"))
+            return PRIME_SETUP_GENERATED;
         if (eq_nocase(path, len, "prime.ini") || eq_nocase(path, len, "notepad.ini"))
             return PRIME_SETUP_DATA;
         return PRIME_SETUP_INVALID;
@@ -124,4 +129,188 @@ void prime_setup_plan(prime_setup_arch_t arch, prime_setup_plan_t *plan)
 bool prime_setup_dll_is_wow(prime_setup_arch_t arch, const char *path, size_t len)
 {
     return arch != PRIME_SETUP_X86 && eq_nocase(path, len, "x86\\primetsf.dll");
+}
+
+bool prime_methods_has(const prime_methods_t *set, const char *id)
+{
+    for (int i = 0; i < set->count; i++)
+        if (eq_nocase(id, strlen(id), set->id[i]))
+            return true;
+    return false;
+}
+
+bool prime_methods_add(prime_methods_t *set, const char *id, size_t len)
+{
+    char key[PRIME_SETUP_ID];
+    if (!len || len >= sizeof(key))
+        return false;
+    for (size_t i = 0; i < len; i++) {
+        if (!name_char(id[i]) || id[i] == '.')
+            return false;
+        key[i] = lower(id[i]);
+    }
+    key[len] = 0;
+    if (prime_methods_has(set, key))
+        return true;
+    if (set->count == PRIME_SETUP_METHODS)
+        return false;
+    memcpy(set->id[set->count++], key, len + 1);
+    return true;
+}
+
+bool prime_methods_parse(prime_methods_t *set, const char *csv, size_t len)
+{
+    set->count = 0;
+    size_t pos = 0;
+    for (;;) {
+        while (pos < len && (csv[pos] == ' ' || csv[pos] == '\t'))
+            pos++;
+        size_t start = pos;
+        while (pos < len && csv[pos] != ',')
+            pos++;
+        size_t end = pos;
+        while (end > start && (csv[end - 1] == ' ' || csv[end - 1] == '\t'))
+            end--;
+        if (!prime_methods_add(set, csv + start, end - start))
+            return false;
+        if (pos == len)
+            return true;
+        pos++;
+    }
+}
+
+static bool read_selection(void *user, prime_span_t section, prime_span_t key,
+                           prime_span_t value, unsigned line)
+{
+    (void)line;
+    prime_methods_t *set = user;
+    if (set->count || !prime_span_eq(section, "installation") ||
+        !prime_span_eq(key, "methods") || !prime_methods_parse(set, value.ptr, value.len)) {
+        set->count = 0;
+        return false;
+    }
+    return true;
+}
+
+bool prime_methods_read(prime_methods_t *set, const char *ini, size_t len)
+{
+    set->count = 0;
+    return prime_ini_parse(ini, len, read_selection, set, NULL) == PRIME_OK && set->count > 0;
+}
+
+/* Both registration and engine creation use the configured order. A package
+ * with just one Japanese dictionary can satisfy either Japanese spelling. */
+static bool filter_profile(prime_methods_t *out, const char *configured,
+                           const prime_methods_t *installed)
+{
+    out->count = 0;
+    const char *p = configured;
+    while (*p) {
+        while (*p == ' ' || *p == ',' || *p == '\t')
+            p++;
+        if (!*p)
+            break;
+        const char *start = p;
+        while (*p && *p != ',' && *p != ' ' && *p != '\t')
+            p++;
+        size_t len = (size_t)(p - start);
+        if (len >= PRIME_SETUP_ID)
+            continue;
+        char id[PRIME_SETUP_ID];
+        memcpy(id, start, len);
+        id[len] = 0;
+        const char *use = id;
+        if (installed && !prime_methods_has(installed, id)) {
+            if (eq_nocase(id, len, "japanese"))
+                use = "japanese-lite";
+            else if (eq_nocase(id, len, "japanese-lite"))
+                use = "japanese";
+            else
+                continue;
+            if (!prime_methods_has(installed, use))
+                continue;
+        }
+        if (!prime_methods_add(out, use, strlen(use)))
+            return false;
+    }
+    return out->count > 0;
+}
+
+const char *const prime_profile_keys[PRIME_PROFILE_COUNT] = {
+    "zh_CN", "zh_TW", "zh_HK", "ja_JP", "ko_KR"
+};
+
+typedef struct {
+    char methods[PRIME_PROFILE_COUNT][256];
+} profile_config_t;
+
+static bool profile_config(void *user, prime_span_t section, prime_span_t key,
+                           prime_span_t value, unsigned line)
+{
+    (void)line;
+    profile_config_t *cfg = user;
+    if (prime_span_eq(section, "windows")) {
+        for (int i = 0; i < PRIME_PROFILE_COUNT; i++) {
+            if (prime_span_eq(key, prime_profile_keys[i])) {
+                size_t n = value.len < sizeof(cfg->methods[i]) ? value.len : 0;
+                memcpy(cfg->methods[i], value.ptr, n);
+                cfg->methods[i][n] = 0;
+            }
+        }
+    }
+    return true;
+}
+
+unsigned prime_methods_profiles(const char *ini, size_t len, const prime_methods_t *installed,
+                                prime_methods_t profiles[PRIME_PROFILE_COUNT])
+{
+    profile_config_t cfg = { {
+        "pinyin, wubi86", "bopomofo, cangjie5", "jyutping, cangjie5, quick5", "japanese", "hangul2"
+    } };
+    prime_ini_parse(ini, len, profile_config, &cfg, NULL);
+    unsigned mask = 0;
+    for (int i = 0; i < PRIME_PROFILE_COUNT; i++)
+        if (filter_profile(&profiles[i], cfg.methods[i], installed))
+            mask |= 1u << i;
+    return mask;
+}
+
+typedef struct {
+    prime_span_t id, engine, dictionary;
+} method_config_t;
+
+static bool method_config(void *user, prime_span_t section, prime_span_t key,
+                          prime_span_t value, unsigned line)
+{
+    (void)line;
+    method_config_t *cfg = user;
+    if (prime_span_eq(section, "method")) {
+        if (prime_span_eq(key, "id"))
+            cfg->id = value;
+        else if (prime_span_eq(key, "engine"))
+            cfg->engine = value;
+        else if (prime_span_eq(key, "dictionary"))
+            cfg->dictionary = value;
+    }
+    return true;
+}
+
+bool prime_method_dictionary(const char *ini, size_t len, const char *id, char *path, size_t cap)
+{
+    method_config_t cfg = { 0 };
+    if (!cap || prime_ini_parse(ini, len, method_config, &cfg, NULL) != PRIME_OK ||
+        !prime_span_eq(cfg.id, id) || !cfg.engine.len)
+        return false;
+    prime_span_t d = cfg.dictionary;
+    if (!d.len) {
+        path[0] = 0;
+        return prime_span_eq(cfg.engine, "hangul");
+    }
+    if (d.len >= cap || d.len <= 10 || !eq_nocase(d.ptr, 5, "dict/") ||
+        !eq_nocase(d.ptr + d.len - 5, 5, ".dict"))
+        return false;
+    memcpy(path, d.ptr, d.len);
+    path[4] = '\\';
+    path[d.len] = 0;
+    return prime_setup_classify(path, d.len) == PRIME_SETUP_DATA;
 }

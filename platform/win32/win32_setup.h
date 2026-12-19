@@ -20,11 +20,34 @@ extern "C" {
 
 /* The install manifest in the install directory: one path per line. */
 #define PRIME_SETUP_MANIFEST ".prime-tsf-files"
+#define PRIME_SETUP_STATE "installed.ini"
+
+/* Method IDs in package order or in the order used by a language profile. */
+#define PRIME_SETUP_METHODS 32
+#define PRIME_SETUP_ID 32
+typedef struct {
+    int count;
+    char id[PRIME_SETUP_METHODS][PRIME_SETUP_ID];
+} prime_methods_t;
+
+bool prime_methods_add(prime_methods_t *set, const char *id, size_t len);
+bool prime_methods_has(const prime_methods_t *set, const char *id);
+bool prime_methods_parse(prime_methods_t *set, const char *csv, size_t len);
+bool prime_methods_read(prime_methods_t *set, const char *ini, size_t len);
+/* Indices match the TSF language profiles. The mask and the method order
+ * are shared by setup preflight, registration and runtime activation. */
+enum { PRIME_ZH_CN, PRIME_ZH_TW, PRIME_ZH_HK, PRIME_JA_JP, PRIME_KO_KR, PRIME_PROFILE_COUNT };
+extern const char *const prime_profile_keys[PRIME_PROFILE_COUNT];
+unsigned prime_methods_profiles(const char *ini, size_t len, const prime_methods_t *installed,
+                                prime_methods_t profiles[PRIME_PROFILE_COUNT]);
+/* Read the [method] dictionary path, empty for Hangul. */
+bool prime_method_dictionary(const char *ini, size_t len, const char *id, char *path, size_t cap);
 
 typedef enum {
     PRIME_SETUP_INVALID = 0,
     PRIME_SETUP_DATA, /* prime.ini, dict\pinyin.dict, ... */
     PRIME_SETUP_DLL,  /* PrimeTsf.dll, x86\PrimeTsf.dll, arm64\PrimeTsf.dll */
+    PRIME_SETUP_GENERATED, /* installed.ini: owned, never copied from a package */
     PRIME_SETUP_EXE,  /* PrimeSetup.exe, x86\PrimeSetup.exe, arm64\PrimeSetup.exe */
 } prime_setup_kind_t;
 

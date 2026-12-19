@@ -64,6 +64,7 @@ add_library(prime_tsf SHARED
   langbar.cpp
   PrimeTsf.def
   prime.rc
+  ../win32/win32_setup.c
   ../win32/win32_input_mode.c
   ../win32/win32_key_translate.c
   ../win32/win32_utf16.c)
@@ -89,6 +90,7 @@ prime_warnings(prime_tsf)
 # C and Win32 only, so that it runs without PowerShell (Windows 7, WinPE).
 add_executable(prime_setup
   setup.c
+  ../../core/ini.c
   setup.rc
   PrimeSetup.manifest
   ../win32/win32_setup.c)

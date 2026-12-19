@@ -242,6 +242,8 @@ SDL3 提供显示、键盘、鼠标，可直接映射真实的半角/全角、�
 
 - `DllRegisterServer` 注册 COM 类（Apartment），每种语言一个 profile（zh-CN、zh-TW、zh-HK、ja-JP、ko-KR），共用一个 CLSID。分类为 `GUID_TFCAT_TIP_KEYBOARD`、`TIPCAP_IMMERSIVESUPPORT`、`TIPCAP_SYSTRAYSUPPORT`、`TIPCAP_INPUTMODECOMPARTMENT`、`TIPCAP_UIELEMENTENABLED`、`DISPLAYATTRIBUTEPROVIDER`。
 - 安装程序 `PrimeSetup.exe`（C + Win32）不依赖 PowerShell：Windows 7 的 PowerShell 2.0 太旧，WinPE 默认没有。安装包与安装目录布局相同（x64 在顶层，x86、ARM64 在 `x86\`、`arm64\`），文件放在 `%ProgramFiles%\PRIME`，用 regsvr32 注册本机架构和 x86 的 DLL。没有变化的文件跳过；正在使用的文件先改名为 `*.old` 再复制，旧文件在重启时删除。
+- 选择性安装以方法 ID 为单位。`install --methods=...` 指定完整集合，`install --add=...` 取并集，`uninstall --methods=...` 取差集，移除最后一个方法时完全卸载。`list` 列出已装方法。无参数新装包括所有方法，升级保留选择和原有 `prime.ini`。安装前按 `methods/<id>.ini` 解析词典依赖，韩文无需词典，多个方法引用同一词典时只保留一份。
+- `installed.ini` 的 `[installation] methods` 记录选择，`.prime-tsf-files` 仍然逐行记录相对路径，决定文件归属。旧清单从 `methods/*.ini` 恢复选择。安装预检、TSF 注册与激活共用 `[windows]` 各语言列表和已装方法的交集，保持配置顺序。仅安装一种日文词典时自动匹配该版本。仅注册非空语言，撤销不再使用的 profile，激活时没有可用的指定语言则选首个已装语言。
 - WinPE：注册表在内存中，每次启动都要注册，或写入离线 SOFTWARE hive。
 
 ## 8. Notepad 测试应用

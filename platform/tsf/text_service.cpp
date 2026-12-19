@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* The text service: activation, TSF sinks, keys and IME state. */
 #include "tsf.h"
+#include "win32_setup.h"
 
 extern "C" {
 #include "win32_input_mode.h"
@@ -234,7 +235,7 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *tm, TfClientId tid, DWORD fla
         IsEqualCLSID(prof.clsid, kClsid))
         SwitchProfile(ProfileIndex(prof.guidProfile));
     else
-        SwitchProfile(0);
+        SwitchProfile(-1);
     return S_OK;
 }
 
@@ -297,10 +298,19 @@ void TextService::DestroyContext()
 
 void TextService::SwitchProfile(int profile)
 {
-    if (profile < 0)
-        profile = 0;
     if (profile == profile_ && ctx_)
         return;
+    {
+        CoreGuard guard;
+        unsigned mask = InstalledProfilesLocked();
+        if (!mask)
+            return;
+        if (profile < 0 || !(mask & (1u << profile))) {
+            profile = 0;
+            while (!(mask & (1u << profile)))
+                profile++;
+        }
+    }
     if (!FinishComposition(false) || !thread_mgr_)
         return;
     SaveUsers(engine_, true);
@@ -316,7 +326,7 @@ void TextService::SwitchProfile(int profile)
             if (prime_context_create(engine_->engine, &ctx_) != PRIME_OK)
                 ctx_ = nullptr;
             else
-                Log("%s: context ready in %u ms", kProfiles[profile].key,
+                Log("%s: context ready in %u ms", prime_profile_keys[profile],
                     (unsigned)(GetTickCount64() - t0));
         }
     }

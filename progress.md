@@ -149,6 +149,10 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 | Windows 7 | 链接 YY-Thunks 1.2.3 的 Windows 7 导入库（目录下的 `.lib` 按完整路径放在其他库之前，除 vertdll.lib；不能用 `-L`，否则 SDK 目录优先），`/SUBSYSTEM:WINDOWS,6.01`，`check_win7_imports.py` 在链接后检查 |
 | 安装 | `PrimeSetup.exe`（`platform/tsf/setup.c`，`requireAdministrator`）：`IsWow64Process2` 判断本机架构，32 位进程经 `Sysnative` 调用本机 regsvr32；`.prime-tsf-files` 清单，相同文件逐字节比较后跳过，占用中的文件改名为 `*.old`，删不掉时重启删除；清单中不再安装的文件被删除；拒绝驱动器根目录和 junction。`scripts/tsf.ps1 package` 组装 `build/package/PRIME` |
 
+选择性安装（命令行）：`PrimeSetup install --methods=pinyin,japanese` 指定方法，`install --add=wubi86` 追加，`list` 查询，`uninstall --methods=japanese` 局部移除。安装器根据方法配置复制词典，用 `installed.ini` 保存选择，按 `prime.ini` 各语言列表过滤 TSF 注册与激活。旧版本首次局部卸载需要从新安装包升级 DLL。安装目录中的程序可直接移除方法，增加方法需要含所需数据的包。
+
+`setup_parent_conflict` 覆盖临时目录中的冲突预检、选择变更、旧清单、非法参数和共享词典。`setup_selection` 用 TSF 宿主加载临时安装的 DLL，验证拼音搭配两版日文的选词上屏及仅装日文的激活回退。另用 x64 和 x86 Release DLL 分别复测完整版与精简版组合。`PRIME_SETUP_TEST=1` 跳过系统注册，选择变更后的实际系统语言列表与记事本输入尚未实测。
+
 实测（Windows 11 x64）：Notepad3、Word、记事本中拼音、五笔、韩文输入正常；安装后 x64 / x86 DLL 分别注册到 64 / 32 位视图。激活时打开拼音词典（映射 + 结构检查）15 ms。PrimeSetup 在临时目录中以 `PRIME_SETUP_TEST=1` 验证了全新安装、重装、占用文件替换、清单认领与越界路径、卸载等 10 组场景。
 
 输入模式验证（Windows 11 x64）：`tsf_input_mode` 在独立 TSF 线程中直接加载构建的 DLL，检查激活限制、宿主写入、标点偏好、日语模式和停用后解除监听。另用 x64 / x86 测试进程对五个 profile 发送激活通知，核对模式、Shift、Ctrl+. 和托盘切换。安装后在经典记事本中用拼音输入「你好」，验证 Shift 直通和中英文标点切换。

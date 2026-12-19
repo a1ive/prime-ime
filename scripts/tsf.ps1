@@ -11,7 +11,7 @@
   build/win-arm64/stage in arm64\, each if it was built. The directory is
   what a user copies to another machine (also WinPE) to run PrimeSetup.exe.
 
-  install and uninstall assemble the package and run the PrimeSetup.exe for
+  install, list and uninstall assemble the package and run the PrimeSetup.exe for
   this Windows; it asks for administrator rights when needed. PrimeSetup
   does the work (platform/tsf/setup.c): unchanged files are skipped, files
   in use are renamed to *.old and deleted at the next restart, and the
@@ -19,20 +19,40 @@
 
 .EXAMPLE
   scripts/tsf.ps1 install
+  scripts/tsf.ps1 install -Methods pinyin,japanese
+  scripts/tsf.ps1 install -Add wubi86
+  scripts/tsf.ps1 list
+  scripts/tsf.ps1 uninstall -Methods japanese
   scripts/tsf.ps1 uninstall
   scripts/tsf.ps1 package -Out D:\PRIME
 #>
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('install', 'uninstall', 'package')]
+  [ValidateSet('install', 'uninstall', 'list', 'package')]
   [string]$Action = 'install',
   # Install directory (default: PrimeSetup's, %ProgramFiles%\PRIME).
   [string]$Target,
   # Package directory (must be new or empty when specified).
-  [string]$Out
+  [string]$Out,
+  [ValidateNotNullOrEmpty()]
+  [string[]]$Methods,
+  [ValidateNotNullOrEmpty()]
+  [string[]]$Add
 )
 
 $ErrorActionPreference = 'Stop'
+$setupArgs = @($Action)
+if ($Methods -or $Add) {
+  if (($Methods -and $Add) -or ($Add -and $Action -ne 'install') -or
+      ($Action -notin 'install', 'uninstall')) {
+    throw 'Use -Methods with install/uninstall, or -Add with install.'
+  }
+  $ids = if ($Methods) { $Methods -join ',' } else { $Add -join ',' }
+  if ($ids -cnotmatch '\A[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*\z') {
+    throw 'Use comma-separated method IDs.'
+  }
+  $setupArgs += if ($Methods) { "--methods=$ids" } else { "--add=$ids" }
+}
 $root = Split-Path -Parent $PSScriptRoot
 $customOut = [bool]$Out
 if (-not $Out) { $Out = Join-Path $root 'build\package\PRIME' }
@@ -83,12 +103,14 @@ $setup = switch ($machine) {
 if (-not (Test-Path $setup)) { $setup = Join-Path $Out 'PrimeSetup.exe' }
 
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  if ($Target) { & $setup $Action ([IO.Path]::GetFullPath($Target)) } else { & $setup $Action }
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+    ($env:PRIME_SETUP_TEST -and $env:__COMPAT_LAYER -eq 'RunAsInvoker')) {
+  if ($Target) { $setupArgs += [IO.Path]::GetFullPath($Target) }
+  & $setup @setupArgs
   $code = $LASTEXITCODE
 } else {
   # PrimeSetup asks for elevation and keeps its window open until a key press.
-  $argv = $Action
+  $argv = $setupArgs -join ' '
   if ($Target) { $argv += " `"$([IO.Path]::GetFullPath($Target))`"" }
   $p = Start-Process -FilePath $setup -ArgumentList $argv -Verb RunAs -Wait -PassThru
   $code = $p.ExitCode

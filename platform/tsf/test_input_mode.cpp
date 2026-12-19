@@ -25,7 +25,7 @@ static bool Is(ITfCompartment *c, LONG value)
     return match;
 }
 
-static int Test(HMODULE dll)
+static int Test(HMODULE dll, bool japanese_only)
 {
     auto get = (decltype(&DllGetClassObject))GetProcAddress(dll, "DllGetClassObject");
     CLSID cls;
@@ -54,6 +54,16 @@ static int Test(HMODULE dll)
     CHECK(Is(oc.get(), 0) && Is(conv.get(), 0));
     CHECK(SUCCEEDED(service->Activate(tm.get(), tid)));
 
+    constexpr LONG native = TF_CONVERSIONMODE_NATIVE;
+    constexpr LONG japanese = native | TF_CONVERSIONMODE_FULLSHAPE | TF_CONVERSIONMODE_ROMAN;
+    if (japanese_only) {
+        /* No activation notification: the installed profile must be the fallback. */
+        CHECK(Is(oc.get(), 1) && Is(conv.get(), japanese));
+        CHECK(SUCCEEDED(service->Deactivate()));
+        CHECK(SUCCEEDED(tm->Deactivate()));
+        return 0;
+    }
+
     /* Select the Chinese profile even if another PRIME profile is installed. */
     Ref<ITfInputProcessorProfileActivationSink> profiles;
     CHECK(SUCCEEDED(service->QueryInterface(IID_ITfInputProcessorProfileActivationSink,
@@ -65,7 +75,6 @@ static int Test(HMODULE dll)
                                                 GUID_NULL, guid, nullptr, TF_IPSINK_FLAG_ACTIVE));
     };
     CHECK(select(L"{D8651622-243F-493A-8AE5-CB39A1EADA9B}"));
-    constexpr LONG native = TF_CONVERSIONMODE_NATIVE;
     constexpr LONG chinese = native | TF_CONVERSIONMODE_SYMBOL;
     CHECK(Is(oc.get(), 1) && Is(conv.get(), chinese));
     CHECK(Set(conv.get(), tid, native));
@@ -75,7 +84,6 @@ static int Test(HMODULE dll)
     CHECK(Set(conv.get(), tid, chinese) && Is(oc.get(), 1));
 
     CHECK(select(L"{F6C738B5-C0A7-4A12-B077-02A83E626A64}"));
-    constexpr LONG japanese = native | TF_CONVERSIONMODE_FULLSHAPE | TF_CONVERSIONMODE_ROMAN;
     CHECK(Is(conv.get(), japanese));
     CHECK(Set(conv.get(), tid, 0) && Is(oc.get(), 0));
     CHECK(Set(conv.get(), tid, native | TF_CONVERSIONMODE_KATAKANA) && Is(oc.get(), 1));
@@ -100,10 +108,11 @@ static int Test(HMODULE dll)
 
 int wmain(int argc, wchar_t **argv)
 {
-    CHECK(argc == 2 && SUCCEEDED(CoInitialize(nullptr)));
+    bool japanese_only = argc == 3 && !wcscmp(argv[2], L"--japanese-only");
+    CHECK((argc == 2 || japanese_only) && SUCCEEDED(CoInitialize(nullptr)));
     HMODULE dll = LoadLibraryW(argv[1]);
     CHECK(dll);
-    int result = Test(dll);
+    int result = Test(dll, japanese_only);
     CoUninitialize();
     FreeLibrary(dll);
     return result;

@@ -644,6 +644,11 @@ if(PRIME_DESKTOP)
   if(WIN32 AND TARGET prime_setup AND TARGET Python3::Interpreter)
     add_test(NAME setup_parent_conflict
       COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/test_setup.py" "$<TARGET_FILE:prime_setup>")
+    if(TARGET test_tsf_uiless AND PRIME_HAVE_JAPANESE)
+      add_test(NAME setup_selection
+        COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/test_setup.py"
+          "$<TARGET_FILE:prime_setup>" "$<TARGET_FILE:test_tsf_uiless>" "$<TARGET_FILE:test_tsf_mode>")
+    endif()
   endif()
 
   # Key sequence -> conversion result (plan.md §11, M1).

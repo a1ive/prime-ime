@@ -907,6 +907,7 @@ static void test_setup(void)
     CHECK(setup_kind("arm64\\PrimeSetup.exe") == PRIME_SETUP_EXE);
     CHECK(setup_kind("prime.ini") == PRIME_SETUP_DATA);
     CHECK(setup_kind("notepad.ini") == PRIME_SETUP_DATA);
+    CHECK(setup_kind("Installed.ini") == PRIME_SETUP_GENERATED);
     CHECK(setup_kind("dict\\pinyin.dict") == PRIME_SETUP_DATA);
     CHECK(setup_kind("fonts\\unifont_jp.bin") == PRIME_SETUP_DATA);
     CHECK(setup_kind("licenses\\LVGL-MIT.txt") == PRIME_SETUP_DATA);
@@ -931,6 +932,39 @@ static void test_setup(void)
     CHECK(setup_kind("..\\PrimeTsf.dll") == PRIME_SETUP_INVALID);
     CHECK(setup_kind("dict\\") == PRIME_SETUP_INVALID);
     CHECK(prime_setup_classify("prime.ini\0x", 11) == PRIME_SETUP_INVALID);
+
+    prime_methods_t methods, profiles[PRIME_PROFILE_COUNT];
+    CHECK(!prime_methods_parse(&methods, "", 0));
+    CHECK(!prime_methods_parse(&methods, "bad/id", 6));
+    CHECK(!prime_methods_parse(&methods, "a,,b", 4));
+    CHECK(!prime_methods_parse(&methods, "a,", 2));
+    CHECK(!prime_methods_parse(&methods, "a\0b", 3));
+    const char state[] = "[installation]\r\nmethods=Pinyin, japanese-lite, pinyin\r\n";
+    CHECK(prime_methods_read(&methods, state, sizeof(state) - 1));
+    CHECK(methods.count == 2 && prime_methods_has(&methods, "PINYIN"));
+    CHECK(prime_methods_profiles("", 0, &methods, profiles) ==
+          ((1u << PRIME_ZH_CN) | (1u << PRIME_JA_JP)));
+    CHECK(profiles[PRIME_ZH_CN].count == 1 && profiles[PRIME_JA_JP].count == 1 &&
+          !strcmp(profiles[PRIME_JA_JP].id[0], "japanese-lite"));
+    CHECK(prime_methods_parse(&methods, "cangjie5", 8));
+    CHECK(prime_methods_profiles("", 0, &methods, profiles) ==
+          ((1u << PRIME_ZH_HK) | (1u << PRIME_ZH_TW)));
+    const char config[] = "[windows]\nzh_TW=\nzh_HK=quick5 cangjie5\n";
+    CHECK(prime_methods_add(&methods, "quick5", 6));
+    CHECK(prime_methods_profiles(config, sizeof(config) - 1, &methods, profiles) ==
+          (1u << PRIME_ZH_HK));
+    CHECK(profiles[PRIME_ZH_HK].count == 2 && !strcmp(profiles[PRIME_ZH_HK].id[0], "quick5"));
+    CHECK(prime_methods_profiles("", 0, NULL, profiles) == (1u << PRIME_PROFILE_COUNT) - 1);
+    const char invalid[] = "[installation]\nmethods=pinyin\nmethods=hangul2\n";
+    CHECK(!prime_methods_read(&methods, invalid, sizeof(invalid) - 1));
+    char path[128];
+    const char ini[] = "[method]\nid=test\nengine=table\ndictionary=dict/shared.dict";
+    CHECK(prime_method_dictionary(ini, sizeof(ini) - 1, "test", path, sizeof(path)));
+    CHECK(!strcmp(path, "dict\\shared.dict"));
+    CHECK(!prime_method_dictionary(ini, sizeof(ini) - 1, "other", path, sizeof(path)));
+    CHECK(!prime_method_dictionary(ini, sizeof(ini) - 1, "test", path, 4));
+    const char escape[] = "[method]\nid=test\nengine=table\ndictionary=dict/../x.dict";
+    CHECK(!prime_method_dictionary(escape, sizeof(escape) - 1, "test", path, sizeof(path)));
 
     /* Manifest lines: BOM, CRLF / LF, empty lines, no final break. */
     const char m[] = "\xef\xbb\xbfPrimeTsf.dll\r\n\r\ndict\\a.dict\nx86\\PrimeTsf.dll";

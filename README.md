@@ -104,9 +104,23 @@ Command-line options take precedence over `[display]` in `notepad.ini`, then `pr
 Extract `prime-win-x64`, put the files of `prime-win-x86` in an `x86\` subdirectory (32-bit applications need it) and those of `prime-win-arm64` in `arm64\`, then run as administrator:
 
 ```
-PrimeSetup.exe            install to %ProgramFiles%\PRIME
-PrimeSetup.exe uninstall
+PrimeSetup.exe install --methods=pinyin,japanese
 ```
+
+This installs Pinyin and Japanese in %ProgramFiles%\PRIME. Append a directory to any command to use another location. Run the following commands from the full package when adding methods or upgrading.
+
+| Command | Effect |
+|---|---|
+| `PrimeSetup.exe install` | Install all methods on a new machine or update the current selection |
+| `PrimeSetup.exe install --methods=pinyin,japanese-lite` | Keep exactly Pinyin and the smaller Japanese dictionary |
+| `PrimeSetup.exe install --add=wubi86` | Add Wubi to the current selection |
+| `PrimeSetup.exe list` | List installed method IDs |
+| `PrimeSetup.exe uninstall --methods=pinyin` | Remove Pinyin. Removing the last method uninstalls PRIME |
+| `PrimeSetup.exe uninstall` | Remove PRIME and its installed data |
+
+Method IDs are `pinyin`, `wubi86`, `bopomofo`, `cangjie5`, `quick5`, `jyutping`, `japanese`, `japanese-lite` and `hangul2`. Separate IDs with commas. A full install includes both Japanese dictionaries. When only one is installed, PRIME uses it automatically. Cangjie is shared by the Taiwan and Hong Kong profiles.
+
+PrimeSetup preserves the installed `prime.ini` and records the selection in `installed.ini`. Only languages with selected methods in `[windows]` are registered. Run `install` again if you change the language assignments. Restart applications to pick up changes. To repair a damaged selection, use `install --methods=...` with the full list you want.
 
 Use `arm64\PrimeSetup.exe` on ARM64 and `x86\PrimeSetup.exe` on 32-bit Windows. Then press Win+Space and pick **PRIME**; if it is missing, add the keyboard under Settings › Time & language › Language & region. Tap Shift, press Ctrl+Space or the Hankaku/Zenkaku / Han/Yeong key to turn the IME on or off; Ctrl+Shift+Space switches the method. The methods of each language are set in the `[windows]` section of `prime.ini`.
 
@@ -143,6 +157,9 @@ scripts/build.ps1 uefi-aa64
 scripts/build.ps1 sdl -Test          # desktop build, unit tests and IME regression tests
 scripts/build.ps1 win-x64            # PrimeTsf.dll + data (win-x86 / win-arm64: DLL only)
 scripts/tsf.ps1 install              # assemble build/package/PRIME and install it
+scripts/tsf.ps1 install -Methods pinyin,japanese
+scripts/tsf.ps1 install -Add wubi86
+scripts/tsf.ps1 uninstall -Methods wubi86
 ```
 
 Each build writes a `build/<preset>/stage/` directory laid out like `EFI\PRIME\`. With the tools on `PATH`, the presets also work directly (`cmake --preset uefi-x64`, `cmake --build --preset uefi-x64`, `ctest --preset sdl`).
