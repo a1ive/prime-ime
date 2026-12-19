@@ -149,6 +149,10 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 | Windows 7 | 链接 YY-Thunks 1.2.3 的 Windows 7 导入库（目录下的 `.lib` 按完整路径放在其他库之前，除 vertdll.lib；不能用 `-L`，否则 SDK 目录优先），`/SUBSYSTEM:WINDOWS,6.01`，`check_win7_imports.py` 在链接后检查 |
 | 安装 | `PrimeSetup.exe`（`platform/tsf/setup.c`，`requireAdministrator`）：`IsWow64Process2` 判断本机架构，32 位进程经 `Sysnative` 调用本机 regsvr32；`.prime-tsf-files` 清单，相同文件逐字节比较后跳过，占用中的文件改名为 `*.old`，删不掉时重启删除；清单中不再安装的文件被删除；拒绝驱动器根目录和 junction。`scripts/tsf.ps1 package` 组装 `build/package/PRIME` |
 
+选择性安装（图形界面）：双击或运行 `PrimeSetup --gui [目录]`。`setup_gui.c` 使用 Win32 对话框和带复选框的列表，支持全选、清空、还原、应用更改和确认卸载。中文系统下显示简体中文，其他系统显示英文，底层安装错误沿用英文诊断。预览根据同一份文件计划计算应用后的大小。
+
+`setup_gui` 以临时目录和测试模式驱动窗口，验证安装、预选、共享词典计量、缺少已装方法时的保护、取消、修改和完整卸载。在 Windows x64 上另用多架构包从窗口安装拼音和日文，分别在 x64 和 x86 TSF 宿主中输入，修改为拼音、精简日文和五笔后核对实际文件大小。测试模式跳过系统注册，未实测 WinPE、Windows 7 或 ARM64 界面。
+
 选择性安装（命令行）：`PrimeSetup install --methods=pinyin,japanese` 指定方法，`install --add=wubi86` 追加，`list` 查询，`uninstall --methods=japanese` 局部移除。安装器根据方法配置复制词典，用 `installed.ini` 保存选择，按 `prime.ini` 各语言列表过滤 TSF 注册与激活。旧版本首次局部卸载需要从新安装包升级 DLL。安装目录中的程序可直接移除方法，增加方法需要含所需数据的包。
 
 `setup_parent_conflict` 覆盖临时目录中的冲突预检、选择变更、旧清单、非法参数和共享词典。`setup_selection` 用 TSF 宿主加载临时安装的 DLL，验证拼音搭配两版日文的选词上屏及仅装日文的激活回退。另用 x64 和 x86 Release DLL 分别复测完整版与精简版组合。`PRIME_SETUP_TEST=1` 跳过系统注册，选择变更后的实际系统语言列表与记事本输入尚未实测。

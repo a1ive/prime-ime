@@ -942,6 +942,16 @@ static void test_setup(void)
     const char state[] = "[installation]\r\nmethods=Pinyin, japanese-lite, pinyin\r\n";
     CHECK(prime_methods_read(&methods, state, sizeof(state) - 1));
     CHECK(methods.count == 2 && prime_methods_has(&methods, "PINYIN"));
+    char saved[PRIME_SETUP_STATE_CAP];
+    size_t bytes = prime_methods_write(&methods, saved);
+    CHECK(bytes == strlen(saved));
+    CHECK(!strcmp(saved, "[installation]\r\nmethods = pinyin,japanese-lite\r\n"));
+    prime_methods_t available, catalog;
+    CHECK(prime_methods_parse(&available, "pinyin,japanese", 15));
+    CHECK(prime_methods_catalog(&catalog, &available, &methods));
+    CHECK(catalog.count == 3 && !strcmp(catalog.id[0], "japanese") &&
+          !strcmp(catalog.id[1], "japanese-lite") && !strcmp(catalog.id[2], "pinyin"));
+    CHECK(prime_methods_read(&methods, saved, bytes) && methods.count == 2);
     CHECK(prime_methods_profiles("", 0, &methods, profiles) ==
           ((1u << PRIME_ZH_CN) | (1u << PRIME_JA_JP)));
     CHECK(profiles[PRIME_ZH_CN].count == 1 && profiles[PRIME_JA_JP].count == 1 &&

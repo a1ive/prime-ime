@@ -34,6 +34,13 @@ bool prime_methods_add(prime_methods_t *set, const char *id, size_t len);
 bool prime_methods_has(const prime_methods_t *set, const char *id);
 bool prime_methods_parse(prime_methods_t *set, const char *csv, size_t len);
 bool prime_methods_read(prime_methods_t *set, const char *ini, size_t len);
+/* Serialize once for both the space estimate and installed.ini. */
+#define PRIME_SETUP_STATE_CAP (64 + PRIME_SETUP_METHODS * PRIME_SETUP_ID)
+size_t prime_methods_write(const prime_methods_t *set, char buf[PRIME_SETUP_STATE_CAP]);
+/* Include installed IDs even if absent from this package. They must never
+ * disappear from the selection without an explicit user action. */
+bool prime_methods_catalog(prime_methods_t *out, const prime_methods_t *package,
+                           const prime_methods_t *installed);
 /* Indices match the TSF language profiles. The mask and the method order
  * are shared by setup preflight, registration and runtime activation. */
 enum { PRIME_ZH_CN, PRIME_ZH_TW, PRIME_ZH_HK, PRIME_JA_JP, PRIME_KO_KR, PRIME_PROFILE_COUNT };

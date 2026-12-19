@@ -101,7 +101,11 @@ Command-line options take precedence over `[display]` in `notepad.ini`, then `pr
 
 ### Windows
 
-Extract `prime-win-x64`, put the files of `prime-win-x86` in an `x86\` subdirectory (32-bit applications need it) and those of `prime-win-arm64` in `arm64\`, then run as administrator:
+Extract `prime-win-x64`, put the files of `prime-win-x86` in an `x86\` subdirectory (32-bit applications need it) and those of `prime-win-arm64` in `arm64\`.
+
+**Double-click `PrimeSetup.exe`** to choose input methods, or run `PrimeSetup.exe --gui [directory]`. Setup requests administrator rights. It shows each method’s size and the total size of the installed files, counting shared dictionaries once. On an existing installation, checked methods are kept or added and unchecked ones are removed when you choose **Apply changes**. **Reset** restores the initial selection. **Uninstall PRIME** requires confirmation.
+
+The installed copy manages its own directory. To add more methods, open the full package and specify the same directory if you used a custom location. From a terminal you can still install directly with a command such as
 
 ```
 PrimeSetup.exe install --methods=pinyin,japanese

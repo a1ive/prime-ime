@@ -198,6 +198,45 @@ bool prime_methods_read(prime_methods_t *set, const char *ini, size_t len)
     return prime_ini_parse(ini, len, read_selection, set, NULL) == PRIME_OK && set->count > 0;
 }
 
+size_t prime_methods_write(const prime_methods_t *set, char buf[PRIME_SETUP_STATE_CAP])
+{
+    static const char header[] = "[installation]\r\nmethods = ";
+    size_t n = sizeof(header) - 1;
+    memcpy(buf, header, n);
+    for (int i = 0; i < set->count; i++) {
+        if (i)
+            buf[n++] = ',';
+        size_t len = strlen(set->id[i]);
+        memcpy(buf + n, set->id[i], len);
+        n += len;
+    }
+    memcpy(buf + n, "\r\n", 3);
+    return n + 2;
+}
+
+bool prime_methods_catalog(prime_methods_t *out, const prime_methods_t *package,
+                           const prime_methods_t *installed)
+{
+    *out = *package;
+    for (int i = 0; i < installed->count; i++) {
+        const char *id = installed->id[i];
+        if (!prime_methods_add(out, id, strlen(id)))
+            return false;
+    }
+    /* A stable order, with the full dictionary before its lite variant. */
+    for (int i = 1; i < out->count; i++) {
+        char id[PRIME_SETUP_ID];
+        memcpy(id, out->id[i], sizeof(id));
+        int j = i;
+        while (j && strcmp(id, out->id[j - 1]) < 0) {
+            memcpy(out->id[j], out->id[j - 1], sizeof(id));
+            j--;
+        }
+        memcpy(out->id[j], id, sizeof(id));
+    }
+    return true;
+}
+
 /* Both registration and engine creation use the configured order. A package
  * with just one Japanese dictionary can satisfy either Japanese spelling. */
 static bool filter_profile(prime_methods_t *out, const char *configured,

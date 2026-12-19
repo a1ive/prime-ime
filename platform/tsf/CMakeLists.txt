@@ -90,13 +90,14 @@ prime_warnings(prime_tsf)
 # C and Win32 only, so that it runs without PowerShell (Windows 7, WinPE).
 add_executable(prime_setup
   setup.c
+  setup_gui.c
   ../../core/ini.c
   setup.rc
   PrimeSetup.manifest
   ../win32/win32_setup.c)
 target_include_directories(prime_setup PRIVATE ../win32 "${CMAKE_SOURCE_DIR}/include")
 prime_tsf_windows7(prime_setup CONSOLE)
-target_link_libraries(prime_setup PRIVATE advapi32)
+target_link_libraries(prime_setup PRIVATE advapi32 user32 gdi32 comctl32)
 target_compile_definitions(prime_setup PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
   _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 # The manifest asks for administrator rights; lld-link adds no UAC part.

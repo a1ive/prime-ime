@@ -644,6 +644,9 @@ if(PRIME_DESKTOP)
   if(WIN32 AND TARGET prime_setup AND TARGET Python3::Interpreter)
     add_test(NAME setup_parent_conflict
       COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/test_setup.py" "$<TARGET_FILE:prime_setup>")
+    add_test(NAME setup_gui
+      COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/test_setup_gui.py" "$<TARGET_FILE:prime_setup>")
+    set_tests_properties(setup_gui PROPERTIES TIMEOUT 60)
     if(TARGET test_tsf_uiless AND PRIME_HAVE_JAPANESE)
       add_test(NAME setup_selection
         COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/test_setup.py"
