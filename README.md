@@ -14,6 +14,7 @@ A small, portable, fully offline input method engine for Chinese, Japanese and K
 |---|---|---|
 | Simplified Chinese | Full pinyin: whole-sentence conversion, partial selection, abbreviations, completion of the last syllable, `'` separator, common misspellings | rime-luna-pinyin + rime-essay, converted with OpenCC |
 | Simplified Chinese | Wubi 86 | rime-wubi |
+| Simplified Chinese | Wubi + Pinyin (`wubi_pinyin`), no prefix required | Shares the Wubi 86 and full pinyin dictionaries |
 | Traditional Chinese | Zhuyin (Dachen layout), Cangjie 5, Quick (Sucheng) | rime-luna-pinyin, rime-essay, rime-cangjie, rime-quick |
 | Cantonese | Jyutping (toneless) | rime-cantonese |
 | Japanese | Romaji kana-kanji conversion: whole sentences, bunsetsu editing (move, shrink, extend), per-segment candidates, F6–F10 kana / width conversion | Mozc |
@@ -68,7 +69,7 @@ Applications load `PrimeDxe.efi` from their own directory the first time and lea
 
 | Key | Action |
 |---|---|
-| F12 / F11 | IME on / off; next input method (pinyin → Wubi → Japanese → Cangjie → Quick → Jyutping → Zhuyin → Hangul) |
+| F12 / F11 | IME on / off; next input method (pinyin → Wubi → Wubi + Pinyin → Japanese → Cangjie → Quick → Jyutping → Zhuyin → Hangul) |
 | Ctrl+. or Ctrl+B | Switch Chinese / ASCII punctuation |
 | Space, 1–9 | Convert / next candidate; pick a candidate |
 | PageUp / PageDown | Candidate pages (pinyin and Wubi also `-` / `=`) |
@@ -81,6 +82,12 @@ Applications load `PrimeDxe.efi` from their own directory the first time and lea
 | F5 | Glyph region: auto → SC → TC → HK → JP → KR → Unifont |
 
 Japanese example: type `nihongo`, press Space to get 日本語, Enter to commit. Zhuyin uses the Dachen layout, with tones on 6 3 4 7 and Space for the first tone.
+
+#### Wubi + Pinyin
+
+Select **五笔拼音** (`wubi_pinyin`, indicator **混**). Type `wqvb`, Space, `nihao`, Space to enter **你好你好** without changing methods. Each selection uses one encoding. For a Wubi word followed by a pinyin word, confirm the first word before typing the second. Mixed input waits for confirmation even after a unique four-letter code, so `ruanjiankaifa` can produce **软件开发**. Standalone Wubi keeps automatic commit and overflow.
+
+The default `priority = smart` in [wubi_pinyin.ini](methods/mixed/wubi_pinyin.ini) favors single-letter Wubi codes, then fully spelled pinyin from two letters on. Exact Wubi beats abbreviated or corrected pinyin. For example, `ni` offers 你 and 悄. You can set `priority = wubi_first` or `pinyin_first` under `[mixed]` to favor exact Wubi or fully spelled pinyin even for short codes. Set `show_source = true` for source hints in mixed lists. Learning, when enabled, uses a separate `wubi_pinyin.dict` user file.
 
 #### Notepad display settings
 
@@ -118,13 +125,14 @@ This installs Pinyin and Japanese in %ProgramFiles%\PRIME. Append a directory to
 | `PrimeSetup.exe install` | Install all methods on a new machine or update the current selection |
 | `PrimeSetup.exe install --methods=pinyin,japanese-lite` | Keep exactly Pinyin and the smaller Japanese dictionary |
 | `PrimeSetup.exe install --add=wubi86` | Add Wubi to the current selection |
+| `PrimeSetup.exe install --methods=wubi_pinyin` | Install only mixed input and both required dictionaries |
 | `PrimeSetup.exe list` | List installed method IDs |
 | `PrimeSetup.exe uninstall --methods=pinyin` | Remove Pinyin. Removing the last method uninstalls PRIME |
 | `PrimeSetup.exe uninstall` | Remove PRIME and its installed data |
 
-Method IDs are `pinyin`, `wubi86`, `bopomofo`, `cangjie5`, `quick5`, `jyutping`, `japanese`, `japanese-lite` and `hangul2`. Separate IDs with commas. A full install includes both Japanese dictionaries. When only one is installed, PRIME uses it automatically. Cangjie is shared by the Taiwan and Hong Kong profiles.
+Method IDs are `pinyin`, `wubi86`, `wubi_pinyin`, `bopomofo`, `cangjie5`, `quick5`, `jyutping`, `japanese`, `japanese-lite` and `hangul2`. Separate IDs with commas. A full install includes both Japanese dictionaries. When only one is installed, PRIME uses it automatically. Cangjie is shared by the Taiwan and Hong Kong profiles.
 
-PrimeSetup preserves the installed `prime.ini` and records the selection in `installed.ini`. Only languages with selected methods in `[windows]` are registered. Run `install` again if you change the language assignments. Restart applications to pick up changes. To repair a damaged selection, use `install --methods=...` with the full list you want.
+PrimeSetup preserves the installed `prime.ini` and records the selection in `installed.ini`. When upgrading an older configuration, add `wubi_pinyin` to `[windows]` → `zh_CN` before installing the method. On SDL and UEFI, add it to `[ime]` → `methods`. Only languages with selected methods in `[windows]` are registered. Run `install` again if you change the language assignments. Restart applications to pick up changes. To repair a damaged selection, use `install --methods=...` with the full list you want.
 
 Use `arm64\PrimeSetup.exe` on ARM64 and `x86\PrimeSetup.exe` on 32-bit Windows. Then press Win+Space and pick **PRIME**; if it is missing, add the keyboard under Settings › Time & language › Language & region. Tap Shift, press Ctrl+Space or the Hankaku/Zenkaku / Han/Yeong key to turn the IME on or off; Ctrl+Shift+Space switches the method. The methods of each language are set in the `[windows]` section of `prime.ini`.
 

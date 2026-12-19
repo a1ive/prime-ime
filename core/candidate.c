@@ -125,6 +125,35 @@ bool prime_ctx_add_candidate(prime_context_t *c, const char *text, uint32_t text
     return true;
 }
 
+static uint32_t text_hash(const char *t, size_t n)
+{
+    uint32_t h = 2166136261u;
+    while (n--) {
+        h ^= (uint8_t)*t++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/* Add a candidate unless its text is already listed. */
+bool prime_ctx_add_unique(prime_context_t *c, uint32_t *seen, bool compare_end,
+                          const char *text, uint32_t len, uint32_t cost, uint32_t end)
+{
+    uint32_t mask = PRIME_MAX_CANDIDATES * 2 - 1;
+    uint32_t h = text_hash(text, len) & mask;
+    while (seen[h]) {
+        const prime_cand_t *k = &c->cands[seen[h] - 1];
+        if ((!compare_end || k->node == end) && k->text_len == len &&
+            memcmp(k->text, text, len) == 0)
+            return false;
+        h = (h + 1) & mask;
+    }
+    if (!prime_ctx_add_candidate(c, text, len, cost, end))
+        return false;
+    seen[h] = c->cand_count;
+    return true;
+}
+
 bool prime_ctx_set_comment(prime_context_t *c, uint32_t index, const char *s, size_t n)
 {
     if (index >= c->cand_count)

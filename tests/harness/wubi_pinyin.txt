@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: MPL-2.0
+# Both dictionaries, one composition, no prefix or method change.
+wqvb -> | wqvb | 你好 您好 𠛈 我区别
+wqvb{Space}nihao{Space} -> 你好你好
+nihao{Space}wqvb{Space} -> 你好你好
+g{Space} -> 一
+a -> | a | 工 啊
+wq -> | wq | 你 完全 武器 您 低
+wq{Space} -> 你
+wqvb2 -> 您好
+wqvb4 -> 我区别
+khlg{Space} -> 中国
+zhongguo{Space} -> 中国
+ni -> | ni | 你 悄 拟
+shi -> | shi | 是 椒 时
+ni2shi2 -> 悄椒
+wqv4 -> 你好
+wqvb{Backspace}4 -> 你好
+wqvb{Enter} -> wqvb
+nihao{Enter} -> nihao
+wqvb{Esc} -> |
+wqvb{F12} -> wqvb
+ni{PageDown}{PageUp}2 -> 悄
+shi=-1 -> 是
+wqvb{Down}, -> 您好，
+nihao, -> 你好，
+wqvb{Ctrl+.},nihao. -> 你好,你好.
+3.14 -> 3.14
+
+# These prefixes also name unique Wubi words. No auto-commit or overflow.
+ggll -> | ggll | 一 光怪陆离
+ggll{Space} -> 一
+ruan -> | ruan | 软 披头散发
+ruanjiankaifa{Space} -> 软件开发
+wangluoanquan{Space} -> 网络安全
+fang'an{Space} -> 方案
+xi'an{Space} -> 西安
+nihao{Backspace}{Backspace}{Backspace} -> | ni | 你 悄
+zg -> | z g | 这个 中国
+zhongg{Space} -> 中国
+jvzi{Space} -> 句子
+zhongguoren2 -> | 中国ren | 人
+zhongguoren2{Space} -> 中国人
+zhongguoren2{Enter} -> 中国ren
+zhongguoren2{Backspace}{Backspace}{Backspace}{Backspace} -> | zhong guo | 中国
+zhongguoren{Down}, -> 中国人，
+
+# Learned exact picks cross the two sources. Table completions never learn.
+@learning on
+ni2 -> 悄
+ni -> | ni | 悄 你
+nihao -> | ni hao | 你好 妳好 逆号 拟好 你
+@private on
+ni -> | ni | 你 悄
+@private off
+ni2 -> 你
+ni -> | ni | 你 悄
+wqvb2 -> 您好
+wqvb -> | wqvb | 您好 你好
+wqvb{Space} -> 您好
+wqv4 -> 你好
+wqv{Space} -> 我去
+@forget
+wqvb{Space} -> 你好
+@learning off

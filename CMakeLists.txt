@@ -161,6 +161,7 @@ add_library(prime STATIC
   core/userdict.c
   core/utf8.c
   engines/phonetic/phonetic.c
+  engines/mixed/mixed.c
   engines/japanese/japanese.c
   engines/japanese/kkc.c
   engines/japanese/romaji.c
@@ -419,6 +420,11 @@ if(EXISTS "${_luna}" AND EXISTS "${_essay}" AND EXISTS "${_t2s}/TSCharacters.txt
 else()
   message(WARNING "rime-luna-pinyin, ${PRIME_PINYIN_VOCABULARY} or OpenCC not found: pinyin is not built")
   set(PRIME_HAVE_PINYIN OFF)
+endif()
+
+if(PRIME_HAVE_PINYIN AND EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
+  list(APPEND _dict_stage_files
+    "methods/wubi_pinyin.ini|${CMAKE_SOURCE_DIR}/methods/mixed/wubi_pinyin.ini")
 endif()
 
 include(cmake/japanese.cmake)
@@ -726,6 +732,11 @@ if(PRIME_DESKTOP)
       PASS_REGULAR_EXPRESSION "CJK_Compatibility_Ideographs[.]txt")
   endif()
 
+  if(PRIME_HAVE_PINYIN AND EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
+    add_test(NAME harness_wubi_pinyin
+      COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method wubi_pinyin
+              --cases "${CMAKE_SOURCE_DIR}/tests/harness/wubi_pinyin.txt")
+  endif()
   if(PRIME_HAVE_PINYIN)
     add_test(NAME harness_pinyin
       COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method pinyin

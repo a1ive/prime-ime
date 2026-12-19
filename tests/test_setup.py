@@ -79,6 +79,10 @@ def check_selection(package, target):
         (package / "methods" / (name + ".ini")).write_text(
             f"[method]\nid={name}\nengine=table\ndictionary=dict/{stem}.dict\n")
         (package / "dict" / (stem + ".dict")).write_bytes(b"test")
+    ids.add("wubi_pinyin")
+    (package / "methods" / "wubi_pinyin.ini").write_text(
+        "[method]\nid=wubi_pinyin\nengine=mixed\ndictionary=dict/pinyin.dict\n"
+        "table_dictionary=dict/wubi86.dict\n")
     (package / "installed.ini").write_bytes(b"not package data")
 
     def run(*args, expected=0, exe=setup):
@@ -94,8 +98,10 @@ def check_selection(package, target):
     def check(names):
         assert set(run("list")) == names
         assert {p.stem for p in (target / "methods").glob("*.ini")} == names
-        assert {p.stem for p in (target / "dict").glob("*.dict")} == {
-            shared.get(i, i) for i in names if i != "hangul2"}
+        dictionaries = {shared.get(i, i) for i in names - {"hangul2", "wubi_pinyin"}}
+        if "wubi_pinyin" in names:
+            dictionaries.update(("pinyin", "wubi86"))
+        assert {p.stem for p in (target / "dict").glob("*.dict")} == dictionaries
         assert set(manifest.read_text().splitlines()) == {
             str(p.relative_to(target)) for p in target.rglob("*")
             if p.is_file() and p != manifest and p.name != "keep.me"}
@@ -138,6 +144,19 @@ def check_selection(package, target):
     (package / "dict" / "pinyin.dict").unlink()
     run("install", "--add=pinyin", expected=1)
     (package / "dict" / "pinyin.dict").write_bytes(b"repaired")
+    (package / "dict" / "wubi86.dict").unlink()
+    run("install", "--methods=wubi_pinyin", expected=1)
+    (package / "dict" / "wubi86.dict").write_bytes(b"restored")
+    run("install", "--methods=wubi_pinyin")
+    check({"wubi_pinyin"})
+    run("install")
+    check({"wubi_pinyin"})
+    run("install", "--add=pinyin,wubi86")
+    check({"wubi_pinyin", "pinyin", "wubi86"})
+    run("uninstall", "--methods=wubi86", exe=target / "PrimeSetup.exe")
+    check({"wubi_pinyin", "pinyin"})
+    run("uninstall", "--methods=wubi_pinyin")
+    check({"pinyin"})
     run("install", "--methods=hangul2")
     check({"hangul2"})
     state.write_bytes(b"[installation]\nmethods=pinyin")

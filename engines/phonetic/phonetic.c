@@ -57,6 +57,7 @@
 #include <string.h>
 
 #include "prime_internal.h"
+#include "../mixed/mixed.h"
 #include "prime_utf8.h"
 
 #define PH_MAX_INPUT 64       /* bytes of input (syllable boundaries fit a uint64) */
@@ -89,6 +90,7 @@ typedef struct ph_opts {
     bool delimiter[128];  /* typed keys that separate syllables, as ' does */
     bool space_delimiter; /* Space right after a syllable separates it */
     bool shifted_select;  /* Shift+1..9 on the Dachen (US) key layout */
+    mixed_opts_t mixed;
     bool abbreviation, completion, correction;
     char initials[PH_MAX_INITIALS][4];
     uint32_t ninitials;
@@ -103,6 +105,7 @@ typedef struct ph_token {
     uint16_t lo, hi;
     uint16_t penalty;
     uint8_t type;        /* PH_FULL, PH_COMPLETION, PH_ABBREV */
+    uint8_t quality;
 } ph_token_t;
 
 /* Spelling types, best first (librime SpellingType). */
@@ -113,6 +116,7 @@ typedef struct ph_edge {
     const char *text;
     uint32_t cost;       /* PH_INF = none */
     uint16_t text_len;
+    uint8_t quality;
     uint64_t bounds;     /* syllable ends inside the input */
 } ph_edge_t;
 
@@ -120,7 +124,7 @@ typedef struct ph_cand {
     const char *text;
     uint32_t cost;
     uint16_t text_len;
-    uint8_t end;
+    uint8_t end, quality;
 } ph_cand_t;
 
 typedef struct ph_state {
@@ -141,6 +145,8 @@ typedef struct ph_state {
     uint32_t dp[PH_MAX_INPUT + 1];
     uint8_t from[PH_MAX_INPUT + 1];
     uint64_t path_bounds;
+    uint8_t sentence_quality;
+    mixed_state_t *mixed;
 
     ph_cand_t *pool;
     uint32_t npool;
@@ -212,6 +218,16 @@ static prime_status_t ph_method_init(prime_method_t *m)
         return PRIME_E_NOMEM;
     memset(o, 0, sizeof(*o));
     m->data = o;
+    if (m->table_file) {
+        const prime_dict_t *table = &m->table_file->dict;
+        if (table->kind != PRIME_DICT_KIND_TABLE) {
+            ph_method_fini(m);
+            return PRIME_E_FORMAT;
+        }
+        o->mixed.max_length = table->max_key_len;
+        o->mixed.limit = 30;
+        o->mixed.completion = true;
+    }
     o->abbreviation = true;
     o->completion = true;
     o->correction = true;
@@ -272,6 +288,8 @@ static bool ph_method_option(prime_method_t *m, prime_span_t key, prime_span_t v
     ph_opts_t *o = m->data;
     uint32_t n;
 
+    if (m->table_file && prime_mixed_option(&o->mixed, key, value))
+        return true;
     if (prime_span_eq(key, "abbreviation"))
         return prime_span_bool(value, &o->abbreviation);
     if (prime_span_eq(key, "completion"))
@@ -374,7 +392,7 @@ static bool is_initial(const ph_opts_t *o, const char *p, size_t n)
 }
 
 static void add_token(ph_state_t *s, uint32_t pos, uint32_t end, uint32_t lo, uint32_t hi,
-                      uint32_t penalty, uint8_t type)
+                      uint32_t penalty, uint8_t type, uint8_t quality)
 {
     if (lo > hi || s->ntok[pos] >= PH_MAX_TOKENS)
         return;
@@ -384,6 +402,7 @@ static void add_token(ph_state_t *s, uint32_t pos, uint32_t end, uint32_t lo, ui
     t->hi = (uint16_t)hi;
     t->penalty = (uint16_t)penalty;
     t->type = type;
+    t->quality = quality;
 }
 
 static uint32_t skip_delims(const ph_state_t *s, uint32_t pos)
@@ -463,10 +482,10 @@ static void build_graph(const ph_opts_t *o, ph_state_t *s)
             for (; a < o->nsp && o->sp[a].len == n && memcmp(o->sp[a].s, p, n) == 0; a++) {
                 if (!o->sp[a].alias) {
                     exact = o->sp[a].label;
-                    add_token(s, pos, pos + n, exact, exact, 0, PH_FULL);
+                    add_token(s, pos, pos + n, exact, exact, 0, PH_FULL, MIX_FULL);
                 } else if (o->correction) {
                     add_token(s, pos, pos + n, o->sp[a].label, o->sp[a].label,
-                              o->correction_penalty, PH_FULL);
+                              o->correction_penalty, PH_FULL, MIX_CORRECTED);
                 }
             }
             /* Prefixes: abbreviations anywhere, completions at the end (a
@@ -479,7 +498,8 @@ static void build_graph(const ph_opts_t *o, ph_state_t *s)
                     lo++; /* p itself is already a token */
                 add_token(s, pos, pos + n, lo, hi,
                           abbrev ? o->abbrev_penalty : o->completion_penalty,
-                          complete ? PH_COMPLETION : PH_ABBREV);
+                          complete ? PH_COMPLETION : PH_ABBREV,
+                          abbrev ? MIX_ABBREV : MIX_COMPLETED);
             }
         }
     }
@@ -488,17 +508,8 @@ static void build_graph(const ph_opts_t *o, ph_state_t *s)
 
 /* ---------------------------------------------------------- lattice */
 
-static uint32_t text_hash(const char *t, size_t n)
-{
-    uint32_t h = 2166136261u;
-    while (n--) {
-        h ^= (uint8_t)*t++;
-        h *= 16777619u;
-    }
-    return h;
-}
-
-static void pool_add(ph_state_t *s, const char *text, uint32_t len, uint32_t cost, uint32_t end)
+static void pool_add(ph_state_t *s, const char *text, uint32_t len, uint32_t cost,
+                     uint32_t end, uint8_t quality)
 {
     if (s->npool >= PH_POOL_MAX)
         return;
@@ -507,10 +518,11 @@ static void pool_add(ph_state_t *s, const char *text, uint32_t len, uint32_t cos
     k->text_len = (uint16_t)len;
     k->cost = cost;
     k->end = (uint8_t)end;
+    k->quality = quality;
 }
 
 static void found_word(prime_context_t *c, uint32_t key, uint32_t end, uint32_t cost,
-                       uint64_t bounds)
+                       uint64_t bounds, uint8_t quality)
 {
     ph_state_t *s = S(c);
     const prime_dict_t *d = &c->method->dict;
@@ -526,21 +538,22 @@ static void found_word(prime_context_t *c, uint32_t key, uint32_t end, uint32_t 
         g->text = e.text;
         g->text_len = (uint16_t)e.text_len;
         g->bounds = bounds;
+        g->quality = quality;
     }
     if (!s->collect)
         return;
     for (uint32_t i = 0; i < n; i++) {
         if (!prime_dict_entry(d, first + i, &e))
             break;
-        pool_add(s, e.text, (uint32_t)e.text_len, cost + e.cost, end);
+        pool_add(s, e.text, (uint32_t)e.text_len, cost + e.cost, end, quality);
     }
 }
 
 static void walk(prime_context_t *c, uint32_t pos, uint32_t node, uint32_t cost,
-                 uint64_t bounds, uint32_t depth);
+                 uint64_t bounds, uint32_t depth, uint8_t quality);
 
 static void walk_child(prime_context_t *c, const ph_token_t *t, uint32_t child, uint32_t cost,
-                       uint64_t bounds, uint32_t depth)
+                       uint64_t bounds, uint32_t depth, uint8_t quality)
 {
     ph_state_t *s = S(c);
     const prime_dict_t *d = &c->method->dict;
@@ -550,15 +563,17 @@ static void walk_child(prime_context_t *c, const ph_token_t *t, uint32_t child, 
     if (t->end < 64)
         bounds |= (uint64_t)1 << t->end;
     cost += t->penalty;
+    if (t->quality > quality)
+        quality = t->quality;
     if (prime_dict_node_key(d, child, &key))
-        found_word(c, key, next, cost, bounds);
+        found_word(c, key, next, cost, bounds, quality);
     if (next < s->len && depth + 1 < d->max_key_len)
-        walk(c, next, child, cost, bounds, depth + 1);
+        walk(c, next, child, cost, bounds, depth + 1, quality);
 }
 
 /* Follow every token at pos from trie node. */
 static void walk(prime_context_t *c, uint32_t pos, uint32_t node, uint32_t cost,
-                 uint64_t bounds, uint32_t depth)
+                 uint64_t bounds, uint32_t depth, uint8_t quality)
 {
     ph_state_t *s = S(c);
     const prime_dict_t *d = &c->method->dict;
@@ -572,7 +587,7 @@ static void walk(prime_context_t *c, uint32_t pos, uint32_t node, uint32_t cost,
                 s->budget--;
                 uint32_t child = prime_dict_step_label(d, node, l);
                 if (child != PRIME_DICT_NODE_NONE)
-                    walk_child(c, t, child, cost, bounds, depth);
+                    walk_child(c, t, child, cost, bounds, depth, quality);
             }
         } else {
             prime_dict_iter_t it;
@@ -585,7 +600,7 @@ static void walk(prime_context_t *c, uint32_t pos, uint32_t node, uint32_t cost,
                 if (l > t->hi)
                     break;
                 if (l >= t->lo)
-                    walk_child(c, t, child, cost, bounds, depth);
+                    walk_child(c, t, child, cost, bounds, depth, quality);
             }
         }
     }
@@ -608,7 +623,7 @@ static void build_lattice(prime_context_t *c)
         s->start = i;
         s->collect = i == first;
         s->budget = PH_DFS_BUDGET;
-        walk(c, i, PRIME_DICT_ROOT, 0, 0, 0);
+        walk(c, i, PRIME_DICT_ROOT, 0, 0, 0, MIX_FULL);
         /* A letter no word explains passes through as itself. */
         bool any = false;
         for (uint32_t j = i + 1; j <= s->len && !any; j++)
@@ -625,9 +640,10 @@ static void build_lattice(prime_context_t *c)
                 g->text_len = dp->len[key - 0x21];
             }
             g->cost = PH_FALLBACK_COST;
+            g->quality = MIX_RAW;
             g->bounds = i + 1 < 64 ? (uint64_t)1 << (i + 1) : 0;
             if (s->collect)
-                pool_add(s, g->text, g->text_len, g->cost, j);
+                pool_add(s, g->text, g->text_len, g->cost, j, MIX_RAW);
         }
     }
 
@@ -654,6 +670,7 @@ static void build_lattice(prime_context_t *c)
     uint32_t stack[PH_MAX_INPUT + 1], n = 0;
     s->sentence.len = 0;
     s->path_bounds = 0;
+    s->sentence_quality = MIX_FULL;
     if (s->len > first && s->dp[s->len] != PH_INF) {
         for (uint32_t j = s->len; j > first; j = s->from[j])
             stack[n++] = j;
@@ -665,6 +682,8 @@ static void build_lattice(prime_context_t *c)
                 return;
             }
             s->path_bounds |= g->bounds;
+            if (g->quality > s->sentence_quality)
+                s->sentence_quality = g->quality;
         }
     }
 }
@@ -682,22 +701,12 @@ static int cand_cmp(const void *pa, const void *pb)
     return span_cmp(a->text, a->text_len, b->text, b->text_len);
 }
 
-/* Add a candidate unless its text is already listed. */
 static void add_unique(prime_context_t *c, const char *text, uint32_t len, uint32_t cost,
-                       uint32_t end)
+                       uint32_t end, uint8_t quality)
 {
     ph_state_t *s = S(c);
-    uint32_t mask = PH_POOL_MAX * 2 - 1;
-    uint32_t h = text_hash(text, len) & mask;
-    while (s->seen[h]) {
-        const prime_cand_t *k = &c->cands[s->seen[h] - 1];
-        if (k->text_len == len && memcmp(k->text, text, len) == 0)
-            return;
-        h = (h + 1) & mask;
-    }
-    if (!prime_ctx_add_candidate(c, text, len, cost, end))
-        return;
-    s->seen[h] = c->cand_count;
+    if (prime_ctx_add_unique(c, s->seen, s->mixed != NULL, text, len, cost, end) && s->mixed)
+        s->mixed->quality[c->cand_count - 1] = quality;
 }
 
 /*
@@ -716,6 +725,10 @@ static uint32_t learned_words(prime_context_t *c, uint32_t first, uint32_t *ends
         uint32_t end = skip_delims(s, first + hit[i].key_len);
         if (end < s->len && !s->ntok[end])
             continue;
+        if (s->mixed && (first || hit[i].key_len != s->len) &&
+            prime_mixed_table_hit(&c->method->table_file->dict, s->input + first,
+                                  hit[i].key_len, hit[i].text, hit[i].text_len))
+            continue;
         memcpy(s->learned[n], hit[i].text, hit[i].text_len);
         s->learned_len[n] = (uint8_t)hit[i].text_len;
         ends[n++] = end;
@@ -731,23 +744,25 @@ static void build_candidates(prime_context_t *c)
     prime_ctx_clear_candidates(c);
     if (s->consumed >= s->len)
         return;
-    memset(s->seen, 0, PH_POOL_MAX * 2 * sizeof(*s->seen));
+    memset(s->seen, 0, PRIME_MAX_CANDIDATES * 2 * sizeof(*s->seen));
     /* Learned phrases for all the input come before the sentence; learned
      * words lead the words of the same length. */
     uint32_t nl = learned_words(c, skip_delims(s, s->consumed), ends);
     for (uint32_t i = 0; i < nl; i++) {
         if (ends[i] == s->len)
-            add_unique(c, s->learned[i], s->learned_len[i], 0, s->len);
+            add_unique(c, s->learned[i], s->learned_len[i], 0, s->len, MIX_LEARNED);
     }
     if (s->sentence.len)
-        add_unique(c, s->sentence.data, (uint32_t)s->sentence.len, s->dp[s->len], s->len);
+        add_unique(c, s->sentence.data, (uint32_t)s->sentence.len, s->dp[s->len], s->len,
+                   s->sentence_quality);
     for (uint32_t i = 0; i < nl; i++) {
         if (ends[i] < s->len)
-            pool_add(s, s->learned[i], s->learned_len[i], i, ends[i]);
+            pool_add(s, s->learned[i], s->learned_len[i], i, ends[i], MIX_LEARNED);
     }
     qsort(s->pool, s->npool, sizeof(*s->pool), cand_cmp);
     for (uint32_t i = 0; i < s->npool && c->cand_count < PRIME_MAX_CANDIDATES; i++)
-        add_unique(c, s->pool[i].text, s->pool[i].text_len, s->pool[i].cost, s->pool[i].end);
+        add_unique(c, s->pool[i].text, s->pool[i].text_len, s->pool[i].cost,
+                   s->pool[i].end, s->pool[i].quality);
 }
 
 /* --------------------------------------------------------- preedit */
@@ -804,6 +819,11 @@ static void update(prime_context_t *c)
         s->path_bounds = 0;
     }
     build_candidates(c);
+    /* A selected phonetic prefix locks the rest to the same decoder until
+     * undone. Never reinterpret a syllable boundary as a table character. */
+    if (!c->oom && s->mixed && !s->consumed && s->len &&
+        prime_mixed_merge(c, s->mixed, &opts(c)->mixed, s->input, s->len, s->seen))
+        s->path_bounds = 0; /* Show a leading table code verbatim. */
     if (!c->oom)
         update_preedit(c);
 }
@@ -821,6 +841,7 @@ static void ph_context_fini(prime_context_t *c)
     prime_buf_free(e, &s->preedit);
     prime_free(e, s->pool);
     prime_free(e, s->seen);
+    prime_free(e, s->mixed);
     prime_free(e, s);
     c->estate = NULL;
 }
@@ -835,8 +856,10 @@ static ph_state_t *state(prime_context_t *c)
     memset(s, 0, sizeof(*s));
     c->estate = s;
     s->pool = prime_alloc(c->engine, PH_POOL_MAX * sizeof(*s->pool));
-    s->seen = prime_alloc(c->engine, PH_POOL_MAX * 2 * sizeof(*s->seen));
-    if (!s->pool || !s->seen) {
+    s->seen = prime_alloc(c->engine, PRIME_MAX_CANDIDATES * 2 * sizeof(*s->seen));
+    if (c->method->table_file)
+        s->mixed = prime_alloc(c->engine, sizeof(*s->mixed));
+    if (!s->pool || !s->seen || (c->method->table_file && !s->mixed)) {
         ph_context_fini(c);
         return NULL;
     }
@@ -920,7 +943,7 @@ static uint32_t ph_select(prime_context_t *c, uint32_t index)
         return 0;
     /* Learn a pick over the first candidate, and a phrase made of several
      * picks. Recorded now, applied only if the call succeeds. */
-    if (index > 0)
+    if (index > 0 && !(s->mixed && !s->consumed && s->mixed->completion[index]))
         learn_input(c, s->consumed, end, k->text, k->text_len, NULL, 0);
     if (end == s->len && s->nundo > 0)
         learn_input(c, 0, end, s->selected.data, s->selected.len, k->text, k->text_len);
@@ -979,7 +1002,9 @@ static bool append(ph_state_t *s, char ch, bool delimiter)
 
 static bool is_code_char(const prime_context_t *c, uint32_t ch)
 {
-    return ch && ch < 128 && ch != PH_DELIMITER && opts(c)->code_char[ch];
+    return ch && ch < 128 && ch != PH_DELIMITER &&
+           (opts(c)->code_char[ch] || (c->method->table_file &&
+                                       prime_dict_label(&c->method->table_file->dict, ch)));
 }
 
 static bool is_delimiter(const prime_context_t *c, uint32_t ch)
@@ -1217,4 +1242,18 @@ const prime_engine_class_t prime_phonetic_engine_class = {
     .select = ph_select_checked,
     .commit = ph_commit_checked,
     .resize_segment = NULL,
+};
+
+/* Both classes use one composition, selection, rollback and commit path. */
+const prime_engine_class_t prime_mixed_engine_class = {
+    .name = "mixed",
+    .needs_dict = true,
+    .method_init = ph_method_init,
+    .method_option = ph_method_option,
+    .method_fini = ph_method_fini,
+    .context_fini = ph_context_fini,
+    .reset = ph_reset,
+    .process_key = ph_process_key_checked,
+    .select = ph_select_checked,
+    .commit = ph_commit_checked,
 };

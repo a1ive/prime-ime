@@ -120,6 +120,20 @@ def test(exe, dll, root):
     with host() as send:
         send("SHI3")
     assert path.read_bytes() == b"damaged"
+
+    # An exact mixed pick survives a process restart without touching the
+    # pure Pinyin file. A Wubi completion must not become a learned code.
+    if (dll.parent / "methods/wubi_pinyin.ini").is_file():
+        for name in ("methods/wubi_pinyin.ini", "dict/wubi86.dict"):
+            shutil.copyfile(dll.parent / name, root / name)
+        ini.write_text("[windows]\nzh_CN=wubi_pinyin\nlearning=true\n", encoding="utf-8")
+        with host() as send:
+            assert send("NI2WQV4")[1] == "悄你好"
+        with host() as send:
+            assert send("NI1")[1] == "悄"
+            assert send("NI1", 61)[1] == "悄你"
+        assert entries(users / "wubi_pinyin.dict") == (1, {("ni", "悄"): (1, 1)})
+        assert path.read_bytes() == b"damaged" and not (users / "wubi86.dict").exists()
     return 0
 
 

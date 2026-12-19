@@ -707,7 +707,7 @@ static bool InstalledMethods(prime_methods_t *methods)
     return ok || Fail(L"invalid %s; reinstall with --methods=... to repair", path);
 }
 
-static bool MethodPaths(const char *id, bool removing, char rel[REL_CAP], char dict[REL_CAP])
+static bool MethodPaths(const char *id, bool removing, char rel[REL_CAP], prime_method_files_t *dicts)
 {
     const PathSet *files = removing ? &g_owned : &g_data;
     sprintf_s(rel, REL_CAP, "methods\\%s.ini", id);
@@ -718,23 +718,29 @@ static bool MethodPaths(const char *id, bool removing, char rel[REL_CAP], char d
     size_t len;
     if (!ReadAll(path, &data, &len))
         return false;
-    bool ok = prime_method_dictionary(data, len, id, dict, REL_CAP);
+    bool ok = prime_method_dictionaries(data, len, id, dicts);
     HeapFree(GetProcessHeap(), 0, data);
     if (!ok)
         return Fail(L"invalid method configuration: %s", path);
-    if (*dict && (Find(files, dict) < 0 || !Join(path, removing ? g_target : g_package, dict) ||
-                  !IsFile(path)))
-        return Fail(L"missing dictionary for %S: %S", id, dict);
+    for (unsigned i = 0; i < dicts->count; i++) {
+        const char *dict = dicts->path[i];
+        if (Find(files, dict) < 0 || !Join(path, removing ? g_target : g_package, dict) ||
+            !IsFile(path))
+            return Fail(L"missing dictionary for %S: %S", id, dict);
+    }
     return true;
 }
 
 static bool PlanMethods(const prime_methods_t *methods, bool removing)
 {
     for (int i = 0; i < methods->count; i++) {
-        char rel[REL_CAP], dict[REL_CAP];
-        if (!MethodPaths(methods->id[i], removing, rel, dict) || !PlanFile(rel) ||
-            (*dict && !PlanFile(dict)))
+        char rel[REL_CAP];
+        prime_method_files_t dicts;
+        if (!MethodPaths(methods->id[i], removing, rel, &dicts) || !PlanFile(rel))
             return false;
+        for (unsigned j = 0; j < dicts.count; j++)
+            if (!PlanFile(dicts.path[j]))
+                return false;
     }
     /* Preserve the installed keyboard and language settings on upgrade.
      * Check the same profile mapping the DLL will use before changing files. */
@@ -1029,11 +1035,14 @@ static int ShowSetup(bool tracked)
             AddSize(g_target, g_owned.rel[i], &g_view.current);
     }
     for (int i = 0; i < g_view.catalog.count; i++) {
-        char rel[REL_CAP], dict[REL_CAP];
+        char rel[REL_CAP];
+        prime_method_files_t dicts;
         uint64_t *size = &g_view.bytes[i];
-        g_view.available[i] = MethodPaths(g_view.catalog.id[i], g_view.in_place, rel, dict) &&
-                              AddSize(g_package, rel, size) &&
-                              (!*dict || AddSize(g_package, dict, size));
+        bool ok = MethodPaths(g_view.catalog.id[i], g_view.in_place, rel, &dicts) &&
+                  AddSize(g_package, rel, size);
+        for (unsigned j = 0; ok && j < dicts.count; j++)
+            ok = AddSize(g_package, dicts.path[j], size);
+        g_view.available[i] = ok;
     }
     g_view.error[0] = 0;
     int code = SetupDialog(&g_view);
@@ -1054,7 +1063,7 @@ static void Usage(void)
           L"  PrimeSetup uninstall --methods=pinyin [directory]          remove methods\r\n"
           L"  PrimeSetup uninstall [directory]           remove PRIME\r\n\r\n"
           L"New installs include all methods. Updates keep the installed selection.\r\n"
-          L"IDs: pinyin,wubi86,bopomofo,cangjie5,quick5,jyutping,japanese,japanese-lite,hangul2\r\n"
+          L"IDs: pinyin,wubi86,wubi_pinyin,bopomofo,cangjie5,quick5,jyutping,japanese,japanese-lite,hangul2\r\n"
           L"Needs administrator rights. Running programs keep the files they use; Windows\r\n"
           L"deletes the replaced ones at the next restart.");
 }

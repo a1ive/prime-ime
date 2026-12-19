@@ -428,7 +428,7 @@ static struct {
     const char *path;
     const void *data;
     size_t size;
-} g_files[3] = { { "methods/t.ini", NULL, 0 }, { "dict/t.dict", NULL, 0 },
+} g_files[5] = { { "methods/t.ini", NULL, 0 }, { "dict/t.dict", NULL, 0 },
                  { "methods/bad.ini", bad_method_ini, sizeof(bad_method_ini) - 1 } };
 static int g_open_files, g_dict_reads;
 
@@ -437,8 +437,8 @@ static prime_status_t t_read(void *u, const char *path, void **data, size_t *siz
     (void)u;
     if (!strncmp(path, "dict/", 5))
         g_dict_reads++;
-    for (int i = 0; i < 3; i++) {
-        if (strcmp(path, g_files[i].path) != 0)
+    for (size_t i = 0; i < sizeof(g_files) / sizeof(g_files[0]); i++) {
+        if (!g_files[i].path || strcmp(path, g_files[i].path) != 0)
             continue;
         const char *extra = i == 0 ? "[method]\ndictionary = dict/t.dict\n" : "";
         size_t n = g_files[i].size + strlen(extra);
@@ -1371,10 +1371,88 @@ void test_japanese(void)
     free(data);
 }
 
+static void test_mixed(void)
+{
+    static const char mix[] = "[method]\nid=mix\nengine=mixed\ndictionary=dict/py.dict\n"
+                              "table_dictionary=dict/t.dict\n[mixed]\nshow_source=true\n";
+    static const char codes[] = "a\t工\t1\nni\t悄\t1\nni\t你\t2\nnix\t补\t3\n"
+                                "xian\t西\t1\nlue\t形\t4\n";
+    int allocs = 0;
+    prime_host_t host = { &allocs, t_alloc, t_free, t_read, t_free_file, t_log };
+    prime_engine_t *e;
+    prime_context_t *ctx;
+    prime_keymap_t km;
+    prime_keymap_load_default(&km, "sdl");
+    void *table = build_dict(codes, &g_files[1].size);
+    g_files[1].data = table;
+    g_files[3].path = "dict/py.dict";
+    void *py = build_phonetic(test_py_tsv, &g_files[3].size, NULL);
+    g_files[3].data = py;
+    g_files[4].path = "methods/mix.ini";
+    g_files[4].data = mix;
+    g_files[4].size = sizeof(mix) - 1;
+
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=bad\nengine=mixed\n"
+                                       "dictionary=dict/py.dict\ntable_dictionary=dict/missing.dict"),
+                                  NULL, 0) == PRIME_E_NOT_FOUND);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=bad\nengine=mixed\n"
+                                       "table_dictionary=dict/py.dict"), py, g_files[3].size) ==
+          PRIME_E_FORMAT);
+    CHECK(!g_open_files);
+    g_dict_reads = 0;
+    CHECK(prime_engine_load_method(e, "mix") == PRIME_OK);
+    CHECK(!g_dict_reads);
+    fail_after = 1; /* second mapping fails after the first was validated */
+    CHECK(prime_engine_open_method(e, 0) == PRIME_E_NOMEM);
+    CHECK(!g_open_files);
+    g_dict_reads = 0;
+    prime_method_profile_t profile = { profile_tick };
+    CHECK(prime_engine_open_method_profiled(e, 0, &profile) == PRIME_OK);
+    CHECK(profile.crc_checked && profile.crc_ms == 2 && profile.validate_ms == 4);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=py\nengine=phonetic\ndictionary=dict/py.dict"),
+                                  NULL, 0) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=t\nengine=table\ndictionary=dict/t.dict"),
+                                  NULL, 0) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=w\nengine=mixed\ndictionary=dict/py.dict\n"
+                                       "table_dictionary=dict/t.dict\n[mixed]\npriority=wubi_first\n"
+                                       "table_completion=false\n"), NULL, 0) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=p\nengine=mixed\ndictionary=dict/py.dict\n"
+                                       "table_dictionary=dict/t.dict\n[mixed]\npriority=pinyin_first"),
+                                  NULL, 0) == PRIME_OK);
+    CHECK(g_dict_reads == 2 && g_open_files == 2);
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    prime_context_set_enabled(ctx, true, NULL);
+    run(ctx, &km, "ni");
+    CHECK_STR(page(ctx), "你~拼 悄~五 补~x"); /* same text and end deduplicated */
+    CHECK(t_select(ctx, 1) & PRIME_RESULT_COMMIT);
+    CHECK_STR(t_taken(ctx), "悄");
+    CHECK_STR(run(ctx, &km, "a lue "), "工形"); /* a corrected spelling loses */
+    run(ctx, &km, "xian");
+    CHECK_STR(page(ctx), "先~拼 西~五 西安~拼 西~拼");
+    CHECK(t_select(ctx, 3) & PRIME_RESULT_UPDATE);
+    CHECK_STR(preedit(ctx), "西an"); /* same text, shorter coverage */
+    CHECK(t_select(ctx, 0) & PRIME_RESULT_COMMIT);
+    CHECK_STR(t_taken(ctx), "西安");
+    CHECK(prime_context_set_method(ctx, 3) == PRIME_OK);
+    run(ctx, &km, "ni");
+    CHECK_STR(page(ctx), "悄 你");
+    CHECK(prime_context_set_method(ctx, 4) == PRIME_OK);
+    CHECK_STR(run(ctx, &km, "a "), "啊");
+    prime_context_destroy(ctx);
+    check_atomic(e, &km, "ni{Down} {Backspace}xian4{Backspace}n ");
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    CHECK(allocs == 0 && !g_open_files);
+    g_files[3].path = g_files[4].path = NULL;
+    free(py);
+    free(table);
+}
+
 void test_phonetic(void)
 {
     test_phonetic_dict();
     test_phonetic_corruption();
+    test_mixed();
 
     int allocs = 0;
     prime_host_t host = { &allocs, t_alloc, t_free, NULL, NULL, t_log };

@@ -198,3 +198,20 @@ if __name__ == "__main__":
                 f"[method]\nid={name}\nengine=table\ndictionary=dict/{stem}.dict\n")
             (package / "dict" / (stem + ".dict")).write_bytes(b"x" * (2 << 20))
         exercise(setup, root / "custom location")
+
+        # The mixed method uses two files, both already counted if the
+        # standalone methods are selected. Verify the actual GUI total.
+        (package / "methods/wubi86.ini").write_text(
+            "[method]\nid=wubi86\nengine=table\ndictionary=dict/wubi86.dict\n")
+        (package / "methods/wubi_pinyin.ini").write_text(
+            "[method]\nid=wubi_pinyin\nengine=mixed\ndictionary=dict/pinyin.dict\n"
+            "table_dictionary=dict/wubi86.dict\n")
+        (package / "dict/wubi86.dict").write_bytes(b"w" * (2 << 20))
+        target = root / "mixed"
+        with window(setup, target) as (proc, hwnd, listing):
+            assert checked(listing) == list(range(6))
+            total = label(hwnd, 108)
+            click(hwnd, 1)
+            finish(proc, hwnd)
+        assert footprint(target) in total
+        assert (target / "methods/wubi_pinyin.ini").is_file()

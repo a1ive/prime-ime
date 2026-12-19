@@ -8,6 +8,7 @@
 static const prime_engine_class_t *const engine_classes[] = {
     &prime_table_engine_class,
     &prime_phonetic_engine_class,
+    &prime_mixed_engine_class,
     &prime_japanese_engine_class,
     &prime_hangul_engine_class,
 };
@@ -100,14 +101,23 @@ prime_status_t prime_engine_create(const prime_host_t *host, prime_engine_t **ou
     return PRIME_OK;
 }
 
+static void release_file(prime_engine_t *e, prime_dict_file_t *file)
+{
+    if (file && !--file->refs) {
+        if (e->host.free_file)
+            e->host.free_file(e->host.user, file->data);
+        prime_free(e, file);
+    }
+}
+
 static void method_free(prime_engine_t *e, prime_method_t *m)
 {
     if (!m)
         return;
     if (m->ready && m->cls->method_fini)
         m->cls->method_fini(m);
-    if (m->dict_file && e->host.free_file)
-        e->host.free_file(e->host.user, m->dict_file);
+    release_file(e, m->dict_file);
+    release_file(e, m->table_file);
     prime_user_free(e, &m->user);
     prime_buf_free(e, &m->changes);
     prime_free(e, m->image);
@@ -192,6 +202,10 @@ static bool method_ini_cb(void *user, prime_span_t section, prime_span_t key, pr
             ok = value.len < sizeof(m->dict_path);
             if (ok)
                 prime_span_copy(value, m->dict_path, sizeof(m->dict_path));
+        } else if (prime_span_eq(key, "table_dictionary")) {
+            ok = value.len && value.len < sizeof(m->table_path);
+            if (ok)
+                prime_span_copy(value, m->table_path, sizeof(m->table_path));
         } else if (prime_span_eq(key, "page_size")) {
             uint32_t n;
             ok = prime_span_uint(value, &n) && n >= 1 && n <= PRIME_PAGE_SIZE_MAX;
@@ -226,48 +240,95 @@ static bool method_ini_cb(void *user, prime_span_t section, prime_span_t key, pr
     return true;
 }
 
-/* Open the dictionary, initialize the engine and apply its INI options. */
+/* Profile validation separately from file I/O, accumulating both resources. */
+static prime_status_t validate_dict(prime_engine_t *e, prime_dict_t *d, const void *data,
+                                    size_t size, prime_method_profile_t *profile)
+{
+    uint32_t flags = e->verify_checksum ? PRIME_DICT_OPEN_VERIFY_CHECKSUM : 0;
+    uint32_t start = profile ? profile->ticks_ms() : 0;
+    prime_method_profile_t part = { 0 };
+    if (profile)
+        part.ticks_ms = profile->ticks_ms;
+    prime_status_t st = prime_dict_open_profiled(d, data, size, flags, profile ? &part : NULL);
+    if (profile) {
+        profile->validate_ms += profile->ticks_ms() - start - part.crc_ms;
+        profile->crc_ms += part.crc_ms;
+        profile->crc_checked |= part.crc_checked;
+    }
+    return st;
+}
+
+/* Ready methods form the cache. Caller-owned in-memory dictionaries never
+ * enter it, and an unchecked view cannot satisfy a verified open. */
+static prime_status_t acquire_file(prime_method_t *m, const char *path, prime_dict_file_t **out,
+                                   prime_method_profile_t *profile)
+{
+    prime_engine_t *e = m->engine;
+    for (uint32_t i = 0; i < e->method_count; i++) {
+        prime_method_t *other = e->methods[i];
+        if (!other->ready)
+            continue;
+        prime_dict_file_t *files[] = { other->dict_file, other->table_file };
+        for (unsigned j = 0; j < 2; j++) {
+            prime_dict_file_t *f = files[j];
+            if (f && (!e->verify_checksum || f->verified) && !strcmp(f->path, path)) {
+                f->refs++;
+                *out = f;
+                return PRIME_OK;
+            }
+        }
+    }
+    if (!e->host.read_file)
+        return PRIME_E_UNSUPPORTED;
+    prime_dict_file_t *f = prime_alloc(e, sizeof(*f));
+    if (!f)
+        return PRIME_E_NOMEM;
+    size_t size = 0;
+    prime_status_t st = e->host.read_file(e->host.user, path, &f->data, &size);
+    if (st != PRIME_OK) {
+        prime_log(e, m->id, ": cannot read ", path);
+        prime_free(e, f);
+        return st;
+    }
+    f->refs = 1;
+    f->verified = e->verify_checksum;
+    memcpy(f->path, path, strlen(path) + 1);
+    st = validate_dict(e, &f->dict, f->data, size, profile);
+    if (st != PRIME_OK) {
+        prime_log(e, m->id, ": invalid dictionary ", path);
+        release_file(e, f);
+        return st;
+    }
+    *out = f;
+    return PRIME_OK;
+}
+
+/* Open the dictionaries, initialize the engine and apply its INI options. */
 static prime_status_t method_open(prime_method_t *m, const char *ini, size_t len,
                                   const void *dict, size_t dict_size, prime_method_profile_t *profile)
 {
     prime_engine_t *e = m->engine;
-    uint32_t flags = e->verify_checksum ? PRIME_DICT_OPEN_VERIFY_CHECKSUM : 0;
-    prime_status_t st;
+    prime_status_t st = PRIME_OK;
+    if (dict)
+        st = validate_dict(e, &m->dict, dict, dict_size, profile);
+    else if (m->dict_path[0]) {
+        st = acquire_file(m, m->dict_path, &m->dict_file, profile);
+        if (st == PRIME_OK)
+            m->dict = m->dict_file->dict;
+    } else if (m->cls->needs_dict)
+        st = PRIME_E_NOT_FOUND;
+    if (st == PRIME_OK && m->table_path[0])
+        st = acquire_file(m, m->table_path, &m->table_file, profile);
 
-    if (!dict && m->dict_path[0]) {
-        void *data = NULL;
-        size_t size = 0;
-        st = e->host.read_file ? e->host.read_file(e->host.user, m->dict_path, &data, &size)
-                               : PRIME_E_UNSUPPORTED;
-        if (st != PRIME_OK) {
-            prime_log(e, m->id, ": cannot read ", m->dict_path);
-            return st;
-        }
-        m->dict_file = data;
-        dict = data;
-        dict_size = size;
-    }
     uint32_t start = profile ? profile->ticks_ms() : 0;
-    if (dict || m->dict_path[0]) {
-        st = prime_dict_open_profiled(&m->dict, dict, dict_size, flags, profile);
-    } else {
-        st = m->cls->needs_dict ? PRIME_E_NOT_FOUND : PRIME_OK;
-    }
-    if (profile) {
-        uint32_t now = profile->ticks_ms();
-        profile->validate_ms = now - start - profile->crc_ms;
-        start = now;
-    }
     m->has_dict = st == PRIME_OK && (dict || m->dict_path[0]);
+    if (st == PRIME_OK && m->cls->method_init)
+        st = m->cls->method_init(m);
     if (st != PRIME_OK) {
-        prime_log(e, m->id, ": invalid or missing dictionary ", m->dict_path);
-    } else if (m->cls->method_init && (st = m->cls->method_init(m)) != PRIME_OK) {
-        prime_log(e, m->id, ": engine initialization failed", NULL);
-    }
-    if (st != PRIME_OK) {
-        if (m->dict_file && e->host.free_file)
-            e->host.free_file(e->host.user, m->dict_file);
-        m->dict_file = NULL;
+        prime_log(e, m->id, ": method initialization failed", NULL);
+        release_file(e, m->dict_file);
+        release_file(e, m->table_file);
+        m->dict_file = m->table_file = NULL;
         m->has_dict = false;
         return st;
     }
@@ -349,6 +410,10 @@ static prime_status_t add_method(prime_engine_t *e, const char *ini, size_t len,
         return PRIME_E_UNSUPPORTED;
     }
 
+    if ((m->cls == &prime_mixed_engine_class) != (m->table_path[0] != 0)) {
+        method_free(e, m);
+        return PRIME_E_FORMAT;
+    }
     if (lazy) {
         m->ini = prime_alloc(e, len ? len : 1);
         if (!m->ini) {

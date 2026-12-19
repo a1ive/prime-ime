@@ -987,14 +987,23 @@ static void test_setup(void)
     CHECK(prime_methods_profiles("", 0, NULL, profiles) == (1u << PRIME_PROFILE_COUNT) - 1);
     const char invalid[] = "[installation]\nmethods=pinyin\nmethods=hangul2\n";
     CHECK(!prime_methods_read(&methods, invalid, sizeof(invalid) - 1));
-    char path[128];
+    prime_method_files_t files;
     const char ini[] = "[method]\nid=test\nengine=table\ndictionary=dict/shared.dict";
-    CHECK(prime_method_dictionary(ini, sizeof(ini) - 1, "test", path, sizeof(path)));
-    CHECK(!strcmp(path, "dict\\shared.dict"));
-    CHECK(!prime_method_dictionary(ini, sizeof(ini) - 1, "other", path, sizeof(path)));
-    CHECK(!prime_method_dictionary(ini, sizeof(ini) - 1, "test", path, 4));
+    CHECK(prime_method_dictionaries(ini, sizeof(ini) - 1, "test", &files));
+    CHECK(files.count == 1 && !strcmp(files.path[0], "dict\\shared.dict"));
+    CHECK(!prime_method_dictionaries(ini, sizeof(ini) - 1, "other", &files));
     const char escape[] = "[method]\nid=test\nengine=table\ndictionary=dict/../x.dict";
-    CHECK(!prime_method_dictionary(escape, sizeof(escape) - 1, "test", path, sizeof(path)));
+    CHECK(!prime_method_dictionaries(escape, sizeof(escape) - 1, "test", &files));
+    const char mix[] = "[method]\nid=test\nengine=mixed\ndictionary=dict/pinyin.dict\n"
+                       "table_dictionary=dict/wubi86.dict";
+    CHECK(prime_method_dictionaries(mix, sizeof(mix) - 1, "test", &files));
+    CHECK(files.count == 2 && !strcmp(files.path[0], "dict\\pinyin.dict") &&
+          !strcmp(files.path[1], "dict\\wubi86.dict"));
+    CHECK(!prime_method_dictionaries(mix, sizeof(mix) - 1 - strlen("table_dictionary=dict/wubi86.dict"),
+                                     "test", &files));
+    const char bad[] = "[method]\nid=test\nengine=mixed\ndictionary=dict/pinyin.dict\n"
+                       "table_dictionary=dict/../x.dict";
+    CHECK(!prime_method_dictionaries(bad, sizeof(bad) - 1, "test", &files));
 
     /* Manifest lines: BOM, CRLF / LF, empty lines, no final break. */
     const char m[] = "\xef\xbb\xbfPrimeTsf.dll\r\n\r\ndict\\a.dict\nx86\\PrimeTsf.dll";

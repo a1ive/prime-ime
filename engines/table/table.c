@@ -139,6 +139,8 @@ static bool is_code_char(const prime_context_t *c, uint32_t ch)
 
 typedef struct {
     prime_context_t *c;
+    const prime_dict_t *dict;
+    bool extended;
     uint32_t first;       /* first completion candidate */
     uint32_t limit;
 } complete_t;
@@ -156,9 +158,9 @@ static bool extended_cjk(uint32_t ch)
            (ch >= 0xf900 && ch <= 0xfaff) || (ch >= 0x2f800 && ch <= 0x2fa1f);
 }
 
-static bool in_charset(const prime_context_t *c, const char *text, size_t len)
+static bool in_charset(bool extended, const char *text, size_t len)
 {
-    if (opts(c)->extended_charset)
+    if (extended)
         return true;
     for (size_t i = 0; i < len;) {
         uint32_t ch;
@@ -175,7 +177,7 @@ static void add_completion(complete_t *cc, const char *text, uint32_t len, uint3
 {
     prime_context_t *c = cc->c;
     uint32_t n = c->cand_count;
-    if (!in_charset(c, text, len))
+    if (!in_charset(cc->extended, text, len))
         return;
 
     for (uint32_t i = 0; i < cc->first; i++) {
@@ -211,7 +213,7 @@ static void add_completion(complete_t *cc, const char *text, uint32_t len, uint3
 static bool complete_cb(void *user, uint32_t key, uint32_t key_node, uint32_t depth)
 {
     complete_t *cc = user;
-    const prime_dict_t *d = &cc->c->method->dict;
+    const prime_dict_t *d = cc->dict;
     uint32_t first, n;
 
     if (depth == 0)
@@ -248,26 +250,14 @@ static void promote_learned(prime_context_t *c, uint32_t exact)
     }
 }
 
-/* Rebuild preedit and candidates from the input code. */
-static void update(prime_context_t *c)
+/* Both callers publish into an empty candidate list. Only the standalone
+ * table engine promotes learned entries here. Mixed ranks them across sources. */
+void prime_table_query(prime_context_t *c, const prime_dict_t *d, const char *input,
+                       uint32_t len, bool extended, uint32_t limit)
 {
-    const prime_dict_t *d = &c->method->dict;
-    const table_opts_t *o = opts(c);
-
-    const prime_display_t *disp = &c->method->display;
-    char shown[PRIME_DICT_MAX_KEY_LEN * PRIME_DISPLAY_MAX];
-
-    prime_ctx_clear_candidates(c);
-    prime_ctx_set_preedit(c, shown,
-                          prime_display_map(disp, T(c)->input, T(c)->input_len, shown,
-                                            sizeof(shown)));
-    if (!T(c)->input_len)
-        return;
-
-    uint32_t node = prime_dict_walk(d, PRIME_DICT_ROOT, T(c)->input, T(c)->input_len);
+    uint32_t node = prime_dict_walk(d, PRIME_DICT_ROOT, input, len);
     if (node == PRIME_DICT_NODE_NONE)
         return;
-
     uint32_t key;
     if (prime_dict_node_key(d, node, &key)) {
         uint32_t first, n = prime_dict_key_entries(d, key, &first);
@@ -275,28 +265,50 @@ static void update(prime_context_t *c)
             prime_dict_entry_view_t e;
             if (!prime_dict_entry(d, first + i, &e))
                 break;
-            if (in_charset(c, e.text, e.text_len) &&
+            if (in_charset(extended, e.text, e.text_len) &&
                 !prime_ctx_add_candidate(c, e.text, (uint32_t)e.text_len, e.cost,
                                          PRIME_DICT_NODE_NONE))
                 break;
         }
-        promote_learned(c, c->cand_count);
     }
-
-    if (o->completion && o->completion_limit) {
-        complete_t cc = { c, c->cand_count, o->completion_limit };
+    if (limit) {
+        complete_t cc = { c, d, extended, c->cand_count, limit };
         prime_dict_predict(d, node, complete_cb, &cc);
-        /* Hint: the rest of each completion's code. */
-        for (uint32_t i = cc.first; i < c->cand_count; i++) {
-            char code[PRIME_DICT_MAX_KEY_LEN * 4 + 1];
-            size_t len = prime_dict_node_path(d, c->cands[i].node, code, sizeof(code));
-            if (len > T(c)->input_len)
-                prime_ctx_set_comment(c, i, shown,
-                                      prime_display_map(disp, code + T(c)->input_len,
-                                                        len - T(c)->input_len, shown,
-                                                        sizeof(shown)));
-        }
     }
+}
+
+void prime_table_hint(prime_context_t *c, const prime_dict_t *d, uint32_t index,
+                      uint32_t node, uint32_t len)
+{
+    char code[PRIME_DICT_MAX_KEY_LEN * 4 + 1];
+    char shown[PRIME_DICT_MAX_KEY_LEN * PRIME_DISPLAY_MAX];
+    size_t n = prime_dict_node_path(d, node, code, sizeof(code));
+    if (n > len)
+        prime_ctx_set_comment(c, index, shown,
+                              prime_display_map(&c->method->display, code + len, n - len,
+                                                shown, sizeof(shown)));
+}
+
+static void update(prime_context_t *c)
+{
+    const prime_dict_t *d = &c->method->dict;
+    const table_opts_t *o = opts(c);
+    char shown[PRIME_DICT_MAX_KEY_LEN * PRIME_DISPLAY_MAX];
+    prime_ctx_clear_candidates(c);
+    prime_ctx_set_preedit(c, shown,
+                          prime_display_map(&c->method->display, T(c)->input, T(c)->input_len,
+                                            shown, sizeof(shown)));
+    if (!T(c)->input_len)
+        return;
+    prime_table_query(c, d, T(c)->input, T(c)->input_len, o->extended_charset,
+                      o->completion ? o->completion_limit : 0);
+    uint32_t exact = 0;
+    while (exact < c->cand_count && c->cands[exact].node == PRIME_DICT_NODE_NONE)
+        exact++;
+    if (exact)
+        promote_learned(c, exact);
+    for (uint32_t i = exact; i < c->cand_count; i++)
+        prime_table_hint(c, d, i, c->cands[i].node, T(c)->input_len);
 }
 
 /* ------------------------------------------------------------ input */

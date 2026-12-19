@@ -12,7 +12,7 @@ import winreg
 
 def test(exe, dll, root, key, prefs):
     for name in ("PrimeTsf.dll", "methods/pinyin.ini", "dict/pinyin.dict",
-                 "methods/wubi86.ini", "dict/wubi86.dict"):
+                 "methods/wubi86.ini", "dict/wubi86.dict", "methods/wubi_pinyin.ini"):
         dest = root / name
         dest.parent.mkdir(exist_ok=True)
         shutil.copyfile(dll.parent / name, dest)
@@ -74,6 +74,12 @@ def test(exe, dll, root, key, prefs):
     with host() as single:
         single(":next")
         assert single("SHI1") == "是"
+    ini.write_text("[windows]\nzh_CN = pinyin, wubi86, wubi_pinyin\n", encoding="utf-8")
+    installed.write_text("[installation]\nmethods = wubi_pinyin\n", encoding="utf-8")
+    with host() as mixed:
+        assert mixed("WQVB1NIHAO1") == "你好你好"
+        assert mixed("RUANJIANKAIFA1") == "你好你好软件开发"
+        assert mixed("NI2SHI1") == "你好你好软件开发悄是"
     installed.unlink()
     (root / "dict/wubi86.dict").unlink()
     with host() as fallback:

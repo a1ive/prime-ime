@@ -304,7 +304,7 @@ unsigned prime_methods_profiles(const char *ini, size_t len, const prime_methods
                                 prime_methods_t profiles[PRIME_PROFILE_COUNT])
 {
     profile_config_t cfg = { {
-        "pinyin, wubi86", "bopomofo, cangjie5", "jyutping, cangjie5, quick5", "japanese", "hangul2"
+        "pinyin, wubi86, wubi_pinyin", "bopomofo, cangjie5", "jyutping, cangjie5, quick5", "japanese", "hangul2"
     } };
     prime_ini_parse(ini, len, profile_config, &cfg, NULL);
     unsigned mask = 0;
@@ -315,7 +315,7 @@ unsigned prime_methods_profiles(const char *ini, size_t len, const prime_methods
 }
 
 typedef struct {
-    prime_span_t id, engine, dictionary;
+    prime_span_t id, engine, dictionary, table;
 } method_config_t;
 
 static bool method_config(void *user, prime_span_t section, prime_span_t key,
@@ -330,21 +330,14 @@ static bool method_config(void *user, prime_span_t section, prime_span_t key,
             cfg->engine = value;
         else if (prime_span_eq(key, "dictionary"))
             cfg->dictionary = value;
+        else if (prime_span_eq(key, "table_dictionary"))
+            cfg->table = value;
     }
     return true;
 }
 
-bool prime_method_dictionary(const char *ini, size_t len, const char *id, char *path, size_t cap)
+static bool dict_path(prime_span_t d, char *path, size_t cap)
 {
-    method_config_t cfg = { 0 };
-    if (!cap || prime_ini_parse(ini, len, method_config, &cfg, NULL) != PRIME_OK ||
-        !prime_span_eq(cfg.id, id) || !cfg.engine.len)
-        return false;
-    prime_span_t d = cfg.dictionary;
-    if (!d.len) {
-        path[0] = 0;
-        return prime_span_eq(cfg.engine, "hangul");
-    }
     if (d.len >= cap || d.len <= 10 || !eq_nocase(d.ptr, 5, "dict/") ||
         !eq_nocase(d.ptr + d.len - 5, 5, ".dict"))
         return false;
@@ -352,4 +345,26 @@ bool prime_method_dictionary(const char *ini, size_t len, const char *id, char *
     path[4] = '\\';
     path[d.len] = 0;
     return prime_setup_classify(path, d.len) == PRIME_SETUP_DATA;
+}
+
+bool prime_method_dictionaries(const char *ini, size_t len, const char *id,
+                               prime_method_files_t *files)
+{
+    method_config_t cfg = { 0 };
+    files->count = 0;
+    if (prime_ini_parse(ini, len, method_config, &cfg, NULL) != PRIME_OK ||
+        !prime_span_eq(cfg.id, id) || !cfg.engine.len)
+        return false;
+    bool mixed = prime_span_eq(cfg.engine, "mixed");
+    if (mixed != (cfg.table.len != 0))
+        return false;
+    if (!cfg.dictionary.len)
+        return prime_span_eq(cfg.engine, "hangul");
+    if (!dict_path(cfg.dictionary, files->path[0], sizeof(files->path[0])))
+        return false;
+    if (mixed && (!dict_path(cfg.table, files->path[1], sizeof(files->path[1])) ||
+                  !strcmp(files->path[0], files->path[1])))
+        return false;
+    files->count = mixed ? 2 : 1;
+    return true;
 }

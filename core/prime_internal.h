@@ -147,8 +147,23 @@ typedef struct prime_engine_class {
 
 extern const prime_engine_class_t prime_table_engine_class;
 extern const prime_engine_class_t prime_phonetic_engine_class;
+extern const prime_engine_class_t prime_mixed_engine_class;
 extern const prime_engine_class_t prime_japanese_engine_class;
 extern const prime_engine_class_t prime_hangul_engine_class;
+
+/* Read-only file views shared by the methods of a single engine. */
+typedef struct prime_dict_file {
+    char path[PRIME_NAME_MAX];
+    void *data;
+    prime_dict_t dict;
+    uint32_t refs;
+    bool verified;
+} prime_dict_file_t;
+
+void prime_table_query(prime_context_t *c, const prime_dict_t *d, const char *input,
+                       uint32_t len, bool extended, uint32_t limit);
+void prime_table_hint(prime_context_t *c, const prime_dict_t *d, uint32_t index,
+                      uint32_t node, uint32_t len);
 
 struct prime_method {
     prime_engine_t *engine;
@@ -157,11 +172,11 @@ struct prime_method {
     char name[PRIME_NAME_MAX];
     char language[16];
     char indicator[16];
-    char dict_path[PRIME_NAME_MAX];
+    char dict_path[PRIME_NAME_MAX], table_path[PRIME_NAME_MAX];
     uint32_t page_size;
     prime_dict_t dict;
     bool has_dict;
-    void *dict_file; /* from host.read_file, freed with the method */
+    prime_dict_file_t *dict_file, *table_file;
     prime_punct_t punct;
     prime_display_t display;
     void *data;      /* engine-specific options */
@@ -293,6 +308,9 @@ void prime_ctx_clear_candidates(prime_context_t *c);
 /* Append a candidate; comment may be NULL. Returns false when full. */
 bool prime_ctx_add_candidate(prime_context_t *c, const char *text, uint32_t text_len,
                              uint32_t cost, uint32_t node);
+/* seen has 2 * PRIME_MAX_CANDIDATES zero-initialized entries. */
+bool prime_ctx_add_unique(prime_context_t *c, uint32_t *seen, bool compare_end,
+                          const char *text, uint32_t len, uint32_t cost, uint32_t end);
 bool prime_ctx_set_comment(prime_context_t *c, uint32_t index, const char *s, size_t n);
 /*
  * Learning (engine side). prime_ctx_learn records that the user chose

@@ -19,7 +19,7 @@
 ```
 Application / Frontend   Notepad (Raw + Markdown Preview, LVGL, MD4C) · Keyboard Inspector · 将来的 LLM Agent、GRUB 等
 PRIME Binary             Static Library (libprime.a) · EFI Protocol (PrimeDxe.efi)
-PRIME Core               Table (五笔 / 仓颉) · Phonetic (拼音 / 注音 / 粤拼) · Japanese (罗马字 + KKC) · Hangul
+PRIME Core               Table (五笔 / 仓颉) · Phonetic (拼音 / 注音 / 粤拼) · Mixed (五笔拼音) · Japanese (罗马字 + KKC) · Hangul
                          Dictionary, Trie, Lattice, Viterbi, Context, Preedit, Segment, Candidate
 Platform                 UEFI（主要） · SDL3（测试） · Windows TSF（Win32 + GDI，§7.4）
 ```
@@ -40,6 +40,7 @@ Platform                 UEFI（主要） · SDL3（测试） · Windows TSF（W
 | 日文 | 罗马字假名汉字转换 | Japanese | Mozc | 完成 |
 | 简体中文 | 全拼 | Phonetic | luna_pinyin + rime-essay + OpenCC | 完成 |
 | 简体中文 | 五笔86 | Table | rime-wubi | 完成 |
+| 简体中文 | 五笔拼音 | Mixed | 共用五笔86和全拼词典 | 完成第一阶段 |
 | 繁体中文 | 注音（大千） | Phonetic | luna_pinyin + rime-essay | 完成 |
 | 繁体中文 | 倉頡五代 / 速成 | Table | rime-cangjie、rime-quick | 完成 |
 | 粤语 | 粤拼 | Phonetic | rime-cantonese | 完成 |
@@ -65,6 +66,13 @@ Platform                 UEFI（主要） · SDL3（测试） · Windows TSF（W
 ### 3.3 Composition Engine（字符组合）
 
 表驱动的确定性转换：日语罗马字 → 假名（`engines/japanese/romaji.c`，结果交给 KKC）、韩文字母 → 谚文音节（`engines/hangul/`）。两者的状态机没有共用部分，各自独立实现。
+
+### 3.4 Mixed Engine（五笔拼音）
+
+- `wubi_pinyin` 在同一组字上下文中查询 `[method] dictionary` 指定的拼音词典和 `table_dictionary` 指定的五笔词典。在同一 Engine 内，按文件路径共享已校验的只读数据，调用者传入的内存词典仍由调用者持有。两份词典都可用时才启用混输。
+- 每次编辑均重新解码。默认 1–4 个字母同时查五笔，超过四码、含隔音符或已选拼音前缀时只继续拼音解码。退格撤销选择或回到四码内时恢复双查询。五笔候选消费全部编码，拼音候选保留原消费位置。按文本和消费位置共同去重。
+- `[mixed] priority = smart` 先排完整编码的学习结果，再按拼写质量合并。单字母优先五笔简码，二至四码完整拼音优先，五笔精确匹配优先于纠错、简拼和补全。保留两方首屏位置，不直接比较两个词典的词频代价。`wubi_first` 和 `pinyin_first` 可分别固定优先五笔精确匹配或完整拼音。
+- 混输关闭四码自动上屏与顶字。选词、翻页、撤销、标点和内存不足时的回滚共用音码引擎。学习写入混输自己的用户词典，五笔补全不学习。两种编码之间以确认选词为界，未实现同一串内自动划分五笔与拼音片段。
 
 ## 4. 日语输入法
 

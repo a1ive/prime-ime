@@ -2,13 +2,20 @@
 
 设计见 [plan.md](plan.md)。本文按阶段记录实现、与设计不同的决定、关键测量和尚未解决的问题；逐项测试记录见 git 历史。
 
-## 概况（2026-12-17）
+## 概况（2026-12-19）
 
 - M0–M7 完成，M9 完成韩文两套式，M10 完成第一、二步。M8（实机兼容性与发布）未开始。
-- `scripts/build.ps1 sdl -Test`：14 组 CTest（主机单元测试、Notepad、字体、各方法的 harness 回归用例）全部通过。
+- `scripts/build.ps1 sdl -Test`：21 组 CTest（主机单元测试、Notepad、字体、各方法的 harness 回归用例）全部通过。
 - 拼音整句评测 `tests/harness/pinyin_eval.txt`：97 / 98（唯一错误为"喝 / 和"，见 M3）。
 - `uefi-x64`、`uefi-aa64`、`win-x64`、`win-x86`、`win-arm64` 构建无警告。
 - 只在 QEMU（OVMF / AAVMF）和一台 Windows 11 x64 上验证过，没有在实体固件上运行。
+
+## 五笔拼音混输第一阶段（2026-12-19）
+
+- 新增 `wubi_pinyin`，默认 Smart。拼音与五笔共用一次组字，按输入长度、拼写质量和学习结果合并候选。只在混输中关闭四码自动上屏及顶字。每次确认一个编码，连续拼音保留分段选择与撤销。
+- 共用原有两份静态词典，按路径复用打开的文件，混输有独立用户词典。PrimeSetup 可单独安装混输，安装预检、界面容量和卸载计划均计算两份依赖并去重。升级沿用旧 `prime.ini` 时需把新 ID 加到对应的方法列表。
+- SDL 的混输 54 例、纯五笔 55 例、纯拼音 68 例均通过。两种拼音整句评测均为 97/98，错误仍为「喝 / 和」。单元测试覆盖同文本不同消费位置、内存不足回滚、词典共享及错误处理。Windows TSF 测试覆盖混输学习持久化、隐私输入和方法隔离。
+- Windows 11 x64 临时安装仅含混输的方法及两份词典。经典记事本输入 `wqvb`、`nihao`、`ruanjiankaifa`（各按空格）和 `ni2`，保存并读回「你好你好软件开发悄」。安装后的 x64、x86 TSF 宿主和 QEMU x64、AArch64 的 PRIME Notepad 得到相同文本。临时安装已卸载。未在实体固件、Windows 7 或 Windows ARM64 实测。
 
 ## UEFI Notepad 显示模式（2026-12-17）
 
@@ -137,7 +144,7 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 
 | 部分 | 实现 |
 |---|---|
-| DLL | `platform/tsf/`：x64 约 300 KB，只导入 kernel32、user32、gdi32、advapi32、ole32、oleaut32（加 ntdll）；五个 profile：zh-CN（拼音、五笔）、zh-TW（注音、倉頡）、zh-HK（粤拼、倉頡、速成）、ja-JP、ko-KR |
+| DLL | `platform/tsf/`：x64 约 300 KB，只导入 kernel32、user32、gdi32、advapi32、ole32、oleaut32（加 ntdll）；五个 profile：zh-CN（拼音、五笔、五笔拼音）、zh-TW（注音、倉頡）、zh-HK（粤拼、倉頡、速成）、ja-JP、ko-KR |
 | 按键 | `platform/win32/win32_key_translate.c`；韩语 profile 下 VK 0x15 / 0x19 译为 Hangul / Hanja |
 | 激活 | 识别 `ActivateEx` 和 `GetActiveFlags` 的标志，支持仅 UIElement 激活，记录控制台和沉浸模式，拒绝安全模式和无 COM 激活。完整安全桌面支持已移出目标 |
 | UILess | 注册 `TIPCAP_UIELEMENTENABLED`。通过 `ITfUIElementMgr` 协商候选窗的显示，宿主可读取完整候选、自定义分页、移动高亮、确认和取消。仅 UIElement 线程不添加语言栏按钮 |

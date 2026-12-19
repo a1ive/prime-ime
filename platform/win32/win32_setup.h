@@ -47,8 +47,13 @@ enum { PRIME_ZH_CN, PRIME_ZH_TW, PRIME_ZH_HK, PRIME_JA_JP, PRIME_KO_KR, PRIME_PR
 extern const char *const prime_profile_keys[PRIME_PROFILE_COUNT];
 unsigned prime_methods_profiles(const char *ini, size_t len, const prime_methods_t *installed,
                                 prime_methods_t profiles[PRIME_PROFILE_COUNT]);
-/* Read the [method] dictionary path, empty for Hangul. */
-bool prime_method_dictionary(const char *ini, size_t len, const char *id, char *path, size_t cap);
+/* Both paths use the core method path capacity. Hangul has no files. */
+typedef struct {
+    unsigned count;
+    char path[2][64];
+} prime_method_files_t;
+bool prime_method_dictionaries(const char *ini, size_t len, const char *id,
+                               prime_method_files_t *files);
 
 typedef enum {
     PRIME_SETUP_INVALID = 0,
