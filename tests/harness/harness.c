@@ -33,6 +33,7 @@
  *
  *   @learning on | off      [ime] learning (in memory: nothing is saved)
  *   @private on | off       disable learning and personalization per context
+ *   @hints on | off         compare numbered candidates and ~comments as in traces
  *   @forget                 clear what the method learned
  */
 #include <stdarg.h>
@@ -365,7 +366,7 @@ static int run_cases(harness_t *h, const char *path)
     const char *text = data;
     size_t pos = 0;
     unsigned line = 0, cases = 0, failures = 0;
-    bool private_input = false;
+    bool private_input = false, hints = false;
     while (pos < size) {
         const char *l = text + pos;
         const char *nl = memchr(l, '\n', size - pos);
@@ -384,6 +385,10 @@ static int run_cases(harness_t *h, const char *path)
                 private_input = true;
             } else if (eq(l, ll, "@private off")) {
                 private_input = false;
+            } else if (eq(l, ll, "@hints on")) {
+                hints = true;
+            } else if (eq(l, ll, "@hints off")) {
+                hints = false;
             } else if (eq(l, ll, "@forget")) {
                 prime_engine_clear_user(h->engine, h->method);
             } else {
@@ -431,7 +436,7 @@ static int run_cases(harness_t *h, const char *path)
         size_t plen;
         const char *pre = prime_context_preedit(ctx, &plen);
         char page[1024];
-        page_text(ctx, page, sizeof(page), false);
+        page_text(ctx, page, sizeof(page), hints);
 
         bool ok = eq(f[0], fl[0], ed.text) || (fl[0] == 0 && ed.len == 0);
         if (nf >= 2)

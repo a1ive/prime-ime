@@ -130,6 +130,13 @@ def check_selection(package, target):
     check({"pinyin", "japanese"})
     config.write_bytes(b"[windows]\nzh_CN=wubi86\n")
     run("install", "--methods=pinyin", expected=1)
+    config.write_bytes(b"[windows]\nzh_CN=custom\n[method_fallbacks]\ncustom=pinyin\n")
+    run("install", "--methods=pinyin")
+    check({"pinyin"})
+    config.write_bytes(b"[windows]\nzh_CN=\n")
+    run("install", "--methods=pinyin", expected=1)
+    config.write_bytes(b"[windows]\n")
+    run("install", "--methods=pinyin,japanese")
     custom = b"[windows]\nlearning=true\n"
     config.write_bytes(custom)
     run("install")
@@ -192,12 +199,14 @@ def check_product(setup, target, uiless, mode):
         subprocess.run([setup, *args, target], check=True, stdin=subprocess.DEVNULL)
 
     dll = target / "PrimeTsf.dll"
-    run("install", "--methods=pinyin,flypy,mspy")
+    layouts = {"flypy", "mspy", "zrm", "sogou", "abc"}
+    run("install", "--methods=pinyin," + ",".join(sorted(layouts)))
     run("uninstall", "--methods=pinyin")
     run("install")
-    assert {p.stem for p in (target / "methods").glob("*.ini")} == {"flypy", "mspy"}
+    assert {p.stem for p in (target / "methods").glob("*.ini")} == layouts
     assert {p.name for p in (target / "dict").glob("*.dict")} == {"pinyin.dict"}
-    run("uninstall", "--methods=flypy")
+    run("uninstall", "--methods=flypy,mspy,zrm,sogou")
+    assert {p.stem for p in (target / "methods").glob("*.ini")} == {"abc"}
     assert (target / "dict/pinyin.dict").is_file()
     run("uninstall")
     assert not target.exists()

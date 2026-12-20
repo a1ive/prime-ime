@@ -10,11 +10,9 @@
 #include "prime_dict.h"
 #include "prime_ime.h"
 #include "prime_ini.h"
+#include "prime_method_config.h"
 
-#define PRIME_ID_MAX 32
-#define PRIME_NAME_MAX 64
 #define PRIME_MAX_CANDIDATES 1024
-#define PRIME_PAGE_SIZE_MAX 9
 #define PRIME_PUNCT_OUT_MAX 16
 
 /* Engine-internal result flag: the call could not finish for lack of
@@ -56,7 +54,7 @@ typedef struct prime_punct {
     prime_punct_item_t items[32];
     uint32_t count;
     char ascii[94];                   /* [ascii_punct] overrides for 0x21..0x7e */
-    char digit_separators[8];         /* passed through after a digit */
+    char digit_separators[PRIME_DIGIT_SEPARATORS_MAX];         /* passed through after a digit */
 } prime_punct_t;
 
 /* [preedit] section: how input keys are shown (Cangjie radicals, Zhuyin).
@@ -296,13 +294,6 @@ bool prime_buf_reserve(prime_engine_t *e, prime_buf_t *b, size_t capacity);
 bool prime_buf_set(prime_engine_t *e, prime_buf_t *b, const char *s, size_t n);
 bool prime_buf_append(prime_engine_t *e, prime_buf_t *b, const char *s, size_t n);
 void prime_buf_free(prime_engine_t *e, prime_buf_t *b);
-
-/* Copy a span into a fixed buffer (truncated, NUL-terminated). */
-void prime_span_copy(prime_span_t s, char *dst, size_t size);
-/* "true"/"yes"/"on"/"1" and "false"/"no"/"off"/"0". */
-bool prime_span_bool(prime_span_t s, bool *out);
-/* Decimal unsigned integer. */
-bool prime_span_uint(prime_span_t s, uint32_t *out);
 
 /* Engine-side context helpers. */
 bool prime_ctx_commit_append(prime_context_t *c, const char *s, size_t n);

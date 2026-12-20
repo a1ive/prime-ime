@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MPL-2.0
+# Ziranma. Initial-less two-letter syllables accept both spellings.
+nihk{Space} -> 你好
+bzjy -> | bz jy | 北京 背景
+bzj -> | bz j | 北京
+bzjy; -> 北京；
+bzjy{Backspace}y{Space} -> 北京
+mytmjm{Space} -> 明天见
+xian{Space} -> 西安
+xiaj{Space} -> 西安
+xi'an{Space} -> 西安
+aa -> | aa | 啊
+ah -> | ah | 昂
+lv -> | lv | 率 绿
+lt -> | lt | 略
+nv -> | nv | 女
+ny -> | ny | 宁
+jv -> | jv | 据 局
+vsgorf2 -> | 中国rf | 人
+vsgorf2{Space} -> 中国人
+vsgorf2{Backspace}{Backspace}{Backspace} -> | vs go | 中国
+vsgorf{Enter} -> vsgorf

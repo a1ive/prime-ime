@@ -1026,6 +1026,22 @@ void test_ime(void)
     CHECK(!profile.crc_checked && !profile.crc_ms && !profile.validate_ms && !profile.init_ms);
     CHECK(prime_engine_destroy(e) == PRIME_OK);
 
+    /* The same metadata rules apply to staged files and setup preflight. */
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    const char mismatch[] = "[method]\nid=another\nengine=table\n";
+    g_files[0].data = mismatch;
+    g_files[0].size = sizeof(mismatch) - 1;
+    CHECK(prime_engine_load_method(e, "t") == PRIME_E_FORMAT);
+    const char fallback[] = "[method]\nid=t\nname=\xff\nengine=table\n";
+    g_files[0].data = fallback;
+    g_files[0].size = sizeof(fallback) - 1;
+    CHECK(prime_engine_load_method(e, "t") == PRIME_OK);
+    CHECK(prime_engine_method_info(e, 0, &info) == PRIME_OK);
+    CHECK_STR(info.name, "t");
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    g_files[0].data = test_method_ini;
+    g_files[0].size = sizeof(test_method_ini) - 1;
+
     /* An unopened method is released without its engine finalizer. */
     CHECK(prime_engine_create(&host, &e) == PRIME_OK);
     CHECK(prime_engine_load_method(e, "t") == PRIME_OK);
@@ -1375,6 +1391,7 @@ static void test_mixed(void)
 {
     static const char mix[] = "[method]\nid=mix\nengine=mixed\ndictionary=dict/py.dict\n"
                               "table_dictionary=dict/t.dict\n[mixed]\nshow_source=true\n"
+                              "table_label=码表\nphonetic_label=拼音\nuser_label=已学\n"
                               "show_wubi=true\nsmart_overflow=true\n";
     static const char codes[] = "a\t工\t1\nni\t悄\t1\nni\t你\t2\nnix\t补\t3\n"
                                 "xian\t西\t1\nlue\t形\t4\nwq\t你\t1\nw\t你\t2\n"
@@ -1422,24 +1439,53 @@ static void test_mixed(void)
     CHECK(prime_engine_add_method(e, S("[method]\nid=p\nengine=mixed\ndictionary=dict/py.dict\n"
                                        "table_dictionary=dict/t.dict\n[mixed]\npriority=pinyin_first"),
                                   NULL, 0) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=labels\nengine=mixed\ndictionary=dict/py.dict\n"
+                                       "table_dictionary=dict/t.dict\n[mixed]\nshow_source=true\n"
+                                       "show_wubi=true\ntable_label=\nphonetic_label=一二三四五\n"),
+                                  NULL, 0) == PRIME_OK);
+    g_log[0] = '\0';
+    CHECK(prime_engine_add_method(e, S("[method]\nid=invalid\nengine=mixed\ndictionary=dict/py.dict\n"
+                                       "table_dictionary=dict/t.dict\n[mixed]\nshow_source=true\n"
+                                       "table_label=\xff\nphonetic_label=一二三四五x\n"),
+                                  NULL, 0) == PRIME_OK);
+    CHECK(strstr(g_log, "invalid option") != NULL);
     CHECK(g_dict_reads == 2 && g_open_files == 2);
     CHECK(prime_context_create(e, &ctx) == PRIME_OK);
     prime_context_set_enabled(ctx, true, NULL);
     run(ctx, &km, "ni");
-    CHECK_STR(page(ctx), "你~拼 w 悄~五 补~x"); /* same text and end deduplicated */
+    CHECK_STR(page(ctx), "你~拼音 w 悄~码表 补~x"); /* same text and end deduplicated */
     CHECK(t_select(ctx, 1) & PRIME_RESULT_COMMIT);
     CHECK_STR(t_taken(ctx), "悄");
     CHECK_STR(run(ctx, &km, "ggllnihao"), "一");
-    CHECK_STR(page(ctx), "你好~拼 wqvb 你~拼 w");
+    CHECK_STR(page(ctx), "你好~拼音 wqvb 你~拼音 w");
     CHECK(t_select(ctx, 0) & PRIME_RESULT_COMMIT);
     CHECK_STR(t_taken(ctx), "你好");
     CHECK_STR(run(ctx, &km, "a lue "), "工形"); /* a corrected spelling loses */
     run(ctx, &km, "xian");
-    CHECK_STR(page(ctx), "先~拼 西~五 西安~拼 西~拼 xian");
+    CHECK_STR(page(ctx), "先~拼音 西~码表 西安~拼音 西~拼音 xian");
     CHECK(t_select(ctx, 3) & PRIME_RESULT_UPDATE);
     CHECK_STR(preedit(ctx), "西an"); /* same text, shorter coverage */
     CHECK(t_select(ctx, 0) & PRIME_RESULT_COMMIT);
     CHECK_STR(t_taken(ctx), "西安");
+    prime_engine_set_learning(e, true);
+    CHECK_STR(run(ctx, &km, "ni2"), "悄");
+    run(ctx, &km, "ni");
+    /* After a learned pick, exact table matches precede duplicate phonetic hits. */
+    CHECK_STR(page(ctx), "悄~已学 ni 你~码表 补~x");
+    prime_context_set_private(ctx, true);
+    run(ctx, &km, "ni");
+    CHECK_STR(page(ctx), "你~拼音 w 悄~码表 补~x");
+    prime_context_set_private(ctx, false);
+    prime_engine_set_learning(e, false);
+    CHECK(prime_engine_clear_user(e, 0) == PRIME_OK);
+    CHECK(prime_context_set_method(ctx, 5) == PRIME_OK);
+    run(ctx, &km, "ni");
+    CHECK_STR(page(ctx), "你~一二三四五 w 悄 补~x");
+    run(ctx, &km, "nihao");
+    CHECK_STR(page(ctx), "你好~一二三四五 wqvb 你~一二三四五 w");
+    CHECK(prime_context_set_method(ctx, 6) == PRIME_OK);
+    run(ctx, &km, "ni");
+    CHECK_STR(page(ctx), "你 悄 补~x");
     CHECK(prime_context_set_method(ctx, 3) == PRIME_OK);
     run(ctx, &km, "ni");
     CHECK_STR(page(ctx), "悄 你");

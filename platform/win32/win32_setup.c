@@ -142,13 +142,10 @@ bool prime_methods_has(const prime_methods_t *set, const char *id)
 bool prime_methods_add(prime_methods_t *set, const char *id, size_t len)
 {
     char key[PRIME_SETUP_ID];
-    if (!len || len >= sizeof(key))
+    if (!prime_method_valid_id(id, len))
         return false;
-    for (size_t i = 0; i < len; i++) {
-        if (!name_char(id[i]) || id[i] == '.')
-            return false;
+    for (size_t i = 0; i < len; i++)
         key[i] = lower(id[i]);
-    }
     key[len] = 0;
     if (prime_methods_has(set, key))
         return true;
@@ -237,50 +234,24 @@ bool prime_methods_catalog(prime_methods_t *out, const prime_methods_t *package,
     return true;
 }
 
-/* Both registration and engine creation use the configured order. A package
- * with just one Japanese dictionary can satisfy either Japanese spelling. */
-static bool filter_profile(prime_methods_t *out, const char *configured,
-                           const prime_methods_t *installed)
-{
-    out->count = 0;
-    const char *p = configured;
-    while (*p) {
-        while (*p == ' ' || *p == ',' || *p == '\t')
-            p++;
-        if (!*p)
-            break;
-        const char *start = p;
-        while (*p && *p != ',' && *p != ' ' && *p != '\t')
-            p++;
-        size_t len = (size_t)(p - start);
-        if (len >= PRIME_SETUP_ID)
-            continue;
-        char id[PRIME_SETUP_ID];
-        memcpy(id, start, len);
-        id[len] = 0;
-        const char *use = id;
-        if (installed && !prime_methods_has(installed, id)) {
-            if (eq_nocase(id, len, "japanese"))
-                use = "japanese-lite";
-            else if (eq_nocase(id, len, "japanese-lite"))
-                use = "japanese";
-            else
-                continue;
-            if (!prime_methods_has(installed, use))
-                continue;
-        }
-        if (!prime_methods_add(out, use, strlen(use)))
-            return false;
-    }
-    return out->count > 0;
-}
-
 const char *const prime_profile_keys[PRIME_PROFILE_COUNT] = {
     "zh_CN", "zh_TW", "zh_HK", "ja_JP", "ko_KR"
 };
 
+static const char defaults[] = {
+#include "prime_defaults.inc"
+};
+
 typedef struct {
-    char methods[PRIME_PROFILE_COUNT][256];
+    char id[PRIME_SETUP_ID];
+    char alternative[PRIME_SETUP_ID];
+} fallback_t;
+
+typedef struct {
+    prime_span_t methods[PRIME_PROFILE_COUNT];
+    fallback_t rules[PRIME_SETUP_METHODS];
+    int count;
+    bool invalid;
 } profile_config_t;
 
 static bool profile_config(void *user, prime_span_t section, prime_span_t key,
@@ -289,51 +260,87 @@ static bool profile_config(void *user, prime_span_t section, prime_span_t key,
     (void)line;
     profile_config_t *cfg = user;
     if (prime_span_eq(section, "windows")) {
-        for (int i = 0; i < PRIME_PROFILE_COUNT; i++) {
-            if (prime_span_eq(key, prime_profile_keys[i])) {
-                size_t n = value.len < sizeof(cfg->methods[i]) ? value.len : 0;
-                memcpy(cfg->methods[i], value.ptr, n);
-                cfg->methods[i][n] = 0;
-            }
+        for (int i = 0; i < PRIME_PROFILE_COUNT; i++)
+            if (prime_span_eq(key, prime_profile_keys[i]))
+                cfg->methods[i] = value;
+    } else if (prime_span_eq(section, "method_fallbacks")) {
+        int i = 0;
+        while (i < cfg->count && !prime_span_eq(key, cfg->rules[i].id))
+            i++;
+        if (i == PRIME_SETUP_METHODS || !prime_method_valid_id(key.ptr, key.len) ||
+            (value.len && !prime_method_valid_id(value.ptr, value.len))) {
+            cfg->invalid = true;
+            return false;
         }
+        if (i == cfg->count)
+            cfg->count++;
+        fallback_t *rule = &cfg->rules[i];
+        memcpy(rule->id, key.ptr, key.len);
+        rule->id[key.len] = 0;
+        memcpy(rule->alternative, value.ptr, value.len);
+        rule->alternative[value.len] = 0;
     }
     return true;
+}
+
+/* Resolve only one hop. Reciprocal alternatives are common. */
+static const char *resolve_method(const profile_config_t *cfg, const prime_methods_t *installed,
+                                  const char *id)
+{
+    if (!installed || prime_methods_has(installed, id))
+        return id;
+    prime_span_t key = { id, strlen(id) };
+    for (int i = 0; i < cfg->count; i++) {
+        const fallback_t *rule = &cfg->rules[i];
+        if (prime_span_eq(key, rule->id) && prime_methods_has(installed, rule->alternative))
+            return rule->alternative;
+    }
+    return NULL;
+}
+
+static bool separator(char c)
+{
+    return c == ' ' || c == ',' || c == '\t';
+}
+
+static bool filter_profile(prime_methods_t *out, const profile_config_t *cfg,
+                           prime_span_t list, const prime_methods_t *installed)
+{
+    out->count = 0;
+    size_t pos = 0;
+    while (pos < list.len) {
+        if (separator(list.ptr[pos])) {
+            pos++;
+            continue;
+        }
+        size_t start = pos;
+        while (pos < list.len && !separator(list.ptr[pos]))
+            pos++;
+        size_t len = pos - start;
+        if (!prime_method_valid_id(list.ptr + start, len))
+            continue;
+        char id[PRIME_SETUP_ID];
+        memcpy(id, list.ptr + start, len);
+        id[len] = 0;
+        const char *use = resolve_method(cfg, installed, id);
+        if (use && !prime_methods_add(out, use, strlen(use)))
+            return false;
+    }
+    return out->count > 0;
 }
 
 unsigned prime_methods_profiles(const char *ini, size_t len, const prime_methods_t *installed,
                                 prime_methods_t profiles[PRIME_PROFILE_COUNT])
 {
-    profile_config_t cfg = { {
-        "pinyin, wubi86, wubi_pinyin, flypy, mspy", "bopomofo, cangjie5", "jyutping, cangjie5, quick5", "japanese", "hangul2"
-    } };
-    prime_ini_parse(ini, len, profile_config, &cfg, NULL);
+    profile_config_t cfg = { 0 };
+    if (prime_ini_parse(defaults, sizeof(defaults), profile_config, &cfg, NULL) != PRIME_OK ||
+        prime_ini_parse(ini, len, profile_config, &cfg, NULL) != PRIME_OK || cfg.invalid)
+        return 0;
     unsigned mask = 0;
     for (int i = 0; i < PRIME_PROFILE_COUNT; i++)
-        if (filter_profile(&profiles[i], cfg.methods[i], installed))
+        if (filter_profile(&profiles[i], &cfg, cfg.methods[i], installed))
             mask |= 1u << i;
     return mask;
-}
-
-typedef struct {
-    prime_span_t id, engine, dictionary, table;
-} method_config_t;
-
-static bool method_config(void *user, prime_span_t section, prime_span_t key,
-                          prime_span_t value, unsigned line)
-{
-    (void)line;
-    method_config_t *cfg = user;
-    if (prime_span_eq(section, "method")) {
-        if (prime_span_eq(key, "id"))
-            cfg->id = value;
-        else if (prime_span_eq(key, "engine"))
-            cfg->engine = value;
-        else if (prime_span_eq(key, "dictionary"))
-            cfg->dictionary = value;
-        else if (prime_span_eq(key, "table_dictionary"))
-            cfg->table = value;
-    }
-    return true;
 }
 
 static bool dict_path(prime_span_t d, char *path, size_t cap)
@@ -347,24 +354,23 @@ static bool dict_path(prime_span_t d, char *path, size_t cap)
     return prime_setup_classify(path, d.len) == PRIME_SETUP_DATA;
 }
 
-bool prime_method_dictionaries(const char *ini, size_t len, const char *id,
-                               prime_method_files_t *files)
+bool prime_setup_parse_method(const char *ini, size_t len, const char *id,
+                              prime_setup_method_t *method)
 {
-    method_config_t cfg = { 0 };
-    files->count = 0;
-    if (prime_ini_parse(ini, len, method_config, &cfg, NULL) != PRIME_OK ||
-        !prime_span_eq(cfg.id, id) || !cfg.engine.len)
+    prime_method_config_t cfg;
+    method->name[0] = 0;
+    method->count = 0;
+    if (prime_method_config_parse(ini, len, id, &cfg, NULL) != PRIME_OK)
         return false;
-    bool mixed = prime_span_eq(cfg.engine, "mixed");
-    if (mixed != (cfg.table.len != 0))
-        return false;
+    prime_span_copy(cfg.name, method->name, sizeof(method->name));
+    bool mixed = cfg.table.len != 0;
     if (!cfg.dictionary.len)
         return prime_span_eq(cfg.engine, "hangul");
-    if (!dict_path(cfg.dictionary, files->path[0], sizeof(files->path[0])))
+    if (!dict_path(cfg.dictionary, method->path[0], sizeof(method->path[0])))
         return false;
-    if (mixed && (!dict_path(cfg.table, files->path[1], sizeof(files->path[1])) ||
-                  !strcmp(files->path[0], files->path[1])))
+    if (mixed && (!dict_path(cfg.table, method->path[1], sizeof(method->path[1])) ||
+                  !strcmp(method->path[0], method->path[1])))
         return false;
-    files->count = mixed ? 2 : 1;
+    method->count = mixed ? 2 : 1;
     return true;
 }

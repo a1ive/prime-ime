@@ -31,58 +31,6 @@ void prime_log(prime_engine_t *e, const char *a, const char *b, const char *c)
     e->host.log(e->host.user, msg);
 }
 
-void prime_span_copy(prime_span_t s, char *dst, size_t size)
-{
-    size_t n = s.len < size - 1 ? s.len : size - 1;
-    /* Do not cut a UTF-8 sequence in half. */
-    while (n < s.len && n > 0 && ((unsigned char)s.ptr[n] & 0xc0) == 0x80)
-        n--;
-    memcpy(dst, s.ptr, n);
-    dst[n] = '\0';
-}
-
-bool prime_span_bool(prime_span_t s, bool *out)
-{
-    if (prime_span_eq(s, "true") || prime_span_eq(s, "yes") || prime_span_eq(s, "on") ||
-        prime_span_eq(s, "1")) {
-        *out = true;
-        return true;
-    }
-    if (prime_span_eq(s, "false") || prime_span_eq(s, "no") || prime_span_eq(s, "off") ||
-        prime_span_eq(s, "0")) {
-        *out = false;
-        return true;
-    }
-    return false;
-}
-
-bool prime_span_uint(prime_span_t s, uint32_t *out)
-{
-    uint64_t v = 0;
-    if (s.len == 0 || s.len > 9)
-        return false;
-    for (size_t i = 0; i < s.len; i++) {
-        if (s.ptr[i] < '0' || s.ptr[i] > '9')
-            return false;
-        v = v * 10 + (uint64_t)(s.ptr[i] - '0');
-    }
-    *out = (uint32_t)v;
-    return true;
-}
-
-static bool valid_id(const char *s, size_t n)
-{
-    if (n == 0 || n >= PRIME_ID_MAX)
-        return false;
-    for (size_t i = 0; i < n; i++) {
-        char c = s[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-              c == '_' || c == '-'))
-            return false;
-    }
-    return true;
-}
-
 /* ------------------------------------------------------------ engine */
 
 prime_status_t prime_engine_create(const prime_host_t *host, prime_engine_t **out)
@@ -166,13 +114,10 @@ uint32_t prime_engine_find_method(const prime_engine_t *e, const char *id)
     return PRIME_METHOD_NONE;
 }
 
-/* Method file parsing: pass 1 reads [method], pass 2 the rest. */
+/* Engine-specific options are parsed only when the method opens. */
 typedef struct {
     prime_method_t *m;
-    int pass;
     unsigned bad_line;
-    const char *engine_name;
-    size_t engine_name_len;
 } method_parse_t;
 
 static bool method_ini_cb(void *user, prime_span_t section, prime_span_t key, prime_span_t value,
@@ -182,59 +127,19 @@ static bool method_ini_cb(void *user, prime_span_t section, prime_span_t key, pr
     prime_method_t *m = p->m;
     bool ok = true;
 
-    if (p->pass == 1) {
-        if (!prime_span_eq(section, "method"))
-            return true;
-        if (prime_span_eq(key, "id")) {
-            ok = valid_id(value.ptr, value.len);
-            if (ok)
-                prime_span_copy(value, m->id, sizeof(m->id));
-        } else if (prime_span_eq(key, "name")) {
-            prime_span_copy(value, m->name, sizeof(m->name));
-        } else if (prime_span_eq(key, "language")) {
-            prime_span_copy(value, m->language, sizeof(m->language));
-        } else if (prime_span_eq(key, "indicator")) {
-            prime_span_copy(value, m->indicator, sizeof(m->indicator));
-        } else if (prime_span_eq(key, "engine")) {
-            p->engine_name = value.ptr;
-            p->engine_name_len = value.len;
-        } else if (prime_span_eq(key, "dictionary")) {
-            ok = value.len < sizeof(m->dict_path);
-            if (ok)
-                prime_span_copy(value, m->dict_path, sizeof(m->dict_path));
-        } else if (prime_span_eq(key, "table_dictionary")) {
-            ok = value.len && value.len < sizeof(m->table_path);
-            if (ok)
-                prime_span_copy(value, m->table_path, sizeof(m->table_path));
-        } else if (prime_span_eq(key, "page_size")) {
-            uint32_t n;
-            ok = prime_span_uint(value, &n) && n >= 1 && n <= PRIME_PAGE_SIZE_MAX;
-            if (ok)
-                m->page_size = n;
-        } else if (prime_span_eq(key, "digit_separators")) {
-            ok = value.len < sizeof(m->punct.digit_separators);
-            if (ok)
-                prime_span_copy(value, m->punct.digit_separators,
-                                sizeof(m->punct.digit_separators));
-        } else {
-            ok = false;
-        }
-    } else {
-        if (prime_span_eq(section, "method"))
-            return true;
-        if (prime_span_eq(section, "punct"))
-            ok = prime_punct_parse(&m->punct, key, value);
-        else if (prime_span_eq(section, "ascii_punct")) {
-            uint32_t from, to;
-            ok = prime_ascii_key(key, &from) && prime_ascii_key(value, &to);
-            if (ok)
-                m->punct.ascii[from - 0x21] = (char)to;
-        } else if (prime_span_eq(section, "preedit"))
-            ok = prime_display_parse(&m->display, key, value);
-        else if (prime_span_eq(section, m->cls->name))
-            ok = m->cls->method_option && m->cls->method_option(m, key, value);
-        /* Other sections are ignored (for other tools / future use). */
-    }
+    if (prime_span_eq(section, "method"))
+        return true;
+    if (prime_span_eq(section, "punct"))
+        ok = prime_punct_parse(&m->punct, key, value);
+    else if (prime_span_eq(section, "ascii_punct")) {
+        uint32_t from, to;
+        ok = prime_ascii_key(key, &from) && prime_ascii_key(value, &to);
+        if (ok)
+            m->punct.ascii[from - 0x21] = (char)to;
+    } else if (prime_span_eq(section, "preedit"))
+        ok = prime_display_parse(&m->display, key, value);
+    else if (prime_span_eq(section, m->cls->name))
+        ok = m->cls->method_option && m->cls->method_option(m, key, value);
     if (!ok && !p->bad_line)
         p->bad_line = line;
     return true;
@@ -327,7 +232,6 @@ static prime_status_t method_open(prime_method_t *m, const char *ini, size_t len
     if (st == PRIME_OK) {
         method_parse_t p = { 0 };
         p.m = m;
-        p.pass = 2;
         prime_ini_parse(ini, len, method_ini_cb, &p, NULL);
         if (p.bad_line)
             prime_log(e, m->id, ": ignored an invalid option", NULL);
@@ -359,23 +263,18 @@ static prime_status_t add_method(prime_engine_t *e, const char *ini, size_t len,
                                  bool lazy)
 {
     prime_status_t st;
-    method_parse_t p;
+    prime_method_config_t cfg;
     prime_method_t *m = prime_alloc(e, sizeof(*m));
 
     if (!m)
         return PRIME_E_NOMEM;
     memset(m, 0, sizeof(*m));
-    memset(&p, 0, sizeof(p));
     m->engine = e;
-    m->page_size = 5;
-    p.m = m;
-
-    p.pass = 1;
     unsigned err_line;
-    st = prime_ini_parse(ini, len, method_ini_cb, &p, &err_line);
-    if (st != PRIME_OK || p.bad_line) {
+    st = prime_method_config_parse(ini, len, expect_id, &cfg, &err_line);
+    if (st != PRIME_OK) {
         char num[12];
-        unsigned l = p.bad_line ? p.bad_line : err_line;
+        unsigned l = err_line;
         size_t n = 0;
         char tmp[12];
         do {
@@ -385,29 +284,28 @@ static prime_status_t add_method(prime_engine_t *e, const char *ini, size_t len,
         for (size_t i = 0; i < n; i++)
             num[i] = tmp[n - 1 - i];
         num[n] = '\0';
-        prime_log(e, expect_id ? expect_id : "method", ": bad [method] entry, line ", num);
+        prime_log(e, expect_id ? expect_id : "method",
+                  err_line ? ": bad [method] entry, line " : ": invalid [method] metadata",
+                  err_line ? num : NULL);
         method_free(e, m);
         return PRIME_E_FORMAT;
     }
-    if (!m->id[0]) {
-        if (!expect_id) {
-            prime_log(e, "method: missing [method] id", NULL, NULL);
-            method_free(e, m);
-            return PRIME_E_FORMAT;
-        }
-        size_t n = strlen(expect_id);
-        memcpy(m->id, expect_id, n + 1);
-    }
+    prime_span_copy(cfg.id, m->id, sizeof(m->id));
+    prime_span_copy(cfg.name, m->name, sizeof(m->name));
+    prime_span_copy(cfg.language, m->language, sizeof(m->language));
+    prime_span_copy(cfg.indicator, m->indicator, sizeof(m->indicator));
+    prime_span_copy(cfg.dictionary, m->dict_path, sizeof(m->dict_path));
+    prime_span_copy(cfg.table, m->table_path, sizeof(m->table_path));
+    prime_span_copy(cfg.digit_separators, m->punct.digit_separators,
+                    sizeof(m->punct.digit_separators));
+    m->page_size = cfg.page_size;
     if (prime_engine_find_method(e, m->id) != PRIME_METHOD_NONE) {
         prime_log(e, m->id, ": method already loaded", NULL);
         method_free(e, m);
         return PRIME_E_INVALID;
     }
-    if (!m->name[0])
-        memcpy(m->name, m->id, sizeof(m->id));
     for (size_t i = 0; i < sizeof(engine_classes) / sizeof(engine_classes[0]); i++) {
-        prime_span_t en = { p.engine_name, p.engine_name_len };
-        if (p.engine_name && prime_span_eq(en, engine_classes[i]->name))
+        if (prime_span_eq(cfg.engine, engine_classes[i]->name))
             m->cls = engine_classes[i];
     }
     if (!m->cls) {
@@ -416,10 +314,6 @@ static prime_status_t add_method(prime_engine_t *e, const char *ini, size_t len,
         return PRIME_E_UNSUPPORTED;
     }
 
-    if ((m->cls == &prime_mixed_engine_class) != (m->table_path[0] != 0)) {
-        method_free(e, m);
-        return PRIME_E_FORMAT;
-    }
     if (lazy) {
         m->ini = prime_alloc(e, len ? len : 1);
         if (!m->ini) {
@@ -466,7 +360,7 @@ prime_status_t prime_engine_load_method(prime_engine_t *e, const char *id)
     void *data = NULL;
     size_t size = 0;
 
-    if (!valid_id(id, n))
+    if (!prime_method_valid_id(id, n))
         return PRIME_E_INVALID;
     if (!e->host.read_file)
         return PRIME_E_UNSUPPORTED;
@@ -555,7 +449,7 @@ static bool config_ini_cb(void *user, prime_span_t section, prime_span_t key, pr
                 break;
             char id[PRIME_ID_MAX];
             prime_status_t st;
-            if (!valid_id(value.ptr + start, pos - start)) {
+            if (!prime_method_valid_id(value.ptr + start, pos - start)) {
                 st = PRIME_E_INVALID;
             } else {
                 memcpy(id, value.ptr + start, pos - start);

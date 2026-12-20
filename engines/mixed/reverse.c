@@ -5,9 +5,11 @@
 
 #include "mixed.h"
 
+#define REVERSE_CODE_MAX 4
+
 typedef struct {
     uint32_t entry; /* entry index + 1, zero for an empty slot */
-    char code[4];   /* lowercase ASCII, zero padded */
+    char code[REVERSE_CODE_MAX];   /* lowercase ASCII, zero padded */
 } reverse_slot_t;
 
 struct mixed_reverse {
@@ -46,8 +48,8 @@ static unsigned code_len(const reverse_slot_t *slot)
 static bool index_code(void *user, uint32_t key, uint32_t node, uint32_t depth)
 {
     mixed_reverse_t *r = user;
-    char code[5] = { 0 };
-    if (!depth || depth > r->max_length || depth > 4 ||
+    char code[REVERSE_CODE_MAX + 1] = { 0 };
+    if (!depth || depth > r->max_length || depth > REVERSE_CODE_MAX ||
         prime_dict_node_path(r->dict, node, code, sizeof(code)) != depth)
         return true;
     for (uint32_t i = 0; i < depth; i++)
@@ -105,12 +107,13 @@ void prime_mixed_annotate(prime_context_t *c, const mixed_state_t *s, const mixe
         if (src == MIX_PREDICT || src == MIX_LITERAL)
             continue; /* preserve the completion suffix */
         const prime_cand_t *k = &c->cands[i];
-        char hint[8];
+        char hint[MIX_LABEL_MAX + 1 + REVERSE_CODE_MAX];
         size_t n = 0;
         if (o->show_source) {
-            const char *label = src == MIX_EXACT ? "五" : src == MIX_USER ? "习" : "拼";
-            n = strlen(label);
-            memcpy(hint, label, n);
+            const mixed_label_t *label = src == MIX_EXACT ? &o->table_label :
+                                         src == MIX_USER ? &o->user_label : &o->phonetic_label;
+            n = label->len;
+            memcpy(hint, label->text, n);
         }
         if (o->reverse && src != MIX_EXACT) {
             const reverse_slot_t *slot = find_slot(o->reverse, k->text, k->text_len);

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MPL-2.0
+# Sogou. Only a valid ing final takes the semicolon as a code.
+nihk{Space} -> 你好
+bzj; -> | bz j; | 北京 背景
+bzj -> | bz j | 北京
+bz'j;{Space} -> 北京
+bzj;; -> 北京；
+bzj;{Backspace};{Space} -> 北京
+m;tmjm; -> 明天见；
+{Ctrl+.}bzj;; -> 北京;
+; -> ；
+v; -> 中；
+xioj{Space} -> 西安
+oa -> | oa | 啊
+ol -> | ol | 爱
+id -> | id | 床 创 撞 窗
+ny -> | ny | 女
+ly -> | ly | 率 绿
+lt -> | lt | 略
+jy -> | jy | 据 局
+# The Microsoft alternative for jue is not part of this layout.
+jv{Space} -> jv
+jt -> | jt | 觉 绝
+vsgorf2{Space} -> 中国人
+bzj;{Enter} -> bzj;

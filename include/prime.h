@@ -11,6 +11,7 @@
 #include "prime_types.h"
 #include "prime_utf8.h"
 #include "prime_ini.h"
+#include "prime_method_config.h"
 #include "prime_keymap.h"
 #include "prime_layout.h"
 #include "prime_dict.h"

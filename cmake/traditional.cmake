@@ -29,11 +29,10 @@ if(EXISTS "${_cj}/cangjie5.dict.yaml" AND EXISTS "${_essay_tc}")
     VERBATIM)
   list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/cangjie5.dict")
   list(APPEND _dict_stage_files
-    "methods/cangjie5.ini|${CMAKE_SOURCE_DIR}/methods/cangjie/cangjie5.ini"
     "licenses/rime-cangjie-LGPL-3.0.txt|${_cj}/LICENSE"
     "licenses/essay-LGPL-3.0.txt|${PRIME_RIME_ESSAY_DIR}/LICENSE")
-  set(PRIME_HAVE_CANGJIE ON)
 else()
+  list(APPEND _unavailable_dicts dict/cangjie5.dict)
   message(WARNING "rime-cangjie or rime-essay not found: cangjie5 is not built")
 endif()
 
@@ -62,12 +61,11 @@ if(EXISTS "${_qk}/quick5.dict.yaml" AND EXISTS "${_cj}/cangjie5.base.dict.yaml" 
     VERBATIM)
   list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/quick5.dict")
   list(APPEND _dict_stage_files
-    "methods/quick5.ini|${CMAKE_SOURCE_DIR}/methods/cangjie/quick5.ini"
     "licenses/rime-quick-LGPL-3.0.txt|${_qk}/LICENSE"
     "licenses/rime-cangjie-LGPL-3.0.txt|${_cj}/LICENSE"
     "licenses/essay-LGPL-3.0.txt|${PRIME_RIME_ESSAY_DIR}/LICENSE")
-  set(PRIME_HAVE_QUICK ON)
 else()
+  list(APPEND _unavailable_dicts dict/quick5.dict)
   message(WARNING "rime-quick, rime-cangjie or rime-essay not found: quick5 is not built")
 endif()
 
@@ -99,11 +97,10 @@ if(EXISTS "${_yue}/jyut6ping3.dict.yaml" AND EXISTS "${_yue}/essay-cantonese.txt
     VERBATIM)
   list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/jyutping.dict")
   list(APPEND _dict_stage_files
-    "methods/jyutping.ini|${CMAKE_SOURCE_DIR}/methods/jyutping/jyutping.ini"
     "licenses/rime-cantonese-ODbL-1.0.txt|${_yue}/LICENSE-ODbL"
     "licenses/rime-cantonese-CC-BY-4.0.txt|${_yue}/LICENSE-CC-BY")
-  set(PRIME_HAVE_JYUTPING ON)
 else()
+  list(APPEND _unavailable_dicts dict/jyutping.dict)
   message(WARNING "rime-cantonese not found in ${_yue}: jyutping is not built")
 endif()
 
@@ -132,10 +129,9 @@ if(EXISTS "${_luna_tc}" AND EXISTS "${_essay_tc}")
     VERBATIM)
   list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/bopomofo.dict")
   list(APPEND _dict_stage_files
-    "methods/bopomofo.ini|${CMAKE_SOURCE_DIR}/methods/bopomofo/bopomofo.ini"
     "licenses/rime-luna-pinyin-LGPL-3.0.txt|${PRIME_RIME_LUNA_DIR}/LICENSE"
     "licenses/essay-LGPL-3.0.txt|${PRIME_RIME_ESSAY_DIR}/LICENSE")
-  set(PRIME_HAVE_BOPOMOFO ON)
 else()
+  list(APPEND _unavailable_dicts dict/bopomofo.dict)
   message(WARNING "rime-luna-pinyin or rime-essay not found: bopomofo is not built")
 endif()

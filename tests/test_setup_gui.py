@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from uuid import UUID
 
 user = c.WinDLL("user32")
 user.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
@@ -59,6 +60,35 @@ def click(hwnd, control):
     user.PostMessageW(item(hwnd, control), 0xF5, 0, 0)  # BM_CLICK
 
 
+class Variant(c.Structure):
+    _fields_ = [("vt", w.WORD), ("reserved", w.WORD * 3), ("child", w.LONG),
+                ("padding", c.c_byte * (2 * c.sizeof(c.c_void_p) - 4))]
+
+
+def row_names(listing):
+    # Read the list view's first column through IAccessible::get_accName.
+    iid = UUID("618736E0-3C3D-11CF-810C-00AA00389B71").bytes_le
+    acc = c.c_void_p()
+    c.OleDLL("ole32").CoInitialize(None)
+    c.OleDLL("oleacc").AccessibleObjectFromWindow(w.HWND(listing), w.DWORD(-4), iid, c.byref(acc))
+    table = c.cast(acc, c.POINTER(c.POINTER(c.c_void_p))).contents
+    release = c.WINFUNCTYPE(w.ULONG, c.c_void_p)(table[2])
+    get_name = c.WINFUNCTYPE(c.HRESULT, c.c_void_p, Variant, c.POINTER(c.c_void_p))(table[10])
+    names = []
+    try:
+        for i in range(send(listing, 0x1004, 0, 0)):
+            child = Variant(vt=3, child=i + 1)  # VT_I4, child IDs start at 1
+            value = c.c_void_p()
+            result = get_name(acc, child, c.byref(value))
+            assert result == 0 and value.value, (i, result)
+            names.append(c.wstring_at(value))
+            c.windll.oleaut32.SysFreeString(value)
+    finally:
+        release(acc)
+        c.windll.ole32.CoUninitialize()
+    return names
+
+
 def checked(listing):
     return [i for i in range(send(listing, 0x1004, 0, 0))
             if send(listing, 0x102C, i, 0xF000) == 0x2000]  # LVM_GETITEMSTATE
@@ -79,15 +109,27 @@ def window(setup, target=None, expected=0):
         try:
             hwnd = wait_for(proc, lambda: dialog(proc, 104))
             yield proc, hwnd, item(hwnd, 104)
-            assert proc.wait(10) == expected
+            code = proc.wait(10)
+            assert code == expected, (code, expected, target)
         finally:
             if proc.poll() is None:
                 proc.kill()
 
 
-def finish(proc, hwnd):
+def finish(proc, hwnd, *, expect_error=False):
     # The modal completion message has its own OK button.
     message = wait_for(proc, lambda: dialog(proc, 2, hwnd) or dialog(proc, 1, hwnd))
+    # Keep the installer diagnostic if an operation failed unexpectedly.
+    @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def report(child, unused):
+        text = c.create_unicode_buffer(2048)
+        send(child, 0x0D, len(text), c.addressof(text))
+        if text.value.startswith("Error:"):
+            print(ascii(text.value), file=sys.stderr)
+        return True
+
+    if not expect_error:
+        user.EnumChildWindows(message, report, 0)
     user.PostMessageW(message, 0x10, 0, 0)  # WM_CLOSE
 
 
@@ -100,6 +142,7 @@ def exercise(setup, target):
     # Sorted method IDs: cangjie5, japanese, pinyin, quick5.
     with window(setup, target) as (proc, hwnd, listing):
         assert checked(listing) == [0, 1, 2, 3]
+        assert row_names(listing) == ["cangjie5", "日本語 テスト", "测试全拼", "quick5"]
         assert not user.IsWindowVisible(item(hwnd, 110))
         click(hwnd, 106)
         wait_for(proc, lambda: not checked(listing))
@@ -121,7 +164,7 @@ def exercise(setup, target):
         stamp = manifest.stat().st_mtime + 10
         os.utime(manifest, (stamp, stamp))
         click(hwnd, 1)
-        finish(proc, hwnd)
+        finish(proc, hwnd, expect_error=True)
     assert manifest.read_bytes() == before
     assert (target / "dict" / "japanese.dict").exists()
     # A smaller package must not silently drop an installed method.
@@ -129,6 +172,7 @@ def exercise(setup, target):
     original = missing.read_bytes()
     missing.unlink()
     with window(setup, target) as (proc, hwnd, listing):
+        assert row_names(listing)[1] == "日本語 テスト"
         assert checked(listing) == [1, 2]
         assert not user.IsWindowEnabled(item(hwnd, 1))
         click(hwnd, 105)
@@ -165,6 +209,7 @@ def exercise(setup, target):
     # to the actual machine-wide installation during a test.
     with window(target / "PrimeSetup.exe") as (proc, hwnd, listing):
         assert label(hwnd, 103) == str(target)
+        assert row_names(listing) == ["cangjie5", "测试全拼", "quick5"]
         assert checked(listing) == [0, 1, 2]
         toggle(listing, 0)
         click(hwnd, 1)
@@ -197,6 +242,9 @@ if __name__ == "__main__":
             (package / "methods" / (name + ".ini")).write_text(
                 f"[method]\nid={name}\nengine=table\ndictionary=dict/{stem}.dict\n")
             (package / "dict" / (stem + ".dict")).write_bytes(b"x" * (2 << 20))
+        for name, display in (("japanese", "日本語 テスト"), ("pinyin", "测试全拼")):
+            with (package / "methods" / (name + ".ini")).open("a", encoding="utf-8") as f:
+                f.write(f"name = {display} ; comment\n")
         exercise(setup, root / "custom location")
 
         # The mixed method uses two files, both already counted if the
@@ -215,3 +263,12 @@ if __name__ == "__main__":
             finish(proc, hwnd)
         assert footprint(target) in total
         assert (target / "methods/wubi_pinyin.ini").is_file()
+
+        # New IDs and edits must be picked up on the next launch without a rebuild.
+        custom = package / "methods/custom.ini"
+        for value, expected in [("自定义".encode(), "自定义"), (b"Updated", "Updated"),
+                                (b"\xff", "custom"), (b"", "custom")]:
+            custom.write_bytes(b"[method]\nid=custom\nengine=hangul\nname=" + value)
+            with window(setup, target) as (proc, hwnd, listing):
+                assert row_names(listing)[1] == expected
+                click(hwnd, 2)

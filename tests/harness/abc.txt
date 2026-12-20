@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MPL-2.0
+# Smart ABC. zh/ch/sh use a/e/v, zero initials use o.
+nihk{Space} -> 你好
+bqjy -> | bq jy | 北京 背景
+bqj -> | bq j | 北京
+bqjy; -> 北京；
+bqjy{Backspace}y{Space} -> 北京
+mytwjw{Space} -> 明天见
+xioj{Space} -> 西安
+oa -> | oa | 啊
+ol -> | ol | 爱
+eh -> | eh | 长 唱 常
+eheg{Space} -> 长城
+vijx{Space} -> 世界
+vurufa{Space} -> 输入法
+as'go{Space} -> 中国
+asgorf2 -> | 中国rf | 人
+asgorf2{Space} -> 中国人
+asgorf2{Backspace}{Backspace}{Backspace} -> | as go | 中国
+asgorf{Enter} -> asgorf
+nv -> | nv | 女
+lm -> | lm | 略
+lp -> | lp | 乱 卵
+jv -> | jv | 据 局
+vi -> | vi | 是 时 事

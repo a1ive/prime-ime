@@ -64,13 +64,12 @@ add_library(prime_tsf SHARED
   langbar.cpp
   PrimeTsf.def
   prime.rc
-  ../win32/win32_setup.c
   ../win32/win32_input_mode.c
   ../win32/win32_key_translate.c
   ../win32/win32_utf16.c)
 target_include_directories(prime_tsf PRIVATE . ../win32)
 prime_tsf_windows7(prime_tsf WINDOWS)
-target_link_libraries(prime_tsf PRIVATE prime ole32 oleaut32 uuid user32 gdi32 advapi32)
+target_link_libraries(prime_tsf PRIVATE prime_setup_common ole32 oleaut32 uuid user32 gdi32 advapi32)
 target_compile_definitions(prime_tsf PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
   _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 set_target_properties(prime_tsf PROPERTIES
@@ -91,13 +90,11 @@ prime_warnings(prime_tsf)
 add_executable(prime_setup
   setup.c
   setup_gui.c
-  ../../core/ini.c
   setup.rc
-  PrimeSetup.manifest
-  ../win32/win32_setup.c)
+  PrimeSetup.manifest)
 target_include_directories(prime_setup PRIVATE ../win32 "${CMAKE_SOURCE_DIR}/include")
 prime_tsf_windows7(prime_setup CONSOLE)
-target_link_libraries(prime_setup PRIVATE advapi32 user32 gdi32 comctl32)
+target_link_libraries(prime_setup PRIVATE prime_setup_common advapi32 user32 gdi32 comctl32)
 target_compile_definitions(prime_setup PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
   _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 # The manifest asks for administrator rights; lld-link adds no UAC part.

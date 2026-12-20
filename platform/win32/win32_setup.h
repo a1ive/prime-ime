@@ -12,7 +12,7 @@
 #ifndef PRIME_WIN32_SETUP_H
 #define PRIME_WIN32_SETUP_H
 
-#include "prime_types.h"
+#include "prime_method_config.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,7 +24,7 @@ extern "C" {
 
 /* Method IDs in package order or in the order used by a language profile. */
 #define PRIME_SETUP_METHODS 32
-#define PRIME_SETUP_ID 32
+#define PRIME_SETUP_ID PRIME_ID_MAX
 typedef struct {
     int count;
     char id[PRIME_SETUP_METHODS][PRIME_SETUP_ID];
@@ -47,13 +47,15 @@ enum { PRIME_ZH_CN, PRIME_ZH_TW, PRIME_ZH_HK, PRIME_JA_JP, PRIME_KO_KR, PRIME_PR
 extern const char *const prime_profile_keys[PRIME_PROFILE_COUNT];
 unsigned prime_methods_profiles(const char *ini, size_t len, const prime_methods_t *installed,
                                 prime_methods_t profiles[PRIME_PROFILE_COUNT]);
-/* Both paths use the core method path capacity. Hangul has no files. */
+/* Match the core's UTF-8 name and path capacities. Hangul has no files. */
+#define PRIME_SETUP_NAME PRIME_NAME_MAX
 typedef struct {
+    char name[PRIME_SETUP_NAME];
     unsigned count;
-    char path[2][64];
-} prime_method_files_t;
-bool prime_method_dictionaries(const char *ini, size_t len, const char *id,
-                               prime_method_files_t *files);
+    char path[2][PRIME_NAME_MAX];
+} prime_setup_method_t;
+bool prime_setup_parse_method(const char *ini, size_t len, const char *id,
+                              prime_setup_method_t *method);
 
 typedef enum {
     PRIME_SETUP_INVALID = 0,

@@ -707,24 +707,25 @@ static bool InstalledMethods(prime_methods_t *methods)
     return ok || Fail(L"invalid %s; reinstall with --methods=... to repair", path);
 }
 
-static bool MethodPaths(const char *id, bool removing, char rel[REL_CAP], prime_method_files_t *dicts)
+static bool ReadMethod(const char *id, bool installed, char rel[REL_CAP],
+                       prime_setup_method_t *method)
 {
-    const PathSet *files = removing ? &g_owned : &g_data;
+    const PathSet *files = installed ? &g_owned : &g_data;
     sprintf_s(rel, REL_CAP, "methods\\%s.ini", id);
     wchar_t path[PATH_CAP];
-    if (Find(files, rel) < 0 || !Join(path, removing ? g_target : g_package, rel))
+    if (Find(files, rel) < 0 || !(installed ? TargetPath(rel, path) : Join(path, g_package, rel)))
         return Fail(L"method unavailable: %S", id);
     char *data;
     size_t len;
     if (!ReadAll(path, &data, &len))
         return false;
-    bool ok = prime_method_dictionaries(data, len, id, dicts);
+    bool ok = prime_setup_parse_method(data, len, id, method);
     HeapFree(GetProcessHeap(), 0, data);
     if (!ok)
         return Fail(L"invalid method configuration: %s", path);
-    for (unsigned i = 0; i < dicts->count; i++) {
-        const char *dict = dicts->path[i];
-        if (Find(files, dict) < 0 || !Join(path, removing ? g_target : g_package, dict) ||
+    for (unsigned i = 0; i < method->count; i++) {
+        const char *dict = method->path[i];
+        if (Find(files, dict) < 0 || !Join(path, installed ? g_target : g_package, dict) ||
             !IsFile(path))
             return Fail(L"missing dictionary for %S: %S", id, dict);
     }
@@ -735,11 +736,11 @@ static bool PlanMethods(const prime_methods_t *methods, bool removing)
 {
     for (int i = 0; i < methods->count; i++) {
         char rel[REL_CAP];
-        prime_method_files_t dicts;
-        if (!MethodPaths(methods->id[i], removing, rel, &dicts) || !PlanFile(rel))
+        prime_setup_method_t method;
+        if (!ReadMethod(methods->id[i], removing, rel, &method) || !PlanFile(rel))
             return false;
-        for (unsigned j = 0; j < dicts.count; j++)
-            if (!PlanFile(dicts.path[j]))
+        for (unsigned j = 0; j < method.count; j++)
+            if (!PlanFile(method.path[j]))
                 return false;
     }
     /* Preserve the installed keyboard and language settings on upgrade.
@@ -1036,12 +1037,16 @@ static int ShowSetup(bool tracked)
     }
     for (int i = 0; i < g_view.catalog.count; i++) {
         char rel[REL_CAP];
-        prime_method_files_t dicts;
+        prime_setup_method_t method = { 0 };
+        const char *id = g_view.catalog.id[i];
+        /* An installed-only method keeps its name but cannot be installed from this package. */
+        bool in_package = prime_methods_has(&package, id);
         uint64_t *size = &g_view.bytes[i];
-        bool ok = MethodPaths(g_view.catalog.id[i], g_view.in_place, rel, &dicts) &&
-                  AddSize(g_package, rel, size);
-        for (unsigned j = 0; ok && j < dicts.count; j++)
-            ok = AddSize(g_package, dicts.path[j], size);
+        bool ok = ReadMethod(id, g_view.in_place || !in_package, rel, &method) &&
+                  in_package && AddSize(g_package, rel, size);
+        strcpy_s(g_view.names[i], PRIME_SETUP_NAME, method.name);
+        for (unsigned j = 0; ok && j < method.count; j++)
+            ok = AddSize(g_package, method.path[j], size);
         g_view.available[i] = ok;
     }
     g_view.error[0] = 0;
@@ -1063,7 +1068,7 @@ static void Usage(void)
           L"  PrimeSetup uninstall --methods=pinyin [directory]          remove methods\r\n"
           L"  PrimeSetup uninstall [directory]           remove PRIME\r\n\r\n"
           L"New installs include all methods. Updates keep the installed selection.\r\n"
-          L"IDs: pinyin,flypy,mspy,wubi86,wubi_pinyin,bopomofo,cangjie5,quick5,jyutping,japanese,japanese-lite,hangul2\r\n"
+          L"Method IDs are the file names in the methods folder without the .ini extension.\r\n"
           L"Needs administrator rights. Running programs keep the files they use; Windows\r\n"
           L"deletes the replaced ones at the next restart.");
 }

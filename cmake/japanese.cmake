@@ -2,6 +2,7 @@
 set(PRIME_MOZC_DIR "${PRIME_DEPS_DIR}/mozc" CACHE PATH "Mozc OSS checkout")
 set(_mozc "${PRIME_MOZC_DIR}/src")
 if(NOT EXISTS "${_mozc}/data/dictionary_oss/dictionary00.txt")
+  list(APPEND _unavailable_dicts dict/japanese.dict dict/japanese-lite.dict)
   message(WARNING "Mozc dictionary_oss not found: Japanese is not built")
   return()
 endif()
@@ -48,7 +49,5 @@ foreach(_profile full lite reference)
   endif()
 endforeach()
 list(APPEND _dict_stage_files
-  "methods/japanese.ini|${CMAKE_SOURCE_DIR}/methods/japanese/japanese.ini"
-  "methods/japanese-lite.ini|${CMAKE_SOURCE_DIR}/methods/japanese/japanese-lite.ini"
   "licenses/Mozc-BSD-3-Clause.txt|${PRIME_MOZC_DIR}/LICENSE"
   "licenses/Mozc-dictionary.txt|${_oss}/README.txt")

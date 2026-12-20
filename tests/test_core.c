@@ -985,25 +985,63 @@ static void test_setup(void)
           (1u << PRIME_ZH_HK));
     CHECK(profiles[PRIME_ZH_HK].count == 2 && !strcmp(profiles[PRIME_ZH_HK].id[0], "quick5"));
     CHECK(prime_methods_profiles("", 0, NULL, profiles) == (1u << PRIME_PROFILE_COUNT) - 1);
+    /* Built-in defaults follow data/prime.ini, including new layouts. */
+    CHECK(prime_methods_parse(&methods, "abc,zrm,sogou", 13));
+    CHECK(prime_methods_profiles("", 0, &methods, profiles) == (1u << PRIME_ZH_CN));
+    CHECK(profiles[PRIME_ZH_CN].count == 3 && !strcmp(profiles[PRIME_ZH_CN].id[0], "zrm"));
+    const char off[] = "[windows]\nzh_CN=\n";
+    CHECK(!prime_methods_profiles(off, sizeof(off) - 1, &methods, profiles));
+    const char alternatives[] = "[windows]\nzh_CN=custom,sogou,other,abc\n"
+                                "[method_fallbacks]\ncustom=zrm\nother=custom\nabc=sogou\n";
+    CHECK(prime_methods_profiles(alternatives, sizeof(alternatives) - 1, &methods, profiles) ==
+          (1u << PRIME_ZH_CN));
+    CHECK(profiles[PRIME_ZH_CN].count == 3 && !strcmp(profiles[PRIME_ZH_CN].id[0], "zrm") &&
+          !strcmp(profiles[PRIME_ZH_CN].id[1], "sogou") && !strcmp(profiles[PRIME_ZH_CN].id[2], "abc"));
+    const char chain[] = "[windows]\nzh_CN=a\n[method_fallbacks]\na=b\nb=zrm\n";
+    CHECK(!prime_methods_profiles(chain, sizeof(chain) - 1, &methods, profiles));
+    const char unsafe[] = "[windows]\nzh_CN=abc\n[method_fallbacks]\nabc=../other\n";
+    CHECK(!prime_methods_profiles(unsafe, sizeof(unsafe) - 1, &methods, profiles));
+    CHECK(prime_methods_parse(&methods, "japanese-lite", 13));
+    const char disable[] = "[method_fallbacks]\njapanese=\n";
+    CHECK(!prime_methods_profiles(disable, sizeof(disable) - 1, &methods, profiles));
     const char invalid[] = "[installation]\nmethods=pinyin\nmethods=hangul2\n";
     CHECK(!prime_methods_read(&methods, invalid, sizeof(invalid) - 1));
-    prime_method_files_t files;
+    prime_setup_method_t method;
+    const char custom[] = "\xef\xbb\xbf[method]\nid=custom\nengine=hangul\n"
+                          "Name = \"한국어 Test\"\n[other]\nname=ignored";
+    CHECK(prime_setup_parse_method(custom, sizeof(custom) - 1, "custom", &method));
+    CHECK(method.count == 0 && !strcmp(method.name, "한국어 Test"));
     const char ini[] = "[method]\nid=test\nengine=table\ndictionary=dict/shared.dict";
-    CHECK(prime_method_dictionaries(ini, sizeof(ini) - 1, "test", &files));
-    CHECK(files.count == 1 && !strcmp(files.path[0], "dict\\shared.dict"));
-    CHECK(!prime_method_dictionaries(ini, sizeof(ini) - 1, "other", &files));
+    CHECK(prime_setup_parse_method(ini, sizeof(ini) - 1, "test", &method));
+    CHECK_STR(method.name, "test");
+    CHECK(method.count == 1 && !strcmp(method.path[0], "dict\\shared.dict"));
+    CHECK(!prime_setup_parse_method(ini, sizeof(ini) - 1, "other", &method));
+    const char no_id[] = "[method]\nengine=hangul\n";
+    CHECK(!prime_setup_parse_method(no_id, sizeof(no_id) - 1, "test", &method));
+    const char dup[] = "[method]\nid=test\nengine=hangul\nid=test\n";
+    CHECK(!prime_setup_parse_method(dup, sizeof(dup) - 1, "test", &method));
+    const char blank[] = "[method]\nid=test\nengine=hangul\nname=\"   \"";
+    CHECK(prime_setup_parse_method(blank, sizeof(blank) - 1, "test", &method));
+    CHECK_STR(method.name, "test");
+    const char nul[] = "[method]\nid=test\nengine=hangul\nname=foo\0bar";
+    CHECK(prime_setup_parse_method(nul, sizeof(nul) - 1, "test", &method));
+    CHECK_STR(method.name, "test");
+    const char long_name[] = "[method]\nid=test\nengine=hangul\nname="
+                             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    CHECK(prime_setup_parse_method(long_name, sizeof(long_name) - 1, "test", &method));
+    CHECK_STR(method.name, "test");
     const char escape[] = "[method]\nid=test\nengine=table\ndictionary=dict/../x.dict";
-    CHECK(!prime_method_dictionaries(escape, sizeof(escape) - 1, "test", &files));
+    CHECK(!prime_setup_parse_method(escape, sizeof(escape) - 1, "test", &method));
     const char mix[] = "[method]\nid=test\nengine=mixed\ndictionary=dict/pinyin.dict\n"
                        "table_dictionary=dict/wubi86.dict";
-    CHECK(prime_method_dictionaries(mix, sizeof(mix) - 1, "test", &files));
-    CHECK(files.count == 2 && !strcmp(files.path[0], "dict\\pinyin.dict") &&
-          !strcmp(files.path[1], "dict\\wubi86.dict"));
-    CHECK(!prime_method_dictionaries(mix, sizeof(mix) - 1 - strlen("table_dictionary=dict/wubi86.dict"),
-                                     "test", &files));
+    CHECK(prime_setup_parse_method(mix, sizeof(mix) - 1, "test", &method));
+    CHECK(method.count == 2 && !strcmp(method.path[0], "dict\\pinyin.dict") &&
+          !strcmp(method.path[1], "dict\\wubi86.dict"));
+    CHECK(!prime_setup_parse_method(mix, sizeof(mix) - 1 - strlen("table_dictionary=dict/wubi86.dict"),
+                                    "test", &method));
     const char bad[] = "[method]\nid=test\nengine=mixed\ndictionary=dict/pinyin.dict\n"
                        "table_dictionary=dict/../x.dict";
-    CHECK(!prime_method_dictionaries(bad, sizeof(bad) - 1, "test", &files));
+    CHECK(!prime_setup_parse_method(bad, sizeof(bad) - 1, "test", &method));
 
     /* Manifest lines: BOM, CRLF / LF, empty lines, no final break. */
     const char m[] = "\xef\xbb\xbfPrimeTsf.dll\r\n\r\ndict\\a.dict\nx86\\PrimeTsf.dll";

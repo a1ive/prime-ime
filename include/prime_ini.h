@@ -39,6 +39,13 @@ prime_status_t prime_ini_parse(const char *text, size_t len, prime_ini_cb cb, vo
 /* Case-insensitive comparison of a span with a NUL-terminated ASCII string. */
 bool prime_span_eq(prime_span_t s, const char *str);
 
+/* Copy a span into a fixed buffer (truncated, NUL-terminated). */
+void prime_span_copy(prime_span_t s, char *dst, size_t size);
+/* "true"/"yes"/"on"/"1" and "false"/"no"/"off"/"0". */
+bool prime_span_bool(prime_span_t s, bool *out);
+/* Decimal unsigned integer. */
+bool prime_span_uint(prime_span_t s, uint32_t *out);
+
 #ifdef __cplusplus
 }
 #endif

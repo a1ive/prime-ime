@@ -6,6 +6,15 @@
 #include "mixed.h"
 #include "prime_utf8.h"
 
+static bool set_label(mixed_label_t *label, prime_span_t value)
+{
+    if (value.len > sizeof(label->text) || (value.len && !prime_method_valid_label(value)))
+        return false;
+    label->len = (uint8_t)value.len;
+    memcpy(label->text, value.ptr, value.len);
+    return true;
+}
+
 bool prime_mixed_option(mixed_opts_t *o, prime_span_t key, prime_span_t value)
 {
     if (prime_span_eq(key, "priority")) {
@@ -27,6 +36,12 @@ bool prime_mixed_option(mixed_opts_t *o, prime_span_t key, prime_span_t value)
         return prime_span_bool(value, &o->show_wubi);
     if (prime_span_eq(key, "show_source"))
         return prime_span_bool(value, &o->show_source);
+    if (prime_span_eq(key, "table_label"))
+        return set_label(&o->table_label, value);
+    if (prime_span_eq(key, "phonetic_label"))
+        return set_label(&o->phonetic_label, value);
+    if (prime_span_eq(key, "user_label"))
+        return set_label(&o->user_label, value);
     if (prime_span_eq(key, "table_completion"))
         return prime_span_bool(value, &o->completion);
     uint32_t n;

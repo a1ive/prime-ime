@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "prime_ini.h"
+#include <string.h>
 
 static bool is_space(char c)
 {
@@ -31,6 +32,48 @@ bool prime_span_eq(prime_span_t s, const char *str)
             return false;
     }
     return str[i] == '\0';
+}
+
+void prime_span_copy(prime_span_t s, char *dst, size_t size)
+{
+    if (!size)
+        return;
+    size_t n = s.len < size - 1 ? s.len : size - 1;
+    /* Do not cut a UTF-8 sequence in half. */
+    while (n < s.len && n > 0 && ((unsigned char)s.ptr[n] & 0xc0) == 0x80)
+        n--;
+    if (n)
+        memcpy(dst, s.ptr, n);
+    dst[n] = '\0';
+}
+
+bool prime_span_bool(prime_span_t s, bool *out)
+{
+    if (prime_span_eq(s, "true") || prime_span_eq(s, "yes") || prime_span_eq(s, "on") ||
+        prime_span_eq(s, "1")) {
+        *out = true;
+        return true;
+    }
+    if (prime_span_eq(s, "false") || prime_span_eq(s, "no") || prime_span_eq(s, "off") ||
+        prime_span_eq(s, "0")) {
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+bool prime_span_uint(prime_span_t s, uint32_t *out)
+{
+    uint64_t v = 0;
+    if (s.len == 0 || s.len > 9)
+        return false;
+    for (size_t i = 0; i < s.len; i++) {
+        if (s.ptr[i] < '0' || s.ptr[i] > '9')
+            return false;
+        v = v * 10 + (uint64_t)(s.ptr[i] - '0');
+    }
+    *out = (uint32_t)v;
+    return true;
 }
 
 prime_status_t prime_ini_parse(const char *text, size_t len, prime_ini_cb cb, void *user,

@@ -86,11 +86,16 @@ def test(exe, dll, root, key, prefs):
         assert fallback("SHI1") == "是"
     assert selected() == "wubi86"
 
-    for method in ("flypy", "mspy"):
+    for method in ("flypy", "mspy", "zrm", "sogou", "abc"):
         name = f"methods/{method}.ini"
         shutil.copyfile(dll.parent / name, root / name)
-    ini.write_text("[windows]\nzh_CN = pinyin, flypy, mspy\n", encoding="utf-8")
-    installed.write_text("[installation]\nmethods = flypy, mspy\n", encoding="utf-8")
+    # Verify a custom fallback in a real TSF host, then the compiled profile defaults.
+    ini.write_text("[windows]\nzh_CN=custom\n[method_fallbacks]\ncustom=abc\n", encoding="utf-8")
+    installed.write_text("[installation]\nmethods = flypy, abc\n", encoding="utf-8")
+    with host() as send:
+        assert send("ASGORF1") == "中国人"
+    ini.write_text("[windows]\n", encoding="utf-8")
+    installed.write_text("[installation]\nmethods = flypy, mspy, zrm, sogou, abc\n", encoding="utf-8")
     with host() as send:
         assert send("NIHC1") == "你好"
         send(":next")
@@ -98,6 +103,17 @@ def test(exe, dll, root, key, prefs):
         assert send("NIHK1BZJ;;") == "你好你好北京；"
     with host() as send:
         assert send("XIOJ1") == "西安"
+        send(":next")
+        assert selected() == "zrm"
+        assert send("BZJY1") == "西安北京"
+        send(":next")
+        assert selected() == "sogou"
+        assert send("M;TMJM;") == "西安北京明天见；"
+        send(":next")
+        assert selected() == "abc"
+        assert send("ASGORF1") == "西安北京明天见；中国人"
+        send(":next")
+        assert selected() == "flypy"
 
 
 if __name__ == "__main__":

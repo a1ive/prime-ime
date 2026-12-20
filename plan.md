@@ -38,7 +38,7 @@ Platform                 UEFI（主要） · SDL3（测试） · Windows TSF（W
 |---|---|---|---|---|
 | 通用 | ASCII / Direct（即 IME 关） | — | — | 完成 |
 | 日文 | 罗马字假名汉字转换 | Japanese | Mozc | 完成 |
-| 简体中文 | 小鹤双拼、微软双拼 | Phonetic | 共用全拼词典，INI 声韵映射 | 完成第一阶段 |
+| 简体中文 | 双拼（小鹤、微软、自然码、搜狗、智能 ABC） | Phonetic | 共用全拼词典，INI 声韵映射 | 完成 |
 | 简体中文 | 全拼 | Phonetic | luna_pinyin + rime-essay + OpenCC | 完成 |
 | 简体中文 | 五笔86 | Table | rime-wubi | 完成 |
 | 简体中文 | 五笔拼音 | Mixed | 共用五笔86和全拼词典 | 完成第一阶段 |
@@ -49,6 +49,10 @@ Platform                 UEFI（主要） · SDL3（测试） · Windows TSF（W
 | 韩语 | 汉字转换 | — | libhangul（参考） | 未做 |
 | 日文 | JIS 假名直接输入 | — | 键盘映射表 | 未做 |
 | 其他 | 模糊音 | Phonetic | 配置文件 | 未做 |
+
+项目按 `methods/<group>/<id>.ini` 发现输入法，发布时平铺到 `methods/<id>.ini`。每个方法的 `[method] id` 必须唯一且与文件名一致。Core 和 PrimeSetup 共用 `prime_method_config_parse` 读取方法元数据，名称缺失、无效或超过 63 字节时使用 ID。Core 在首次打开方法时再读取词典并处理引擎选项。
+
+配置构建时，`tools/methods.py` 检查 ID、引擎字段和词典依赖，缺少上游数据时跳过相关方法，未知词典路径使配置失败。打包的方法有同名 `tests/harness/<id>.txt` 时自动注册 CTest。专用评测保留各自的独立预期。
 
 ### 3.1 Table Engine（形码）
 
@@ -76,7 +80,8 @@ Platform                 UEFI（主要） · SDL3（测试） · Windows TSF（W
 - `[mixed] priority = smart` 先排完整编码的学习结果。单字母优先五笔简码，二至四码完整拼音通常优先。五笔精确匹配优先于纠错、简拼和补全。若唯一的五笔精确结果是扩展区或兼容汉字，首选拼音为词典整词时优先该词。保留两方首屏位置，不直接比较两个词典的词频代价。`wubi_first` 和 `pinyin_first` 可固定优先五笔精确匹配或完整拼音。
 - `smart_overflow = true` 时四码不上屏。若高亮的是五笔精确词（含学过的同码词），第五码也属于码表字符集，先试拼五码。四码或五码能完整拼读、纠错或补全末音节，五码能沿拼音词典的一条词路径走完或有完整学习结果，均继续组字。其余情况提交高亮词，第五码重新起码。关闭后始终手动确认。短码、拼音接五笔等仍需显式确认，不对任意混合串分段。
 - `adaptive = true` 仅用于 Smart 且需开启学习。混输用户词典最近 16 次学习中，至少两码且命中五笔的编码各取最新选择。所选文本命中该码五笔词条记 +1，否则记 −1。净分达到 +3 优先五笔精确词，达到 −3 可把词典中的拼音整词提前，拼接推测的简拼句不提前。单码、当前编码的显式选择不受偏好影响。隐私输入不读写偏好，清除用户词典即重置。五笔补全不学习。
-- `show_wubi = true` 时按方法懒建反查索引。只提示词典收录的 1–4 位小写编码，最短优先，等长取 Trie 顺序首条。五笔补全保留原后缀，也可用 `show_source` 标注来源。索引分配失败或码表超过 30 万条时略过反查。随附配置默认开启智能顶字、自适应和五笔反查，旧配置缺少这些选项时相应功能关闭。
+- `show_wubi = true` 时按方法懒建反查索引。只提示词典收录的 1–4 位小写编码，最短优先，等长取 Trie 顺序首条。五笔补全保留原后缀。索引分配失败或码表超过 30 万条时略过反查。随附配置默认开启智能顶字、自适应和五笔反查，旧配置缺少这些选项时相应功能关闭。
+- `[mixed] show_source` 默认关闭。开启后，精确形码、音码和学习候选分别用 `table_label`、`phonetic_label`、`user_label` 标注来源。每项最多 15 个 UTF-8 字节，缺省或留空时隐藏对应标识，无效值按错误选项忽略。来源标识与反查码之间以一个空格分隔，补全后缀和原文候选不加标识。
 
 ## 4. 日语输入法
 
@@ -255,10 +260,10 @@ SDL3 提供显示、键盘、鼠标，可直接映射真实的半角/全角、�
 
 - `DllRegisterServer` 注册 COM 类（Apartment），每种语言一个 profile（zh-CN、zh-TW、zh-HK、ja-JP、ko-KR），共用一个 CLSID。分类为 `GUID_TFCAT_TIP_KEYBOARD`、`TIPCAP_IMMERSIVESUPPORT`、`TIPCAP_SYSTRAYSUPPORT`、`TIPCAP_INPUTMODECOMPARTMENT`、`TIPCAP_UIELEMENTENABLED`、`DISPLAYATTRIBUTEPROVIDER`。
 - 安装程序 `PrimeSetup.exe`（C + Win32）不依赖 PowerShell：Windows 7 的 PowerShell 2.0 太旧，WinPE 默认没有。安装包与安装目录布局相同（x64 在顶层，x86、ARM64 在 `x86\`、`arm64\`），文件放在 `%ProgramFiles%\PRIME`，用 regsvr32 注册本机架构和 x86 的 DLL。没有变化的文件跳过；正在使用的文件先改名为 `*.old` 再复制，旧文件在重启时删除。
-- 原生 Win32 安装窗口与命令行共用文件预检、安装与卸载。单独打开控制台且输入输出未重定向时，无参数启动打开窗口；终端中可用 `PrimeSetup --gui [目录]`。安装目录内的副本默认管理本目录。首次打开默认勾选可用方法，已有安装预选原有方法。取消勾选表示移除，清空选择不执行卸载，完全卸载需单独确认。
+- 原生 Win32 安装窗口与命令行共用文件预检、安装与卸载。预检从 `methods/<id>.ini` 的 `[method]` 读取 `name` 作为显示名称，缺失或无效时显示 ID。仅安装目录中存在的方法从该目录读取名称，仍标为不可用。单独打开控制台且输入输出未重定向时，无参数启动打开窗口；终端中可用 `PrimeSetup --gui [目录]`。安装目录内的副本默认管理本目录。首次打开默认勾选可用方法，已有安装预选原有方法。取消勾选表示移除，清空选择不执行卸载，完全卸载需单独确认。
 - 空间预览按计划中唯一文件的逻辑长度求和，包括实际保留的 `prime.ini`、本机和适用的 x86 程序、公共数据、`installed.ini` 与清单。单项大小包括方法配置与词典。文件系统分配单元、重启前保留的旧文件和安装过程的临时空间不计入。
 - 选择性安装以方法 ID 为单位。`install --methods=...` 指定完整集合，`install --add=...` 取并集，`uninstall --methods=...` 取差集，移除最后一个方法时完全卸载。`list` 列出已装方法。无参数新装包括所有方法，升级保留选择和原有 `prime.ini`。安装前按 `methods/<id>.ini` 解析词典依赖，韩文无需词典，多个方法引用同一词典时只保留一份。
-- `installed.ini` 的 `[installation] methods` 记录选择，`.prime-tsf-files` 仍然逐行记录相对路径，决定文件归属。旧清单从 `methods/*.ini` 恢复选择。安装预检、TSF 注册与激活共用 `[windows]` 各语言列表和已装方法的交集，保持配置顺序。仅安装一种日文词典时自动匹配该版本。仅注册非空语言，撤销不再使用的 profile，激活时没有可用的指定语言则选首个已装语言。
+- `installed.ini` 的 `[installation] methods` 记录选择，`.prime-tsf-files` 仍然逐行记录相对路径，决定文件归属。旧清单从 `methods/*.ini` 恢复选择。安装预检、TSF 注册与激活共用 `[windows]` 各语言列表和已装方法的交集，保持配置顺序。缺失键取构建时嵌入的 `data/prime.ini` 默认值，显式留空表示禁用。`[method_fallbacks]` 为未安装的 ID 指定一个替代 ID，仅查一层，按首次出现的顺序去重。默认允许两种日文词典相互替代。仅注册非空语言，撤销不再使用的 profile，激活时没有可用的指定语言则选首个已装语言。
 - WinPE：注册表在内存中，每次启动都要注册，或写入离线 SOFTWARE hive。
 
 ## 8. Notepad 测试应用
@@ -346,7 +351,7 @@ licenses/
 | M6 | Markdown 预览 | 完成 |
 | M7 | 倉頡、速成、粤拼、注音；FreeType + Noto Sans CJK 地区字形 | 完成 |
 | M8 | 兼容性与发布：实机固件、键盘与 CPU 架构；Secure Boot 签名说明；发布包 | 未开始 |
-| M9 | 后续扩展：韩文两套式（完成）、韩文汉字、自定义 USB HID 驱动、双拼（小鹤、微软已完成）、Agent 组件、串口文本前端 | 部分完成 |
+| M9 | 后续扩展：韩文两套式（完成）、韩文汉字、自定义 USB HID 驱动、双拼（已完成五种方案）、Agent 组件、串口文本前端 | 部分完成 |
 | M10 | Windows TSF：① 注册、内嵌 preedit、候选窗、词典映射（完成）；② 全部 profile、x86 / ARM64、Windows 7、PrimeSetup、激活标志和输入模式同步（完成，未全面实测）；③ WinPE 验证、Unifont 候选窗字体；④ 多进程用户词典、隐私控制和 UILess（完成） | 进行中 |
 
 ## 12. 待验证的技术决策

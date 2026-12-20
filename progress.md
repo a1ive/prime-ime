@@ -4,11 +4,28 @@
 
 ## 概况（2026-12-20）
 
-- M0–M7 完成，M9 完成韩文两套式、小鹤和微软双拼，M10 完成第一、二步。M8（实机兼容性与发布）未开始。
-- `scripts/build.ps1 sdl -Test`：25 组 CTest（主机单元测试、Notepad、字体、各方法的 harness 回归用例）全部通过。
+- M0–M7 完成，M9 完成韩文两套式、五种双拼方案，M10 完成第一、二步。M8（实机兼容性与发布）未开始。
+- `scripts/build.ps1 sdl -Test`：29 组 CTest（主机单元测试、安装、方法发现、Notepad、字体、各方法的 harness 回归用例等）全部通过。
 - 拼音整句评测 `tests/harness/pinyin_eval.txt`：97 / 98（唯一错误为"喝 / 和"，见 M3）。
 - `uefi-x64`、`uefi-aa64`、`win-x64`、`win-x86`、`win-arm64` 构建无警告。
 - 只在 QEMU（OVMF / AAVMF）和一台 Windows 11 x64 上验证过，没有在实体固件上运行。
+
+## 混输候选来源标识（2026-12-20）
+
+- `[mixed]` 下的 `table_label`、`phonetic_label` 和 `user_label` 分别控制形码、音码和学习候选的标识。随附配置为「五」「拼」「习」，`show_source` 默认关闭。单项可留空，最长 15 个 UTF-8 字节。
+- harness 增加 `@hints on` 和 `@hints off`，可核对候选编号、选中状态和注释。实际词典开启标识后验证了学习、隐私输入、反查码和补全后缀。QEMU x64 的 PRIME Notepad 验证自定义「五笔」「拼音」「已学」以及「你好 拼音 wqvb」的显示和上屏。扩展混输评测覆盖 177 个同码音节和 4,115 个长简拼，排序检查全部通过。
+
+## 输入法配置与构建（2026-12-20）
+
+- Windows 安装预检、注册和 TSF 激活共用从 `data/prime.ini` 生成的默认配置。缺少语言项时使用内置列表，显式空值禁用该语言。`[method_fallbacks]` 支持自定义单步替代，默认用于日文完整版和精简版。
+- Core 和 PrimeSetup 共用 `[method]` 元数据解析器。文件名与 ID 必须一致，名称为空、过长或含无效 UTF-8 时使用 ID。构建自动发现各组方法及同名 harness 用例，按词典依赖筛选。专用评测和词典生成规则仍单独维护。
+- SDL、Windows x64、UEFI x64 和 AArch64 四个数据目录均核对了 15 份方法 INI 和 `prime.ini`。QEMU 两个架构验证三种双拼的切换与输入。x64、x86 TSF 宿主验证默认顺序和自定义替代。安装测试模式下缺少 `zh_CN` 时分别单装自然码、搜狗、智能 ABC 均成功，显式留空时拒绝单装。未修改系统安装。
+
+## 自然码、搜狗和智能 ABC 双拼（2026-12-20）
+
+- `methods/shuangpin/` 新增 `zrm`、`sogou`、`abc`，依次追加到 SDL、UEFI 和 Windows 简体中文的切换列表。沿用现有双拼引擎和全拼词典。自然码用 `y` 输入 ing，搜狗用分号。智能 ABC 用 `a/e/v` 输入 zh/ch/sh，`eh` 同时表示 chang 和罕见的独立音节 eh，luan 和 lvan 共用 `lp`。
+- `shuangpin_eval` 核对全部 424 个音节，自然码 432 组、搜狗 437 组、智能 ABC 425 组键码均通过。实际词典分别通过 20、22、23 例。三套方案按原拼音和目标字读音转码的整句评测均为 97/98，唯一错误与全拼相同。
+- QEMU x64 和 AArch64 的 PRIME Notepad 在三种方案间切换并输入「北京明天见；中国人」。Windows x64 和 x86 TSF 宿主验证切换、学习与隐私输入。多架构包在安装测试模式下分别单装和合装三种方案，均只有一份 `pinyin.dict`。旧版 `prime.ini` 需手动补充方法列表。未修改系统安装。
 
 ## 双拼第一阶段（2026-12-20）
 
@@ -21,7 +38,7 @@
 
 - 默认 Smart 保留四码候选，在第五码尝试智能顶字。`wqvbkhlgnihao` 末尾按一次空格可得「你好中国你好」。完整拼音、可继续拼读的末音节和词典简拼受到保护。首选简拼整词可排在孤立的扩展区字之前，例如 `jsj` 首选「计算机」。若两种解释都合理，仍建议手动确认边界。尚不支持任意混合串自动分段。
 - 随附方法开启 `smart_overflow`、`adaptive`、`show_wubi`，可分别关闭。自适应只在显式开启学习时生效，复用混输用户词典的近期选择，无新文件或格式变动。五笔反查展示词典内最短编码，首次使用按方法建索引，当前五笔 86 码表约占 1.57 MiB 额外内存。
-- 混输 81 例、纯五笔 55 例、纯拼音 68 例全部通过。两种拼音整句评测均为 97/98。新增 `mixed_eval` 回归，检查同码音节的首选和两方首屏覆盖、长简拼及反查提示。用 `python tests/harness/mixed_eval.py build/sdl/prime_harness.exe build/sdl/stage build/sdl/dictgen --exhaustive` 检查 177 个同码音节与 4,115 个前四码命中五笔的长简拼，均未提前上屏，排序符合预期。长简拼以纯拼音首选为对照，不代表词义准确率。
+- 混输 84 例、纯五笔 55 例、纯拼音 68 例全部通过。两种拼音整句评测均为 97/98。新增 `mixed_eval` 回归，检查同码音节的首选和两方首屏覆盖、长简拼及反查提示。用 `python tests/harness/mixed_eval.py build/sdl/prime_harness.exe build/sdl/stage build/sdl/dictgen --exhaustive` 检查 177 个同码音节与 4,115 个前四码命中五笔的长简拼，均未提前上屏，排序符合预期。长简拼以纯拼音首选为对照，不代表词义准确率。
 - Windows x64、x86 打包版 TSF 宿主通过方法切换、连打、跨进程学习、隐私输入及关闭自适应测试。未重新注册或在 Windows 记事本实测本阶段。QEMU x64、AArch64 的 PRIME Notepad 验证顶字、候选提示及长拼音，最终文本均为「你好中国你好软件开发」。x64 的 `PrimeTest.efi learn` 通过 32 项。
 
 ## 五笔拼音混输第一阶段（2026-12-19）
@@ -171,7 +188,7 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 | Windows 7 | 链接 YY-Thunks 1.2.3 的 Windows 7 导入库（目录下的 `.lib` 按完整路径放在其他库之前，除 vertdll.lib；不能用 `-L`，否则 SDK 目录优先），`/SUBSYSTEM:WINDOWS,6.01`，`check_win7_imports.py` 在链接后检查 |
 | 安装 | `PrimeSetup.exe`（`platform/tsf/setup.c`，`requireAdministrator`）：`IsWow64Process2` 判断本机架构，32 位进程经 `Sysnative` 调用本机 regsvr32；`.prime-tsf-files` 清单，相同文件逐字节比较后跳过，占用中的文件改名为 `*.old`，删不掉时重启删除；清单中不再安装的文件被删除；拒绝驱动器根目录和 junction。`scripts/tsf.ps1 package` 组装 `build/package/PRIME` |
 
-选择性安装（图形界面）：双击或运行 `PrimeSetup --gui [目录]`。`setup_gui.c` 使用 Win32 对话框和带复选框的列表，支持全选、清空、还原、应用更改和确认卸载。中文系统下显示简体中文，其他系统显示英文，底层安装错误沿用英文诊断。预览根据同一份文件计划计算应用后的大小。
+选择性安装（图形界面）：双击或运行 `PrimeSetup --gui [目录]`。`setup_gui.c` 使用 Win32 对话框和带复选框的列表，支持全选、清空、还原、应用更改和确认卸载。界面文案在中文系统下显示简体中文，其他系统显示英文，底层安装错误沿用英文诊断。输入法名称统一读取各自 INI 中的 `[method]` → `name`，缺失或无效时显示 ID。已在安装测试模式下核对 15 个输入法的显示名称，并验证自定义方法改名后重新打开窗口即可生效。预览根据同一份文件计划计算应用后的大小。
 
 `setup_gui` 以临时目录和测试模式驱动窗口，验证安装、预选、共享词典计量、缺少已装方法时的保护、取消、修改和完整卸载。在 Windows x64 上另用多架构包从窗口安装拼音和日文，分别在 x64 和 x86 TSF 宿主中输入，修改为拼音、精简日文和五笔后核对实际文件大小。测试模式跳过系统注册，未实测 WinPE、Windows 7 或 ARM64 界面。
 

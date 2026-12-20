@@ -29,6 +29,7 @@ typedef struct {
     prime_methods_t catalog;
     prime_methods_t installed;
     uint64_t current;
+    char names[PRIME_SETUP_METHODS][PRIME_SETUP_NAME];
     uint64_t bytes[PRIME_SETUP_METHODS];
     bool available[PRIME_SETUP_METHODS];
     wchar_t error[2048];

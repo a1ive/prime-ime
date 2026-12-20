@@ -13,7 +13,7 @@ A small, portable, fully offline input method engine for Chinese, Japanese and K
 | Language | Method | Data |
 |---|---|---|
 | Simplified Chinese | Full pinyin: whole-sentence conversion, partial selection, abbreviations, completion of the last syllable, `'` separator, common misspellings | rime-luna-pinyin + rime-essay, converted with OpenCC |
-| Simplified Chinese | Xiaohe (`flypy`) and Microsoft (`mspy`) double pinyin | Share the full pinyin dictionary |
+| Simplified Chinese | Double pinyin (Xiaohe, Microsoft, Ziranma, Sogou, Smart ABC) | Share the full pinyin dictionary |
 | Simplified Chinese | Wubi 86 | rime-wubi |
 | Simplified Chinese | Wubi + Pinyin (`wubi_pinyin`), no prefix required | Shares the Wubi 86 and full pinyin dictionaries |
 | Traditional Chinese | Zhuyin (Dachen layout), Cangjie 5, Quick (Sucheng) | rime-luna-pinyin, rime-essay, rime-cangjie, rime-quick |
@@ -70,7 +70,7 @@ Applications load `PrimeDxe.efi` from their own directory the first time and lea
 
 | Key | Action |
 |---|---|
-| F12 / F11 | IME on / off; next input method (pinyin → Wubi → Wubi + Pinyin → Japanese → Cangjie → Quick → Jyutping → Zhuyin → Hangul → Xiaohe → Microsoft double pinyin) |
+| F12 / F11 | IME on / off; next input method (pinyin → Wubi → Wubi + Pinyin → Japanese → Cangjie → Quick → Jyutping → Zhuyin → Hangul → Xiaohe → Microsoft → Ziranma → Sogou → Smart ABC) |
 | Ctrl+. or Ctrl+B | Switch Chinese / ASCII punctuation |
 | Space, 1–9 | Convert / next candidate; pick a candidate |
 | PageUp / PageDown | Candidate pages (pinyin and Wubi also `-` / `=`) |
@@ -86,22 +86,23 @@ Japanese example: type `nihongo`, press Space to get 日本語, Enter to commit.
 
 #### Double pinyin
 
-Select **小鹤双拼** (`flypy`, 鹤) or **微软双拼** (`mspy`, 微). Type two keys per syllable and press Space to convert. The preedit shows the keys you typed. A final single key offers completions. An apostrophe starts a new pair. Enter commits the raw keys. Each layout has its own learned words.
+Select a layout from the table below. Type two keys per syllable and press Space to convert. The preedit shows the keys you typed. A final single key offers completions. An apostrophe starts a new pair. Enter commits the raw keys. Each layout has its own learned words.
 
-| Text | Xiaohe | Microsoft |
-|---|---|---|
-| 你好 | `nihc` | `nihk` |
-| 北京 | `bwjk` | `bzj;` |
-| 西安 | `xian` | `xioj` or `xiaj` |
-| 中国人 | `vsgorf` | `vsgorf` |
+| Layout | Method ID | Indicator | 你好 | 北京 | 西安 | 中国人 |
+|---|---|---|---|---|---|---|
+| Xiaohe 小鹤双拼 | [`flypy`](methods/shuangpin/flypy.ini) | 鹤 | `nihc` | `bwjk` | `xian` or `xiaj` | `vsgorf` |
+| Microsoft 微软双拼 | [`mspy`](methods/shuangpin/mspy.ini) | 微 | `nihk` | `bzj;` | `xioj` or `xiaj` | `vsgorf` |
+| Ziranma 自然码双拼 | [`zrm`](methods/shuangpin/zrm.ini) | 自 | `nihk` | `bzjy` | `xian` or `xiaj` | `vsgorf` |
+| Sogou 搜狗双拼 | [`sogou`](methods/shuangpin/sogou.ini) | 搜 | `nihk` | `bzj;` | `xioj` or `xiaj` | `vsgorf` |
+| Smart ABC 智能 ABC 双拼 | [`abc`](methods/shuangpin/abc.ini) | 智 | `nihk` | `bqjy` | `xioj` | `asgorf` |
 
-In Microsoft double pinyin, `;` completes a valid `ing` syllable even in ASCII punctuation mode. Elsewhere it types punctuation. For example, `bzj;;` commits 北京； in Chinese punctuation mode. The layouts use strict pairs without full-pinyin abbreviations, spelling corrections or Xiaohe shape codes.
+In Microsoft and Sogou double pinyin, `;` completes a valid `ing` syllable even in ASCII punctuation mode. Elsewhere it types punctuation. For example, `bzj;;` commits 北京； in Chinese punctuation mode. The layouts use strict pairs without full-pinyin abbreviations, spelling corrections or Xiaohe shape codes.
 
 To add a layout, copy [flypy.ini](methods/shuangpin/flypy.ini) or [mspy.ini](methods/shuangpin/mspy.ini) to `methods/<id>.ini` in the data directory. For source builds, put it in `methods/shuangpin/` and CMake will include it with the pinyin data. Set a unique matching `id`, `name` and `indicator`, keep `double_pinyin = true` and `dictionary = dict/pinyin.dict`, and add the ID to `[ime]` → `methods` or `[windows]` → `zh_CN` in `prime.ini`. On Windows include the method in the package and select it in Setup.
 
 - `[initials]` and `[finals]` map each part to one key. Single letters default to themselves. The first key must be a lowercase letter. The second also accepts `;`, `,`, `.` and `/`.
 - `[syllables]` overrides both parts. List zero initials here. For example, `an = an,aj` accepts two equivalent codes. Use lowercase and separate up to four pairs with commas and no spaces.
-- Every canonical dictionary syllable needs a mapping. Multiple syllables may share a pair. The loader accepts up to 128 rules across the three sections and rejects incomplete layouts. Both bundled layouts use `eh` for eh and `lr` for both luan and lvan.
+- Every canonical dictionary syllable needs a mapping. Multiple syllables may share a pair. The loader accepts up to 128 rules across the three sections and rejects incomplete layouts. All five layouts use `eh` for the rare standalone eh. In Smart ABC, this also spells chang. The syllables luan and lvan share `lp` in Smart ABC and `lr` in the other layouts.
 
 #### Wubi + Pinyin
 
@@ -115,8 +116,13 @@ The following settings are under `[mixed]` in [wubi_pinyin.ini](methods/mixed/wu
 | --- | --- |
 | `smart_overflow = true` | Wait for the fifth letter before committing the highlighted Wubi match. Set to `false` to always confirm manually. |
 | `show_wubi = true` | Show the shortest known Wubi code beside a pinyin candidate, such as `你 wq` or `你好 wqvb`. Wubi completions keep their missing-letter hints. |
-| `show_source = false` | Set to `true` to also label candidates 五, 拼 or 习. |
+| `show_source = false` | Set to `true` to show the source before any Wubi code, for example `你好 拼 wqvb`. |
+| `table_label = 五` | Label for exact Wubi matches. |
+| `phonetic_label = 拼` | Label for pinyin candidates. |
+| `user_label = 习` | Label for learned candidates. |
 | `adaptive = true` | With Smart and learning enabled, recent corrections can favor one method on other ambiguous codes. Explicit choices for the current code take precedence. |
+
+Each label accepts up to 15 UTF-8 bytes, for example `五笔`, `拼音` and `已学`. Omit a label or leave it empty to hide that source label. Reverse codes and Wubi completion hints remain available independently.
 
 Learning is off by default. Enable `learning = true` in `prime.ini` under `[windows]` for TSF or `[ime]` for UEFI and SDL. Mixed input uses a separate `wubi_pinyin.dict` user file. Private input ignores learned preferences.
 
@@ -141,7 +147,7 @@ Command-line options take precedence over `[display]` in `notepad.ini`, then `pr
 
 Extract `prime-win-x64`, put the files of `prime-win-x86` in an `x86\` subdirectory (32-bit applications need it) and those of `prime-win-arm64` in `arm64\`.
 
-**Double-click `PrimeSetup.exe`** to choose input methods, or run `PrimeSetup.exe --gui [directory]`. Setup requests administrator rights. It shows each method’s size and the total size of the installed files, counting shared dictionaries once. On an existing installation, checked methods are kept or added and unchecked ones are removed when you choose **Apply changes**. **Reset** restores the initial selection. **Uninstall PRIME** requires confirmation.
+**Double-click `PrimeSetup.exe`** to choose input methods, or run `PrimeSetup.exe --gui [directory]`. Setup requests administrator rights. The window displays the UTF-8 `name` from the `[method]` section of each `methods/<id>.ini`. If the name is missing or invalid, it displays the method ID. It shows each method’s size and the total size of the installed files, counting shared dictionaries once. On an existing installation, checked methods are kept or added and unchecked ones are removed when you choose **Apply changes**. **Reset** restores the initial selection. **Uninstall PRIME** requires confirmation.
 
 The installed copy manages its own directory. To add more methods, open the full package and specify the same directory if you used a custom location. From a terminal you can still install directly with a command such as
 
@@ -161,9 +167,11 @@ This installs Pinyin and Japanese in %ProgramFiles%\PRIME. Append a directory to
 | `PrimeSetup.exe uninstall --methods=pinyin` | Remove Pinyin. Removing the last method uninstalls PRIME |
 | `PrimeSetup.exe uninstall` | Remove PRIME and its installed data |
 
-Method IDs are `pinyin`, `flypy`, `mspy`, `wubi86`, `wubi_pinyin`, `bopomofo`, `cangjie5`, `quick5`, `jyutping`, `japanese`, `japanese-lite` and `hangul2`. Separate IDs with commas. A full install includes both Japanese dictionaries. When only one is installed, PRIME uses it automatically. Cangjie is shared by the Taiwan and Hong Kong profiles.
+Use the IDs shown in Setup or the filenames in `methods/` without `.ini`. Separate IDs with commas. Cangjie is shared by the Taiwan and Hong Kong profiles.
 
-PrimeSetup preserves the installed `prime.ini` and records the selection in `installed.ini`. When upgrading an older configuration, add the desired IDs (such as `flypy`, `mspy` or `wubi_pinyin`) to `[windows]` → `zh_CN` before installing those methods. On SDL and UEFI, add them to `[ime]` → `methods`. Only languages with selected methods in `[windows]` are registered. Run `install` again if you change the language assignments. Restart applications to pick up changes. To repair a damaged selection, use `install --methods=...` with the full list you want.
+Setup and TSF read the ordered method lists in `[windows]` and the substitutions in `[method_fallbacks]`. Missing keys use the defaults compiled from [data/prime.ini](data/prime.ini). An empty value disables a language or substitution. For example, `japanese = japanese-lite` lets the Japanese profile use the smaller dictionary when only that variant is installed. PRIME checks one alternative per missing ID and keeps the first occurrence of each result.
+
+PrimeSetup preserves the installed `prime.ini` and records the selection in `installed.ini`. When upgrading an older configuration, add the desired IDs (such as `zrm`, `sogou` or `abc`) to `[windows]` → `zh_CN` before installing those methods. Run `PrimeSetup.exe install --add=zrm,sogou,abc` to keep your current selection and add all three. On SDL and UEFI, add them to `[ime]` → `methods`. Only languages with selected methods in `[windows]` are registered. Run `install` again if you change the language assignments. Restart applications to pick up changes. To repair a damaged selection, use `install --methods=...` with the full list you want.
 
 Use `arm64\PrimeSetup.exe` on ARM64 and `x86\PrimeSetup.exe` on 32-bit Windows. Then press Win+Space and pick **PRIME**; if it is missing, add the keyboard under Settings › Time & language › Language & region. Tap Shift, press Ctrl+Space or the Hankaku/Zenkaku / Han/Yeong key to turn the IME on or off; Ctrl+Shift+Space switches the method. The methods of each language are set in the `[windows]` section of `prime.ini`.
 
@@ -186,6 +194,12 @@ With full or double pinyin, Wubi, Cangjie, Quick, Jyutping or Zhuyin active, pre
 PRIME Notepad and Keyboard Inspector show `[，。]` or `[,.]`. On Windows the language bar button turns from blue to green for ASCII punctuation and its tooltip names the mode.
 
 Set `ascii_punct = true` under `[ime]` in `prime.ini` to start in ASCII mode on all platforms, including Windows. The default is `false`. Switching affects the current input context, survives method changes within it and leaves the configuration file unchanged. To rebind the shortcut, edit `punct_toggle` in the active layout's `[keymap]` or platform override section.
+
+### Adding an input method
+
+For a method that reuses an engine and its dictionaries, add `methods/<group>/<id>.ini` and list the ID in [data/prime.ini](data/prime.ini) under `[ime] methods` for SDL/UEFI and the desired `[windows]` profiles for Windows. Use a unique lowercase ASCII ID of up to 31 characters, matching the filename. Digits, underscores and internal or trailing hyphens are allowed. Set `name` to a UTF-8 label of up to 63 bytes.
+
+CMake discovers methods in every group and stages them as `methods/<id>.ini`. It checks `dictionary` and, for mixed methods, `table_dictionary` against the dictionary build rules. A missing optional upstream skips dependent methods. An unknown dictionary path or a duplicate or mismatched ID stops configuration. Add `tests/harness/<id>.txt` to register a regression test automatically. A new dictionary still needs its own build and license rules.
 
 ## Build
 
@@ -242,7 +256,7 @@ PRIME builds on these projects:
 | [Noto Sans CJK](https://github.com/notofonts/noto-cjk) | Regional CJK glyphs (optional) | OFL-1.1 |
 | [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) | Running the Windows DLL on Windows 7 | MIT |
 
-Double pinyin key assignments were checked against the [Xiaohe](https://flypy.cc/) layout and the Rime [Xiaohe 0.18](https://github.com/rime/rime-double-pinyin/blob/master/double_pinyin_flypy.schema.yaml) and [Microsoft 0.15](https://github.com/rime/rime-double-pinyin/blob/master/double_pinyin_mspy.schema.yaml) schemes.
+Double pinyin key assignments were checked against the [Xiaohe](https://flypy.cc/) layout and the Rime [Xiaohe 0.18](https://github.com/rime/rime-double-pinyin/blob/master/double_pinyin_flypy.schema.yaml), [Microsoft 0.15](https://github.com/rime/rime-double-pinyin/blob/master/double_pinyin_mspy.schema.yaml), [Ziranma 0.15](https://github.com/rime/rime-double-pinyin/blob/master/double_pinyin.schema.yaml) and [Smart ABC 0.17](https://github.com/rime/rime-double-pinyin/blob/master/double_pinyin_abc.schema.yaml) schemes. The Sogou layout follows [Sogou’s input guide](https://pinyin.sogou.com/help.php?list=3&q=4) and the [Rime Ice key assignments](https://github.com/iDvel/rime-ice/blob/main/double_pinyin_sogou.schema.yaml).
 
 [librime](https://github.com/rime/librime) (dictionary compilation and pinyin syllabification), [libhangul](https://github.com/libhangul/libhangul) and [Weasel](https://github.com/rime/weasel) (TSF structure) served as references; no code was copied.
 

@@ -21,31 +21,6 @@ static HFONT title_font, bold_font;
 
 #define TR(zh, en) (chinese ? L##zh : L##en)
 
-static const wchar_t *MethodName(const char *id, const wchar_t *fallback)
-{
-    static const struct {
-        const char *id;
-        const wchar_t *zh, *en;
-    } labels[] = {
-        { "pinyin", L"全拼", L"Pinyin" },
-        { "flypy", L"小鹤双拼", L"Xiaohe Double Pinyin" },
-        { "mspy", L"微软双拼", L"Microsoft Double Pinyin" },
-        { "wubi86", L"五笔 86", L"Wubi 86" },
-        { "wubi_pinyin", L"五笔拼音", L"Wubi + Pinyin" },
-        { "bopomofo", L"注音", L"Bopomofo" },
-        { "cangjie5", L"仓颉五代", L"Cangjie 5" },
-        { "quick5", L"速成", L"Quick 5" },
-        { "jyutping", L"粤拼", L"Jyutping" },
-        { "japanese", L"日文 · 完整版", L"Japanese (full)" },
-        { "japanese-lite", L"日文 · 精简版", L"Japanese (lite)" },
-        { "hangul2", L"韩文 · 两套式", L"Korean (Dubeolsik)" },
-    };
-    for (size_t i = 0; i < ARRAYSIZE(labels); i++)
-        if (!strcmp(id, labels[i].id))
-            return chinese ? labels[i].zh : labels[i].en;
-    return fallback;
-}
-
 static void FormatSize(wchar_t out[48], uint64_t bytes)
 {
     if (bytes < 1024) {
@@ -201,12 +176,16 @@ static void InitDialog(HWND dlg)
         ListView_InsertColumn(list, i, &col);
     }
     for (int i = 0; i < view->catalog.count; i++) {
-        wchar_t id[PRIME_SETUP_ID], size[48];
+        wchar_t id[PRIME_SETUP_ID], name[PRIME_SETUP_NAME], size[48];
         swprintf_s(id, ARRAYSIZE(id), L"%S", view->catalog.id[i]);
         LVITEMW item = { 0 };
         item.mask = LVIF_TEXT;
         item.iItem = i;
-        item.pszText = (wchar_t *)MethodName(view->catalog.id[i], id);
+        item.pszText = id;
+        if (view->names[i][0] &&
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, view->names[i], -1,
+                                name, ARRAYSIZE(name)))
+            item.pszText = name;
         if (ListView_InsertItem(list, &item) != i) {
             EndDialog(dlg, 1);
             return;

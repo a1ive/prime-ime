@@ -156,6 +156,7 @@ add_library(prime STATIC
   core/ini.c
   core/keymap.c
   core/layout.c
+  core/method_config.c
   core/punct.c
   core/trie.c
   core/userdict.c
@@ -351,6 +352,7 @@ add_custom_command(
 # Dictionaries: upstream data -> dictgen (Python) -> .tsv -> dicttool -> .dict
 set(_dictgen "${CMAKE_SOURCE_DIR}/tools/dictgen/dictgen.py")
 set(_dict_outputs)
+set(_unavailable_dicts)
 set(_dict_stage_files)
 if(EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
   set(_tsv "${CMAKE_BINARY_DIR}/dictgen/wubi86.tsv")
@@ -371,9 +373,9 @@ if(EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
     VERBATIM)
   list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/wubi86.dict")
   list(APPEND _dict_stage_files
-    "methods/wubi86.ini|${CMAKE_SOURCE_DIR}/methods/wubi/wubi86.ini"
     "licenses/rime-wubi-LGPL-3.0.txt|${PRIME_RIME_WUBI_DIR}/LICENSE")
 else()
+  list(APPEND _unavailable_dicts dict/wubi86.dict)
   message(WARNING "rime-wubi not found in ${PRIME_RIME_WUBI_DIR}: wubi86 is not built")
 endif()
 
@@ -414,32 +416,22 @@ if(EXISTS "${_luna}" AND EXISTS "${_essay}" AND EXISTS "${_t2s}/TSCharacters.txt
     VERBATIM)
   list(APPEND _dict_outputs "${PRIME_ASSET_DIR}/dict/pinyin.dict")
   list(APPEND _dict_stage_files
-    "methods/pinyin.ini|${CMAKE_SOURCE_DIR}/methods/pinyin/pinyin.ini"
     "licenses/rime-luna-pinyin-LGPL-3.0.txt|${PRIME_RIME_LUNA_DIR}/LICENSE"
     "licenses/${PRIME_PINYIN_VOCABULARY}-LGPL-3.0.txt|${_essay_license}"
     "licenses/OpenCC-Apache-2.0.txt|${PRIME_OPENCC_DIR}/LICENSE")
-  file(GLOB _double_pinyin CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/methods/shuangpin/*.ini")
-  foreach(_ini IN LISTS _double_pinyin)
-    get_filename_component(_name "${_ini}" NAME)
-    list(APPEND _dict_stage_files "methods/${_name}|${_ini}")
-  endforeach()
   set(PRIME_HAVE_PINYIN ON)
 else()
   message(WARNING "rime-luna-pinyin, ${PRIME_PINYIN_VOCABULARY} or OpenCC not found: pinyin is not built")
+  list(APPEND _unavailable_dicts dict/pinyin.dict)
   set(PRIME_HAVE_PINYIN OFF)
-endif()
-
-if(PRIME_HAVE_PINYIN AND EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
-  list(APPEND _dict_stage_files
-    "methods/wubi_pinyin.ini|${CMAKE_SOURCE_DIR}/methods/mixed/wubi_pinyin.ini")
 endif()
 
 include(cmake/japanese.cmake)
 include(cmake/traditional.cmake)
+include(cmake/methods.cmake)
 
 set(_stage_files
   ${_dict_stage_files}
-  "methods/hangul2.ini|${CMAKE_SOURCE_DIR}/methods/hangul/hangul2.ini"
   "prime.ini|${CMAKE_SOURCE_DIR}/data/prime.ini"
   "notepad.ini|${CMAKE_SOURCE_DIR}/data/notepad.ini"
   "layouts/ansi.ini|${CMAKE_SOURCE_DIR}/data/layouts/ansi.ini"
@@ -576,6 +568,20 @@ endif()
 
 # ------------------------------------------------------ Windows TSF IME
 
+# Embed the shipped configuration for missing Windows profile keys. Use the
+# same INI parser at runtime, including on builds that do not stage data.
+if(PRIME_WINDOWS_IME OR PRIME_DESKTOP)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/data/prime.ini")
+  file(READ "${CMAKE_SOURCE_DIR}/data/prime.ini" _ini_hex HEX)
+  string(REGEX REPLACE "(..)" "0x\\1," _ini_bytes "${_ini_hex}")
+  file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/prime_defaults.inc"
+    CONTENT "/* SPDX-License-Identifier: MPL-2.0 */\n@_ini_bytes@\n" @ONLY)
+  add_library(prime_setup_common STATIC platform/win32/win32_setup.c)
+  target_include_directories(prime_setup_common PUBLIC platform/win32 PRIVATE "${CMAKE_BINARY_DIR}/generated")
+  target_link_libraries(prime_setup_common PUBLIC prime)
+  prime_warnings(prime_setup_common)
+endif()
+
 if(PRIME_WINDOWS_IME)
   set(PRIME_TSF_OUTPUT_DIR "${PRIME_STAGE_DIR}")
   add_subdirectory(platform/tsf)
@@ -608,7 +614,6 @@ if(PRIME_DESKTOP)
     platform/uefi/uefi_key_translate.c
     platform/win32/win32_input_mode.c
     platform/win32/win32_key_translate.c
-    platform/win32/win32_setup.c
     platform/win32/win32_utf16.c
     $<TARGET_OBJECTS:prime_libc_host>)
   target_include_directories(test_core PRIVATE platform/uefi platform/win32 widgets/font
@@ -620,7 +625,7 @@ if(PRIME_DESKTOP)
   target_sources(test_core PRIVATE widgets/font/prime_unifont.c tests/test_unpack.c
     platform/common/prime_unpack.c)
   target_include_directories(test_core PRIVATE platform/common)
-  target_link_libraries(test_core PRIVATE prime_zstd)
+  target_link_libraries(test_core PRIVATE prime_zstd prime_setup_common)
   target_link_libraries(test_core PRIVATE prime prime_protocol prime_dictbuild prime_md)
   # setjmp/longjmp use the MS x64 ABI, which a Windows x64 host shares.
   if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
@@ -684,8 +689,6 @@ if(PRIME_DESKTOP)
     target_compile_definitions(prime_harness PRIVATE PRIME_MOZC_ORACLE)
     add_test(NAME japanese_grammar COMMAND prime_harness --check-mozc
              "${PRIME_STAGE_DIR}/dict/japanese.dict" "${_jp}/mozc-penalties")
-    add_test(NAME harness_japanese COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method japanese
-             --cases "${CMAKE_SOURCE_DIR}/tests/harness/japanese.txt")
     add_custom_target(japanese_eval
       COMMAND prime_harness --check-mozc "${PRIME_STAGE_DIR}/dict/japanese.dict" "${_jp}/mozc-penalties"
       COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tests/harness/japanese_eval.py"
@@ -693,23 +696,10 @@ if(PRIME_DESKTOP)
         "${_jp}/reference.dict" "${PRIME_STAGE_DIR}/dict/japanese.dict" "${PRIME_STAGE_DIR}/dict/japanese-lite.dict"
       DEPENDS prime_harness japanese_reference VERBATIM)
   endif()
-  if(EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
-    add_test(NAME harness_wubi86
-      COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method wubi86
-              --cases "${CMAKE_SOURCE_DIR}/tests/harness/wubi86.txt")
-  endif()
-  add_test(NAME harness_hangul2
-    COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method hangul2
-            --cases "${CMAKE_SOURCE_DIR}/tests/harness/hangul2.txt")
-  foreach(_m cangjie5 quick5 jyutping bopomofo)
-    string(TOUPPER "${_m}" _M)
-    string(REGEX REPLACE "[0-9]+$" "" _M "${_M}")
-    if(PRIME_HAVE_${_M})
-      add_test(NAME harness_${_m}
-        COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method ${_m}
-                --cases "${CMAKE_SOURCE_DIR}/tests/harness/${_m}.txt")
-    endif()
-  endforeach()
+  prime_method_tests()
+  add_test(NAME method_discovery COMMAND Python3::Interpreter -I
+    "${CMAKE_SOURCE_DIR}/tests/test_method_discovery.py" "${CMAKE_COMMAND}"
+    "${CMAKE_GENERATOR}" "${CMAKE_MAKE_PROGRAM}")
   if(PRIME_HAVE_PINYIN AND EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/notepad-test")
     add_executable(test_notepad tests/test_notepad.c tests/textbuf_alloc.c)
@@ -740,9 +730,6 @@ if(PRIME_DESKTOP)
   endif()
 
   if(PRIME_HAVE_PINYIN AND EXISTS "${PRIME_RIME_WUBI_DIR}/wubi86.dict.yaml")
-    add_test(NAME harness_wubi_pinyin
-      COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method wubi_pinyin
-              --cases "${CMAKE_SOURCE_DIR}/tests/harness/wubi_pinyin.txt")
     add_test(NAME mixed_eval
       COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/harness/mixed_eval.py"
               "$<TARGET_FILE:prime_harness>" "${PRIME_STAGE_DIR}" "${CMAKE_BINARY_DIR}/dictgen")
@@ -752,13 +739,5 @@ if(PRIME_DESKTOP)
       COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/harness/shuangpin_eval.py"
               "$<TARGET_FILE:prime_harness>" "${PRIME_DICTTOOL}" "${PRIME_STAGE_DIR}"
               "${CMAKE_BINARY_DIR}/dictgen/pinyin.tsv")
-    foreach(_m flypy mspy)
-      add_test(NAME harness_${_m}
-        COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method ${_m}
-                --cases "${CMAKE_SOURCE_DIR}/tests/harness/${_m}.txt")
-    endforeach()
-    add_test(NAME harness_pinyin
-      COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method pinyin
-              --cases "${CMAKE_SOURCE_DIR}/tests/harness/pinyin.txt")
   endif()
 endif()

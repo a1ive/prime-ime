@@ -14,6 +14,12 @@ zhongguo{Space} -> 中国
 ni -> | ni | 你 悄 拟
 shi -> | shi | 是 椒 时
 ni2shi2 -> 悄椒
+# Source labels are off by default. Keep reverse codes and completion suffixes.
+@hints on
+ni -> | ni | 1.*你~wq 2.悄 3.拟~rny
+nihao -> | ni hao | 1.*你好~wqvb 2.妳好
+wqv -> | w qv | 1.*我去 2.误区~ykaq 3.委屈~tvnb 4.你好~b
+@hints off
 wqv4 -> 你好
 wqvb{Backspace}4 -> 你好
 wqvb{Enter} -> wqvb

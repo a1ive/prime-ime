@@ -11,9 +11,17 @@ enum { MIX_PINYIN, MIX_EXACT, MIX_PREDICT, MIX_USER, MIX_LITERAL };
 
 typedef struct mixed_reverse mixed_reverse_t;
 
+/* The INI buffer is released after opening the method. */
+#define MIX_LABEL_MAX 15
+typedef struct {
+    uint8_t len;
+    char text[MIX_LABEL_MAX];
+} mixed_label_t;
+
 typedef struct {
     uint32_t priority, max_length, limit;
     bool completion, show_source, show_wubi, smart_overflow, adaptive;
+    mixed_label_t table_label, phonetic_label, user_label;
     mixed_reverse_t *reverse; /* built once for all contexts of this method */
 } mixed_opts_t;
 
