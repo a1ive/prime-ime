@@ -133,6 +133,8 @@ typedef struct prime_engine_class {
     prime_status_t (*method_init)(prime_method_t *m);
     /* One key of the [<name>] section. Return false if unknown/invalid. */
     bool (*method_option)(prime_method_t *m, prime_span_t key, prime_span_t value);
+    /* Optional validation and indexing after all method options were read. */
+    prime_status_t (*method_configure)(prime_method_t *m, prime_span_t ini);
     void (*method_fini)(prime_method_t *m);
     /* Discard the composition and engine state of a context. */
     void (*reset)(prime_context_t *c);

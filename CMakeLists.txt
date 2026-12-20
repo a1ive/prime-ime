@@ -161,6 +161,7 @@ add_library(prime STATIC
   core/userdict.c
   core/utf8.c
   engines/phonetic/phonetic.c
+  engines/phonetic/double_pinyin.c
   engines/mixed/mixed.c
   engines/mixed/reverse.c
   engines/japanese/japanese.c
@@ -417,6 +418,11 @@ if(EXISTS "${_luna}" AND EXISTS "${_essay}" AND EXISTS "${_t2s}/TSCharacters.txt
     "licenses/rime-luna-pinyin-LGPL-3.0.txt|${PRIME_RIME_LUNA_DIR}/LICENSE"
     "licenses/${PRIME_PINYIN_VOCABULARY}-LGPL-3.0.txt|${_essay_license}"
     "licenses/OpenCC-Apache-2.0.txt|${PRIME_OPENCC_DIR}/LICENSE")
+  file(GLOB _double_pinyin CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/methods/shuangpin/*.ini")
+  foreach(_ini IN LISTS _double_pinyin)
+    get_filename_component(_name "${_ini}" NAME)
+    list(APPEND _dict_stage_files "methods/${_name}|${_ini}")
+  endforeach()
   set(PRIME_HAVE_PINYIN ON)
 else()
   message(WARNING "rime-luna-pinyin, ${PRIME_PINYIN_VOCABULARY} or OpenCC not found: pinyin is not built")
@@ -742,6 +748,15 @@ if(PRIME_DESKTOP)
               "$<TARGET_FILE:prime_harness>" "${PRIME_STAGE_DIR}" "${CMAKE_BINARY_DIR}/dictgen")
   endif()
   if(PRIME_HAVE_PINYIN)
+    add_test(NAME shuangpin_eval
+      COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tests/harness/shuangpin_eval.py"
+              "$<TARGET_FILE:prime_harness>" "${PRIME_DICTTOOL}" "${PRIME_STAGE_DIR}"
+              "${CMAKE_BINARY_DIR}/dictgen/pinyin.tsv")
+    foreach(_m flypy mspy)
+      add_test(NAME harness_${_m}
+        COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method ${_m}
+                --cases "${CMAKE_SOURCE_DIR}/tests/harness/${_m}.txt")
+    endforeach()
     add_test(NAME harness_pinyin
       COMMAND prime_harness --data "${PRIME_STAGE_DIR}" --method pinyin
               --cases "${CMAKE_SOURCE_DIR}/tests/harness/pinyin.txt")

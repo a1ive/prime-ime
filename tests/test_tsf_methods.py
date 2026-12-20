@@ -86,6 +86,19 @@ def test(exe, dll, root, key, prefs):
         assert fallback("SHI1") == "是"
     assert selected() == "wubi86"
 
+    for method in ("flypy", "mspy"):
+        name = f"methods/{method}.ini"
+        shutil.copyfile(dll.parent / name, root / name)
+    ini.write_text("[windows]\nzh_CN = pinyin, flypy, mspy\n", encoding="utf-8")
+    installed.write_text("[installation]\nmethods = flypy, mspy\n", encoding="utf-8")
+    with host() as send:
+        assert send("NIHC1") == "你好"
+        send(":next")
+        assert selected() == "mspy"
+        assert send("NIHK1BZJ;;") == "你好你好北京；"
+    with host() as send:
+        assert send("XIOJ1") == "西安"
+
 
 if __name__ == "__main__":
     key = rf"Software\PRIME-test-{uuid.uuid4()}"

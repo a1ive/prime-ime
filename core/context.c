@@ -324,6 +324,19 @@ static prime_status_t method_open(prime_method_t *m, const char *ini, size_t len
     m->has_dict = st == PRIME_OK && (dict || m->dict_path[0]);
     if (st == PRIME_OK && m->cls->method_init)
         st = m->cls->method_init(m);
+    if (st == PRIME_OK) {
+        method_parse_t p = { 0 };
+        p.m = m;
+        p.pass = 2;
+        prime_ini_parse(ini, len, method_ini_cb, &p, NULL);
+        if (p.bad_line)
+            prime_log(e, m->id, ": ignored an invalid option", NULL);
+        if (m->cls->method_configure) {
+            st = m->cls->method_configure(m, (prime_span_t){ ini, len });
+            if (st != PRIME_OK)
+                m->cls->method_fini(m);
+        }
+    }
     if (st != PRIME_OK) {
         prime_log(e, m->id, ": method initialization failed", NULL);
         release_file(e, m->dict_file);
@@ -334,13 +347,6 @@ static prime_status_t method_open(prime_method_t *m, const char *ini, size_t len
     }
     m->ready = true;
 
-    method_parse_t p;
-    memset(&p, 0, sizeof(p));
-    p.m = m;
-    p.pass = 2;
-    prime_ini_parse(ini, len, method_ini_cb, &p, NULL);
-    if (p.bad_line)
-        prime_log(e, m->id, ": ignored an invalid option", NULL);
     if (e->learning)
         prime_user_load(m);
     if (profile)

@@ -1456,11 +1456,87 @@ static void test_mixed(void)
     free(table);
 }
 
+static char *read_source(const char *rel, size_t *len);
+
+static void test_double_pinyin(void)
+{
+    int allocs = 0;
+    prime_host_t host = { &allocs, t_alloc, t_free, t_read, t_free_file, t_log };
+    prime_engine_t *e;
+    prime_context_t *ctx;
+    prime_keymap_t km;
+    prime_keymap_load_default(&km, "sdl");
+    g_files[3].path = "dict/pinyin.dict";
+    void *py = build_phonetic(test_py_tsv, &g_files[3].size, NULL);
+    g_files[3].data = py;
+    g_dict_reads = 0;
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=py\nengine=phonetic\ndictionary=dict/pinyin.dict"),
+                                  NULL, 0) == PRIME_OK);
+    size_t len;
+    char *ini = read_source("methods/shuangpin/flypy.ini", &len);
+    CHECK(ini != NULL);
+    g_files[4].path = "methods/flypy.ini";
+    g_files[4].data = ini;
+    g_files[4].size = len;
+    CHECK(prime_engine_load_method(e, "flypy") == PRIME_OK);
+    free(ini);
+    g_files[4].path = NULL;
+    /* Every allocation during lazy opening must be retryable. */
+    for (int k = 0; k < 16; k++) {
+        int before = allocs;
+        fail_after = k;
+        prime_status_t st = prime_engine_open_method(e, 1);
+        fail_after = -1;
+        if (st == PRIME_OK)
+            break;
+        CHECK(st == PRIME_E_NOMEM && allocs == before);
+    }
+    CHECK(prime_engine_open_method(e, 1) == PRIME_OK);
+    ini = read_source("methods/shuangpin/mspy.ini", &len);
+    CHECK(ini != NULL);
+    CHECK(prime_engine_add_method(e, ini, len, NULL, 0) == PRIME_OK);
+    free(ini);
+    CHECK(g_dict_reads == 1 && g_open_files == 1);
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    prime_context_set_enabled(ctx, true, NULL);
+    CHECK_STR(run(ctx, &km, "xian "), "先");
+    CHECK(prime_context_set_method(ctx, 1) == PRIME_OK);
+    CHECK_STR(run(ctx, &km, "xian nihc "), "西安你好");
+    CHECK(prime_context_set_method(ctx, 2) == PRIME_OK);
+    CHECK_STR(run(ctx, &km, "xioj nihk "), "西安你好");
+    CHECK(prime_context_set_method(ctx, 0) == PRIME_OK);
+    CHECK_STR(run(ctx, &km, "xian lue "), "先略");
+
+    /* A custom layout with aliases, non-contiguous labels and a punctuation final. */
+    size_t size;
+    void *small = build_phonetic("an\t安\t3\nma\t马\t1\nmo\t莫\t2\n", &size, NULL);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=custom\nengine=phonetic\n[phonetic]\n"
+                                       "double_pinyin=true\n[initials]\nm=b\n[finals]\no=;\n"
+                                       "[syllables]\nan=b;,aa\n"), small, size) == PRIME_OK);
+    CHECK(prime_context_set_method(ctx, 3) == PRIME_OK);
+    run(ctx, &km, "b;");
+    CHECK_STR(page(ctx), "莫 安");
+    CHECK_STR(run(ctx, &km, "b;2aa ba "), "安安马");
+    CHECK(prime_engine_add_method(e, S("[method]\nid=bad\nengine=phonetic\n[phonetic]\n"
+                                       "double_pinyin=true\n"), small, size) == PRIME_E_FORMAT);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=bad\nengine=phonetic\n[phonetic]\n"
+                                       "double_pinyin=true\n[syllables]\nan=a\n"),
+                                  small, size) == PRIME_E_FORMAT);
+    prime_context_destroy(ctx);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    CHECK(!allocs && !g_open_files);
+    g_files[3].path = NULL;
+    free(small);
+    free(py);
+}
+
 void test_phonetic(void)
 {
     test_phonetic_dict();
     test_phonetic_corruption();
     test_mixed();
+    test_double_pinyin();
 
     int allocs = 0;
     prime_host_t host = { &allocs, t_alloc, t_free, NULL, NULL, t_log };

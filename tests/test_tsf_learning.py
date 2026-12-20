@@ -121,6 +121,19 @@ def test(exe, dll, root):
         send("SHI3")
     assert path.read_bytes() == b"damaged"
 
+    # Identical key sequences learn independently despite the shared dictionary.
+    for method, digit, picked in (("flypy", "3", "事"), ("mspy", "2", "时")):
+        name = f"methods/{method}.ini"
+        shutil.copyfile(dll.parent / name, root / name)
+        ini.write_text(f"[windows]\nzh_CN={method}\nlearning=true\n", encoding="utf-8")
+        with host() as send:
+            assert send("UI1UI" + digit)[1] == "是" + picked
+        with host() as send:
+            assert send("UI1")[1] == picked
+            assert send("UI1", 61)[1] == picked + "是"
+        assert entries(users / (method + ".dict")) == (1, {("ui", picked): (1, 1)})
+    assert path.read_bytes() == b"damaged"
+
     # An exact mixed pick survives a process restart without touching the
     # pure Pinyin file. A Wubi completion must not become a learned code.
     if (dll.parent / "methods/wubi_pinyin.ini").is_file():

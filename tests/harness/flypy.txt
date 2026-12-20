@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: MPL-2.0
+# Xiaohe double pinyin, shared Simplified Chinese dictionary.
+nihc -> | ni hc | 你好
+nihc{Space} -> 你好
+nihc; -> 你好；
+nihc{Ctrl+.}; -> 你好;
+nihc{Enter} -> nihc
+bwjk{Space} -> 北京
+mktmjm{Space} -> 明天见
+xian{Space} -> 西安
+xiaj{Space} -> 西安
+xm -> | xm | 先
+lv -> | lv | 率 绿
+nv -> | nv | 女
+ju -> | ju | 据 局
+jv -> | jv | 据 局
+vsgorf -> | vs go rf | 中国人 中国
+vsg -> | vs g | 中国
+vsgorf2 -> | 中国rf | 人
+vsgorf2{Space} -> 中国人
+vsgorf2{Backspace}{Backspace}{Backspace} -> | vs go | 中国
+vsgorf2{Enter} -> 中国rf
+vsgorf2, -> 中国人，
+vs'go{Space} -> 中国
+vsgo{Esc} -> |
+lo -> | lo | 咯 罗
+lr -> | lr | 乱 卵
+lt -> | lt | 略
+eh -> | eh | 诶
+aa -> | aa | 啊
+ui{PageDown}{PageUp}3 -> 事
+# Invalid pairs do not shift subsequent boundaries.
+qani{Space} -> qa你
+@learning on
+ui3 -> 事
+ui -> | ui | 事 是 时
+@private on
+ui -> | ui | 是 时 事
+@private off
+ui -> | ui | 事 是 时
+@forget
+ui -> | ui | 是 时 事
+@learning off

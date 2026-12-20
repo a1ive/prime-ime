@@ -192,6 +192,15 @@ def check_product(setup, target, uiless, mode):
         subprocess.run([setup, *args, target], check=True, stdin=subprocess.DEVNULL)
 
     dll = target / "PrimeTsf.dll"
+    run("install", "--methods=pinyin,flypy,mspy")
+    run("uninstall", "--methods=pinyin")
+    run("install")
+    assert {p.stem for p in (target / "methods").glob("*.ini")} == {"flypy", "mspy"}
+    assert {p.name for p in (target / "dict").glob("*.dict")} == {"pinyin.dict"}
+    run("uninstall", "--methods=flypy")
+    assert (target / "dict/pinyin.dict").is_file()
+    run("uninstall")
+    assert not target.exists()
     for japanese in ("japanese", "japanese-lite"):
         run("install", f"--methods=pinyin,{japanese}")
         assert {p.stem for p in (target / "dict").glob("*.dict")} == {"pinyin", japanese}

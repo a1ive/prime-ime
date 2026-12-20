@@ -13,6 +13,7 @@ A small, portable, fully offline input method engine for Chinese, Japanese and K
 | Language | Method | Data |
 |---|---|---|
 | Simplified Chinese | Full pinyin: whole-sentence conversion, partial selection, abbreviations, completion of the last syllable, `'` separator, common misspellings | rime-luna-pinyin + rime-essay, converted with OpenCC |
+| Simplified Chinese | Xiaohe (`flypy`) and Microsoft (`mspy`) double pinyin | Share the full pinyin dictionary |
 | Simplified Chinese | Wubi 86 | rime-wubi |
 | Simplified Chinese | Wubi + Pinyin (`wubi_pinyin`), no prefix required | Shares the Wubi 86 and full pinyin dictionaries |
 | Traditional Chinese | Zhuyin (Dachen layout), Cangjie 5, Quick (Sucheng) | rime-luna-pinyin, rime-essay, rime-cangjie, rime-quick |
@@ -69,7 +70,7 @@ Applications load `PrimeDxe.efi` from their own directory the first time and lea
 
 | Key | Action |
 |---|---|
-| F12 / F11 | IME on / off; next input method (pinyin → Wubi → Wubi + Pinyin → Japanese → Cangjie → Quick → Jyutping → Zhuyin → Hangul) |
+| F12 / F11 | IME on / off; next input method (pinyin → Wubi → Wubi + Pinyin → Japanese → Cangjie → Quick → Jyutping → Zhuyin → Hangul → Xiaohe → Microsoft double pinyin) |
 | Ctrl+. or Ctrl+B | Switch Chinese / ASCII punctuation |
 | Space, 1–9 | Convert / next candidate; pick a candidate |
 | PageUp / PageDown | Candidate pages (pinyin and Wubi also `-` / `=`) |
@@ -82,6 +83,25 @@ Applications load `PrimeDxe.efi` from their own directory the first time and lea
 | F5 | Glyph region: auto → SC → TC → HK → JP → KR → Unifont |
 
 Japanese example: type `nihongo`, press Space to get 日本語, Enter to commit. Zhuyin uses the Dachen layout, with tones on 6 3 4 7 and Space for the first tone.
+
+#### Double pinyin
+
+Select **小鹤双拼** (`flypy`, 鹤) or **微软双拼** (`mspy`, 微). Type two keys per syllable and press Space to convert. The preedit shows the keys you typed. A final single key offers completions. An apostrophe starts a new pair. Enter commits the raw keys. Each layout has its own learned words.
+
+| Text | Xiaohe | Microsoft |
+|---|---|---|
+| 你好 | `nihc` | `nihk` |
+| 北京 | `bwjk` | `bzj;` |
+| 西安 | `xian` | `xioj` or `xiaj` |
+| 中国人 | `vsgorf` | `vsgorf` |
+
+In Microsoft double pinyin, `;` completes a valid `ing` syllable even in ASCII punctuation mode. Elsewhere it types punctuation. For example, `bzj;;` commits 北京； in Chinese punctuation mode. The layouts use strict pairs without full-pinyin abbreviations, spelling corrections or Xiaohe shape codes.
+
+To add a layout, copy [flypy.ini](methods/shuangpin/flypy.ini) or [mspy.ini](methods/shuangpin/mspy.ini) to `methods/<id>.ini` in the data directory. For source builds, put it in `methods/shuangpin/` and CMake will include it with the pinyin data. Set a unique matching `id`, `name` and `indicator`, keep `double_pinyin = true` and `dictionary = dict/pinyin.dict`, and add the ID to `[ime]` → `methods` or `[windows]` → `zh_CN` in `prime.ini`. On Windows include the method in the package and select it in Setup.
+
+- `[initials]` and `[finals]` map each part to one key. Single letters default to themselves. The first key must be a lowercase letter. The second also accepts `;`, `,`, `.` and `/`.
+- `[syllables]` overrides both parts. List zero initials here. For example, `an = an,aj` accepts two equivalent codes. Use lowercase and separate up to four pairs with commas and no spaces.
+- Every canonical dictionary syllable needs a mapping. Multiple syllables may share a pair. The loader accepts up to 128 rules across the three sections and rejects incomplete layouts. Both bundled layouts use `eh` for eh and `lr` for both luan and lvan.
 
 #### Wubi + Pinyin
 
@@ -141,9 +161,9 @@ This installs Pinyin and Japanese in %ProgramFiles%\PRIME. Append a directory to
 | `PrimeSetup.exe uninstall --methods=pinyin` | Remove Pinyin. Removing the last method uninstalls PRIME |
 | `PrimeSetup.exe uninstall` | Remove PRIME and its installed data |
 
-Method IDs are `pinyin`, `wubi86`, `wubi_pinyin`, `bopomofo`, `cangjie5`, `quick5`, `jyutping`, `japanese`, `japanese-lite` and `hangul2`. Separate IDs with commas. A full install includes both Japanese dictionaries. When only one is installed, PRIME uses it automatically. Cangjie is shared by the Taiwan and Hong Kong profiles.
+Method IDs are `pinyin`, `flypy`, `mspy`, `wubi86`, `wubi_pinyin`, `bopomofo`, `cangjie5`, `quick5`, `jyutping`, `japanese`, `japanese-lite` and `hangul2`. Separate IDs with commas. A full install includes both Japanese dictionaries. When only one is installed, PRIME uses it automatically. Cangjie is shared by the Taiwan and Hong Kong profiles.
 
-PrimeSetup preserves the installed `prime.ini` and records the selection in `installed.ini`. When upgrading an older configuration, add `wubi_pinyin` to `[windows]` → `zh_CN` before installing the method. On SDL and UEFI, add it to `[ime]` → `methods`. Only languages with selected methods in `[windows]` are registered. Run `install` again if you change the language assignments. Restart applications to pick up changes. To repair a damaged selection, use `install --methods=...` with the full list you want.
+PrimeSetup preserves the installed `prime.ini` and records the selection in `installed.ini`. When upgrading an older configuration, add the desired IDs (such as `flypy`, `mspy` or `wubi_pinyin`) to `[windows]` → `zh_CN` before installing those methods. On SDL and UEFI, add them to `[ime]` → `methods`. Only languages with selected methods in `[windows]` are registered. Run `install` again if you change the language assignments. Restart applications to pick up changes. To repair a damaged selection, use `install --methods=...` with the full list you want.
 
 Use `arm64\PrimeSetup.exe` on ARM64 and `x86\PrimeSetup.exe` on 32-bit Windows. Then press Win+Space and pick **PRIME**; if it is missing, add the keyboard under Settings › Time & language › Language & region. Tap Shift, press Ctrl+Space or the Hankaku/Zenkaku / Han/Yeong key to turn the IME on or off; Ctrl+Shift+Space switches the method. The methods of each language are set in the `[windows]` section of `prime.ini`.
 
@@ -161,7 +181,7 @@ PRIME suppresses personalization for recognized password, PIN and private fields
 
 ### Chinese punctuation
 
-With Pinyin, Wubi, Cangjie, Quick, Jyutping or Zhuyin active, press **Ctrl+.** to switch between Chinese and ASCII punctuation. UEFI also accepts **Ctrl+B** for firmware that cannot report Ctrl with a period. For example, typing `nihao,` in Pinyin produces `你好，` or `你好,`. You can switch while composing without losing your selection. In Zhuyin, use **Shift+,** and **Shift+.** for punctuation in either mode. The unshifted keys still type ㄝ and ㄡ.
+With full or double pinyin, Wubi, Cangjie, Quick, Jyutping or Zhuyin active, press **Ctrl+.** to switch between Chinese and ASCII punctuation. UEFI also accepts **Ctrl+B** for firmware that cannot report Ctrl with a period. For example, typing `nihao,` in Pinyin produces `你好，` or `你好,`. You can switch while composing without losing your selection. In Zhuyin, use **Shift+,** and **Shift+.** for punctuation in either mode. The unshifted keys still type ㄝ and ㄡ.
 
 PRIME Notepad and Keyboard Inspector show `[，。]` or `[,.]`. On Windows the language bar button turns from blue to green for ASCII punctuation and its tooltip names the mode.
 
@@ -221,6 +241,8 @@ PRIME builds on these projects:
 | [GNU Unifont](https://unifoundry.com/unifont/) | Bitmap font | OFL-1.1 (chosen from GPL-2.0+ with font exception / OFL-1.1) |
 | [Noto Sans CJK](https://github.com/notofonts/noto-cjk) | Regional CJK glyphs (optional) | OFL-1.1 |
 | [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) | Running the Windows DLL on Windows 7 | MIT |
+
+Double pinyin key assignments were checked against the [Xiaohe](https://flypy.cc/) layout and the Rime [Xiaohe 0.18](https://github.com/rime/rime-double-pinyin/blob/master/double_pinyin_flypy.schema.yaml) and [Microsoft 0.15](https://github.com/rime/rime-double-pinyin/blob/master/double_pinyin_mspy.schema.yaml) schemes.
 
 [librime](https://github.com/rime/librime) (dictionary compilation and pinyin syllabification), [libhangul](https://github.com/libhangul/libhangul) and [Weasel](https://github.com/rime/weasel) (TSF structure) served as references; no code was copied.
 

@@ -19,7 +19,7 @@
 ```
 Application / Frontend   Notepad (Raw + Markdown Preview, LVGL, MD4C) · Keyboard Inspector · 将来的 LLM Agent、GRUB 等
 PRIME Binary             Static Library (libprime.a) · EFI Protocol (PrimeDxe.efi)
-PRIME Core               Table (五笔 / 仓颉) · Phonetic (拼音 / 注音 / 粤拼) · Mixed (五笔拼音) · Japanese (罗马字 + KKC) · Hangul
+PRIME Core               Table (五笔 / 仓颉) · Phonetic (全拼 / 双拼 / 注音 / 粤拼) · Mixed (五笔拼音) · Japanese (罗马字 + KKC) · Hangul
                          Dictionary, Trie, Lattice, Viterbi, Context, Preedit, Segment, Candidate
 Platform                 UEFI（主要） · SDL3（测试） · Windows TSF（Win32 + GDI，§7.4）
 ```
@@ -38,6 +38,7 @@ Platform                 UEFI（主要） · SDL3（测试） · Windows TSF（W
 |---|---|---|---|---|
 | 通用 | ASCII / Direct（即 IME 关） | — | — | 完成 |
 | 日文 | 罗马字假名汉字转换 | Japanese | Mozc | 完成 |
+| 简体中文 | 小鹤双拼、微软双拼 | Phonetic | 共用全拼词典，INI 声韵映射 | 完成第一阶段 |
 | 简体中文 | 全拼 | Phonetic | luna_pinyin + rime-essay + OpenCC | 完成 |
 | 简体中文 | 五笔86 | Table | rime-wubi | 完成 |
 | 简体中文 | 五笔拼音 | Mixed | 共用五笔86和全拼词典 | 完成第一阶段 |
@@ -47,7 +48,7 @@ Platform                 UEFI（主要） · SDL3（测试） · Windows TSF（W
 | 韩语 | 两套式 | Hangul | Unicode 音节公式 | 完成 |
 | 韩语 | 汉字转换 | — | libhangul（参考） | 未做 |
 | 日文 | JIS 假名直接输入 | — | 键盘映射表 | 未做 |
-| 其他 | 双拼、模糊音 | Phonetic | 配置文件 | 未做 |
+| 其他 | 模糊音 | Phonetic | 配置文件 | 未做 |
 
 ### 3.1 Table Engine（形码）
 
@@ -60,6 +61,7 @@ Platform                 UEFI（主要） · SDL3（测试） · Windows TSF（W
 ```
 
 - 拼音 Trie 以**音节 ID** 为字母表（约 410 个），切分、隔音符（`xi'an`）、简拼（`zg` → 中国）、末音节补全和纠错拼写都在音节层处理。音节表放在词典的 SYLL 段，注音、粤拼复用同一引擎。
+- 双拼方法设置 `[phonetic] double_pinyin = true`，首次打开时将 `[initials]`、`[finals]`、优先匹配的 `[syllables]` 与全拼词典的 SYLL 主拼写合成索引。双键和末尾单键前缀都指向原始音节 ID 区间，保留重码和等价键码。音节图只按双键切分，隔音符重新起算，末尾单键可补全。字母以外的韵母键仅在能补成有效音节时参与编码。候选、部分选择和学习均按实际按键位置处理，每个方法独立学习。
 - 只用词频（unigram）和拼写惩罚，不实现神经网络或 n-gram 语言模型。
 - 主词典 luna_pinyin，词表和词频来自 rime-essay（无读音，由单字读音按 librime `entry_collector.cc` 的规则自动编码）。两者都是繁体字形，简体词典离线用 OpenCC t2s 转换并合并重复词条的权重（乾 / 幹 → 干）。rime-essay-simp 停更于 2021 年，只作可选的小词典。
 
@@ -344,7 +346,7 @@ licenses/
 | M6 | Markdown 预览 | 完成 |
 | M7 | 倉頡、速成、粤拼、注音；FreeType + Noto Sans CJK 地区字形 | 完成 |
 | M8 | 兼容性与发布：实机固件、键盘与 CPU 架构；Secure Boot 签名说明；发布包 | 未开始 |
-| M9 | 后续扩展：韩文两套式（完成）、韩文汉字、自定义 USB HID 驱动、双拼等方案、Agent 组件、串口文本前端 | 部分完成 |
+| M9 | 后续扩展：韩文两套式（完成）、韩文汉字、自定义 USB HID 驱动、双拼（小鹤、微软已完成）、Agent 组件、串口文本前端 | 部分完成 |
 | M10 | Windows TSF：① 注册、内嵌 preedit、候选窗、词典映射（完成）；② 全部 profile、x86 / ARM64、Windows 7、PrimeSetup、激活标志和输入模式同步（完成，未全面实测）；③ WinPE 验证、Unifont 候选窗字体；④ 多进程用户词典、隐私控制和 UILess（完成） | 进行中 |
 
 ## 12. 待验证的技术决策

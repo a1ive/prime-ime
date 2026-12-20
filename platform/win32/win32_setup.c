@@ -304,7 +304,7 @@ unsigned prime_methods_profiles(const char *ini, size_t len, const prime_methods
                                 prime_methods_t profiles[PRIME_PROFILE_COUNT])
 {
     profile_config_t cfg = { {
-        "pinyin, wubi86, wubi_pinyin", "bopomofo, cangjie5", "jyutping, cangjie5, quick5", "japanese", "hangul2"
+        "pinyin, wubi86, wubi_pinyin, flypy, mspy", "bopomofo, cangjie5", "jyutping, cangjie5, quick5", "japanese", "hangul2"
     } };
     prime_ini_parse(ini, len, profile_config, &cfg, NULL);
     unsigned mask = 0;

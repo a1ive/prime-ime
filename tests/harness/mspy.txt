@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MPL-2.0
+# Microsoft double pinyin. A valid second key wins over punctuation.
+nihk -> | ni hk | 你好
+nihk{Space} -> 你好
+nihk; -> 你好；
+; -> ；
+{Ctrl+.}; -> ;
+v; -> 中；
+bzj; -> | bz j; | 北京
+bzj;; -> 北京；
+bz'j;; -> 北京；
+bzj;{Ctrl+.}; -> 北京;
+{Ctrl+.}bzj;{Space} -> 北京
+bzj;{Backspace};{Space} -> 北京
+bzj;{Enter} -> bzj;
+m;tmjm{Space} -> 明天见
+xioj{Space} -> 西安
+xiaj{Space} -> 西安
+ly -> | ly | 率 绿
+lv -> | lv | 略
+ny -> | ny | 女
+jy -> | jy | 据 局
+jv -> | jv | 觉 绝
+vsgorf -> | vs go rf | 中国人 中国
+vsg -> | vs g | 中国
+vsgorf2 -> | 中国rf | 人
+vsgorf2{Space} -> 中国人
+vsgorf2{Backspace}{Backspace}{Backspace} -> | vs go | 中国
+vsgorf2{Enter} -> 中国rf
+vsgorf2, -> 中国人，
+vs'go{Space} -> 中国
+vsgo{Esc} -> |
+lo -> | lo | 咯 罗
+lr -> | lr | 乱 卵
+lt -> | lt | 略
+eh -> | eh | 诶
+aa -> | aa | 啊
+ui{PageDown}{PageUp}3 -> 事
+# Invalid pairs do not shift subsequent boundaries.
+qani{Space} -> qa你
+@learning on
+ui3 -> 事
+ui -> | ui | 事 是 时
+@private on
+ui -> | ui | 是 时 事
+@private off
+ui -> | ui | 事 是 时
+@forget
+ui -> | ui | 是 时 事
+@learning off

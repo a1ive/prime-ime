@@ -22,6 +22,8 @@
  *
  * Method options ([phonetic] section):
  *
+ *   double_pinyin         = false   ; fixed pairs from [initials], [finals],
+ *                                   ; [syllables]; no abbreviation/correction
  *   abbreviation          = true    ; an initial stands for its syllables
  *                                   ; (zg -> 中国)
  *   abbreviation_initials = zh ch sh ; initials of more than one letter
@@ -57,6 +59,7 @@
 #include <string.h>
 
 #include "prime_internal.h"
+#include "double_pinyin.h"
 #include "../mixed/mixed.h"
 #include "prime_utf8.h"
 
@@ -86,6 +89,8 @@ typedef struct ph_opts {
     uint32_t nsp;
     uint32_t max_len;
     bool code_char[128];
+    bool double_pinyin;
+    dp_map_t *pairs;
 
     bool delimiter[128];  /* typed keys that separate syllables, as ' does */
     bool space_delimiter; /* Space right after a syllable separates it */
@@ -202,6 +207,7 @@ static void ph_method_fini(prime_method_t *m)
     if (!o)
         return;
     prime_free(m->engine, o->mixed.reverse);
+    prime_free(m->engine, o->pairs);
     prime_free(m->engine, o->syl);
     prime_free(m->engine, o->syl_len);
     prime_free(m->engine, o->sp);
@@ -292,6 +298,8 @@ static bool ph_method_option(prime_method_t *m, prime_span_t key, prime_span_t v
 
     if (m->table_file && prime_mixed_option(&o->mixed, key, value))
         return true;
+    if (!m->table_file && prime_span_eq(key, "double_pinyin"))
+        return prime_span_bool(value, &o->double_pinyin);
     if (prime_span_eq(key, "abbreviation"))
         return prime_span_bool(value, &o->abbreviation);
     if (prime_span_eq(key, "completion"))
@@ -350,6 +358,24 @@ static bool ph_method_option(prime_method_t *m, prime_span_t key, prime_span_t v
         return true;
     }
     return false;
+}
+
+static prime_status_t ph_method_configure(prime_method_t *m, prime_span_t ini)
+{
+    ph_opts_t *o = m->data;
+    if (!o->double_pinyin)
+        return PRIME_OK;
+    prime_status_t st = dp_build(m, ini, o->syl, o->syl_len, PH_MAX_TOKENS, &o->pairs);
+    if (st != PRIME_OK)
+        return st;
+    /* Keep only the two-key index. The shared dictionary remains untouched. */
+    prime_free(m->engine, o->syl);
+    prime_free(m->engine, o->syl_len);
+    prime_free(m->engine, o->sp);
+    o->syl = NULL;
+    o->syl_len = NULL;
+    o->sp = NULL;
+    return PRIME_OK;
 }
 
 /* ------------------------------------------------- syllable graph */
@@ -462,9 +488,40 @@ static void prune_graph(ph_state_t *s)
     }
 }
 
+/* Pair from the first unconverted key or an explicit separator. An invalid
+ * pair passes through without shifting the boundaries of later syllables. */
+static void build_pairs(const ph_opts_t *o, ph_state_t *s)
+{
+    for (uint32_t pos = s->consumed; pos < s->len;) {
+        if (s->input[pos] == PH_DELIMITER) {
+            pos++;
+            continue;
+        }
+        bool partial = pos + 1 == s->len;
+        if ((!partial && s->input[pos + 1] == PH_DELIMITER) || (partial && !o->completion)) {
+            pos++;
+            continue;
+        }
+        uint32_t end = pos + (partial ? 1 : 2);
+        const dp_range_t *r = dp_lookup(o->pairs, s->input[pos], partial ? 0 : s->input[pos + 1]);
+        if (r) {
+            uint16_t key = r->key;
+            for (; r < o->pairs->ranges + o->pairs->count && r->key == key; r++)
+                add_token(s, pos, end, r->lo, r->hi, partial ? o->completion_penalty : 0,
+                          partial ? PH_COMPLETION : PH_FULL, partial ? MIX_COMPLETED : MIX_FULL);
+        }
+        pos = end;
+    }
+}
+
 static void build_graph(const ph_opts_t *o, ph_state_t *s)
 {
     memset(s->ntok, 0, sizeof(s->ntok));
+    if (o->pairs) {
+        build_pairs(o, s);
+        prune_graph(s);
+        return;
+    }
     for (uint32_t pos = s->consumed; pos < s->len; pos++) {
         if (s->input[pos] == PH_DELIMITER)
             continue;
@@ -1025,6 +1082,20 @@ static bool append(ph_state_t *s, char ch, bool delimiter)
 
 static bool is_code_char(const prime_context_t *c, uint32_t ch)
 {
+    const dp_map_t *map = opts(c)->pairs;
+    if (map) {
+        if (ch >= 'a' && ch <= 'z')
+            return true;
+        /* A non-letter final is punctuation except after a compatible
+         * unpaired initial in the current run. */
+        const ph_state_t *s = c->estate;
+        if (!ch || ch >= 128 || !s || s->len == PH_MAX_INPUT)
+            return false;
+        uint32_t start = s->len;
+        while (start > s->consumed && s->input[start - 1] != PH_DELIMITER)
+            start--;
+        return ((s->len - start) & 1) && dp_lookup(map, s->input[s->len - 1], (char)ch);
+    }
     return ch && ch < 128 && ch != PH_DELIMITER &&
            (opts(c)->code_char[ch] || (c->method->table_file &&
                                        prime_dict_label(&c->method->table_file->dict, ch)));
@@ -1293,6 +1364,7 @@ const prime_engine_class_t prime_phonetic_engine_class = {
     .needs_dict = true,
     .method_init = ph_method_init,
     .method_option = ph_method_option,
+    .method_configure = ph_method_configure,
     .method_fini = ph_method_fini,
     .context_fini = ph_context_fini,
     .reset = ph_reset,

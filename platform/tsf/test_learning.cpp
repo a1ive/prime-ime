@@ -139,7 +139,7 @@ static int Test(HMODULE dll)
             strcpy_s(input, " ");
         }
         for (const char *p = input; *p; ++p) {
-            UINT vk = (UINT)*p;
+            UINT vk = *p == ';' ? VK_OEM_1 : (UINT)*p;
             BOOL eaten = FALSE;
             CHECK(SUCCEEDED(keys->OnKeyDown(ctx.get(), vk, MapVirtualKeyW(vk, 0) << 16, &eaten)));
             CHECK(eaten);

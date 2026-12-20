@@ -28,6 +28,8 @@ static const wchar_t *MethodName(const char *id, const wchar_t *fallback)
         const wchar_t *zh, *en;
     } labels[] = {
         { "pinyin", L"全拼", L"Pinyin" },
+        { "flypy", L"小鹤双拼", L"Xiaohe Double Pinyin" },
+        { "mspy", L"微软双拼", L"Microsoft Double Pinyin" },
         { "wubi86", L"五笔 86", L"Wubi 86" },
         { "wubi_pinyin", L"五笔拼音", L"Wubi + Pinyin" },
         { "bopomofo", L"注音", L"Bopomofo" },

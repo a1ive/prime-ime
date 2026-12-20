@@ -1063,7 +1063,7 @@ static void Usage(void)
           L"  PrimeSetup uninstall --methods=pinyin [directory]          remove methods\r\n"
           L"  PrimeSetup uninstall [directory]           remove PRIME\r\n\r\n"
           L"New installs include all methods. Updates keep the installed selection.\r\n"
-          L"IDs: pinyin,wubi86,wubi_pinyin,bopomofo,cangjie5,quick5,jyutping,japanese,japanese-lite,hangul2\r\n"
+          L"IDs: pinyin,flypy,mspy,wubi86,wubi_pinyin,bopomofo,cangjie5,quick5,jyutping,japanese,japanese-lite,hangul2\r\n"
           L"Needs administrator rights. Running programs keep the files they use; Windows\r\n"
           L"deletes the replaced ones at the next restart.");
 }
