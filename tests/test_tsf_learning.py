@@ -76,15 +76,37 @@ def test(exe, dll, root):
         send("SH", 61)
         assert send("I2")[1].endswith("时")  # finish a private composition
     assert not users.exists()
-    # VT_EMPTY at a plain Edit caret is common in classic Notepad. A
-    # password control or an unknown provider must still fail closed.
-    for scope in (-101, -102):
+    # Password style, no HWND, dynamic mask, failed window lookup, malformed
+    # value, failed scope provider, explicit IS_PRIVATE and failed attribute.
+    # Even an attempt to load the dictionary would create its lock directory.
+    blocked = (-101, -102, -104, -105, -106, -107, -108, -109)
+    for scope in blocked:
         with host() as send:
             assert send("SHI3", scope)[1] == "事"
-        assert not users.exists()
+        assert not users.exists(), scope
+
+    # No scope at a caret in a native Edit and an editor unknown to the DLL.
+    for scope in (-100, -103):
+        with host() as send:
+            assert send("SHI3SHI1", scope)[1] == "事事", scope
+        assert entries(path) == (2, {("shi", "事"): (2, 2)})
+        path.unlink()
+
+    # Blocked fields must not see or update an existing learned preference.
     with host() as send:
-        assert send("SHI3SHI1", -100)[1] == "事事"
-    assert entries(path) == (2, {("shi", "事"): (2, 2)})
+        assert send("SHI3", -103)[1] == "事"
+        old = path.read_bytes()
+        for scope in blocked:
+            assert send("SHI1", scope)[1].endswith("是"), scope
+        send("SH", -108)
+        assert send("I1", -103)[1].endswith("是")
+        send("SH", -103)
+        assert send("I1", -108)[1].endswith("是")
+        # VT_EMPTY can mean multiple scopes over a nonempty selection.
+        send(":select", -103)
+        assert send("SHI1", -103)[1] == "是"
+        assert path.read_bytes() == old
+        assert send("SHI1", -103)[1] == "是事"
     path.unlink()
     with host() as a, host() as b:
         # Both build a candidate list from the same empty snapshot.

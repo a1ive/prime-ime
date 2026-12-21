@@ -17,7 +17,7 @@ static_assert(IS_PASSWORD == 31 && IS_PRIVATE == 61 && IS_NUMERIC_PASSWORD == 63
 static bool AllowsLearning(IUnknown *value)
 {
     Ref<ITfInputScope> property;
-    if (!value || FAILED(value->QueryInterface(IID_ITfInputScope, property.put_void())) ||
+    if (!value || value->QueryInterface(IID_ITfInputScope, property.put_void()) != S_OK ||
         !property)
         return false;
     InputScope *scopes = nullptr;
@@ -31,7 +31,7 @@ static bool AllowsLearning(IUnknown *value)
 
 class ScopeSession final : public ITfEditSession {
 public:
-    ScopeSession(ITfContext *pic, bool plain_edit) : pic_(pic), plain_edit_(plain_edit)
+    ScopeSession(ITfContext *pic, bool has_window) : pic_(pic), has_window_(has_window)
     {
         pic_->AddRef();
     }
@@ -58,9 +58,9 @@ public:
     {
         Ref<ITfReadOnlyProperty> prop;
         HRESULT hr = pic_->GetAppProperty(GUID_PROP_INPUTSCOPE, prop.put());
-        if (hr == S_FALSE)
-            return S_OK; /* Ordinary legacy controls may not supply a scope. */
-        if (hr != S_OK || !prop)
+        /* S_FALSE means the owner does not support this property. Errors
+         * and malformed responses must never take the missing-scope path. */
+        if (hr != S_FALSE && (hr != S_OK || !prop))
             return S_FALSE;
         TF_SELECTION sel = {};
         ULONG fetched = 0;
@@ -69,13 +69,14 @@ public:
             return S_FALSE;
         VARIANT v;
         VariantInit(&v);
-        hr = prop->GetValue(ec, sel.range, &v);
+        if (hr == S_OK)
+            hr = prop->GetValue(ec, sel.range, &v);
         BOOL empty = FALSE;
-        /* Classic Notepad's Edit reports an absent scope as S_OK/VT_EMPTY.
-         * Accept this only at a caret in a verified non-password Edit.
-         * An empty value over a selection can span conflicting scopes. */
-        bool ordinary = (hr == S_FALSE || (hr == S_OK && plain_edit_)) && v.vt == VT_EMPTY &&
-                        sel.range->IsEmpty(ec, &empty) == S_OK && empty;
+        /* Both S_FALSE and S_OK/VT_EMPTY occur in ordinary editors. A
+         * nonempty range can span conflicting scopes. Without an explicit
+         * scope require a checked window and a single insertion point. */
+        bool ordinary = has_window_ && (hr == S_OK || hr == S_FALSE) &&
+                        v.vt == VT_EMPTY && sel.range->IsEmpty(ec, &empty) == S_OK && empty;
         sel.range->Release();
         if (hr == S_OK && v.vt == VT_UNKNOWN)
             ordinary = AllowsLearning(v.punkVal);
@@ -87,8 +88,27 @@ private:
     ~ScopeSession() { pic_->Release(); }
     LONG refs_ = 1;
     ITfContext *pic_;
-    bool plain_edit_;
+    bool has_window_;
 };
+
+/* Only interpret class-specific style bits and messages on native edit
+ * controls. Other editors need no class registration to use learning. */
+static bool CheckWindow(HWND hwnd)
+{
+    wchar_t name[256];
+    if (!RealGetWindowClassW(hwnd, name, ARRAYSIZE(name)))
+        return false;
+    if (_wcsicmp(name, L"Edit") && _wcsnicmp(name, L"RichEdit", 8))
+        return true;
+    SetLastError(ERROR_SUCCESS);
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    if ((!style && GetLastError() != ERROR_SUCCESS) || (style & ES_PASSWORD))
+        return false;
+    /* A mask can also be applied after creation with EM_SETPASSWORDCHAR. */
+    DWORD_PTR mask = 0;
+    return SendMessageTimeoutW(hwnd, EM_GETPASSWORDCHAR, 0, 0,
+                               SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 50, &mask) && !mask;
+}
 
 bool CheckInputScope(ITfContext *pic, TfClientId tid)
 {
@@ -96,21 +116,15 @@ bool CheckInputScope(ITfContext *pic, TfClientId tid)
         return false;
     Ref<ITfContextView> view;
     HWND hwnd = nullptr;
-    bool plain_edit = false;
-    if (SUCCEEDED(pic->GetActiveView(view.put())) && view &&
-        SUCCEEDED(view->GetWnd(&hwnd)) && hwnd) {
-        wchar_t name[64];
-        if (GetClassNameW(hwnd, name, 64)) {
-            bool edit = !_wcsicmp(name, L"Edit");
-            if (edit || !_wcsnicmp(name, L"RichEdit", 8)) {
-                LONG style = GetWindowLongW(hwnd, GWL_STYLE);
-                if (style & ES_PASSWORD)
-                    return false;
-                plain_edit = edit && style != 0;
-            }
-        }
-    }
-    ScopeSession *session = new (std::nothrow) ScopeSession(pic, plain_edit);
+    if (pic->GetActiveView(view.put()) != S_OK || !view || view->GetWnd(&hwnd) != S_OK)
+        return false;
+    if (hwnd && !CheckWindow(hwnd))
+        return false;
+    /* A view may expose its containing window instead of the editor. */
+    HWND focus = GetFocus();
+    if (focus && focus != hwnd && (!hwnd || IsChild(hwnd, focus)) && !CheckWindow(focus))
+        return false;
+    ScopeSession *session = new (std::nothrow) ScopeSession(pic, hwnd != nullptr);
     if (!session)
         return false;
     HRESULT result = E_FAIL;

@@ -12,13 +12,21 @@ using prime_tsf::Ref;
     fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; \
 } } while (0)
 
+/* Test commands outside the InputScope enumeration. */
+enum {
+    PlainEdit = -100, PasswordEdit = -101, Windowless = -102, CustomEditor = -103,
+    MaskedEdit = -104, BrokenWindow = -105, MalformedScope = -106, BrokenScope = -107,
+    PrivateEditor = -108, BrokenAttribute = -109
+};
+
 class Owner final : public ITfContextOwner, public ITfInputScope, public ITfEditSession {
 public:
     ITfContext *context = nullptr;
     InputScope scope = IS_DEFAULT;
     unsigned queries = 0;
     HWND edit = nullptr;
-    bool no_scope = false;
+    int fixture = 0;
+    bool select_all = false;
     ~Owner() { if (edit) DestroyWindow(edit); }
 
     STDMETHODIMP QueryInterface(REFIID iid, void **out) override
@@ -38,14 +46,25 @@ public:
     STDMETHODIMP GetTextExt(LONG, LONG, RECT *, BOOL *) override { return E_NOTIMPL; }
     STDMETHODIMP GetScreenExt(RECT *) override { return E_NOTIMPL; }
     STDMETHODIMP GetStatus(TF_STATUS *s) override { *s = {}; return S_OK; }
-    STDMETHODIMP GetWnd(HWND *w) override { *w = edit; return S_OK; }
+    STDMETHODIMP GetWnd(HWND *w) override
+    {
+        *w = edit;
+        return fixture == BrokenWindow ? E_FAIL : S_OK;
+    }
     STDMETHODIMP GetAttribute(REFGUID id, VARIANT *v) override
     {
         VariantInit(v);
         if (!IsEqualGUID(id, GUID_PROP_INPUTSCOPE))
             return S_FALSE;
-        if (no_scope)
-            return S_OK; /* Classic Edit can supply VT_EMPTY. */
+        if (fixture == BrokenAttribute)
+            return E_FAIL;
+        if (fixture == MalformedScope) {
+            v->vt = VT_I4;
+            return S_OK;
+        }
+        if (fixture == PlainEdit || fixture == PasswordEdit || fixture == Windowless ||
+            fixture == CustomEditor)
+            return S_OK; /* No input scope declared. */
         v->vt = VT_UNKNOWN;
         v->punkVal = static_cast<ITfInputScope *>(this);
         return S_OK;
@@ -73,6 +92,10 @@ public:
         CHECK(SUCCEEDED(context->GetStart(ec, text.put())));
         LONG moved;
         CHECK(SUCCEEDED(text->ShiftEnd(ec, 256, &moved, nullptr)));
+        if (select_all) {
+            TF_SELECTION sel = { text.get(), { TF_AE_END, FALSE } };
+            CHECK(moved > 0 && context->SetSelection(ec, 1, &sel) == S_OK);
+        }
         WCHAR buf[256];
         ULONG length;
         CHECK(SUCCEEDED(text->GetText(ec, 0, buf, 256, &length)));
@@ -113,6 +136,11 @@ static int Test(HMODULE dll)
     Ref<ITfThreadFocusSink> focus;
     CHECK(SUCCEEDED(service->QueryInterface(IID_ITfThreadFocusSink, focus.put_void())));
     Owner owner;
+    WNDCLASSW editor = {};
+    editor.lpfnWndProc = DefWindowProcW;
+    editor.hInstance = GetModuleHandleW(nullptr);
+    editor.lpszClassName = L"PrimeTestEditor";
+    CHECK(RegisterClassW(&editor));
     Ref<ITfDocumentMgr> doc;
     Ref<ITfContext> ctx;
     TfEditCookie ec;
@@ -132,20 +160,26 @@ static int Test(HMODULE dll)
         int scope;
         char input[32];
         CHECK(sscanf(line, "%d %31s", &scope, input) == 2);
-        /* Test-only scope codes for controls with no explicit input scope. */
-        owner.no_scope = scope == -100 || scope == -101 || scope == -102;
+        owner.fixture = scope;
         if (owner.edit) {
             DestroyWindow(owner.edit);
             owner.edit = nullptr;
         }
-        if (scope == -100 || scope == -101) {
-            DWORD style = WS_POPUP | (scope == -101 ? ES_PASSWORD : 0);
-            owner.edit = CreateWindowW(L"Edit", nullptr, style, 0, 0, 100, 30, nullptr,
-                                       nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (scope <= PlainEdit && scope != Windowless) {
+            bool native = scope == PlainEdit || scope == PasswordEdit || scope == MaskedEdit;
+            DWORD style = WS_POPUP | (scope == PasswordEdit ? ES_PASSWORD : 0);
+            owner.edit = CreateWindowW(native ? L"Edit" : editor.lpszClassName, nullptr, style,
+                                       0, 0, 100, 30, nullptr, nullptr, editor.hInstance, nullptr);
             CHECK(owner.edit);
+            if (scope == MaskedEdit)
+                SendMessageW(owner.edit, EM_SETPASSWORDCHAR, L'*', 0);
         }
-        owner.scope = (InputScope)scope;
-        if (!strcmp(input, ":blur") || !strcmp(input, ":focus")) {
+        owner.scope = scope == BrokenScope ? IS_XML : scope == PrivateEditor ? IS_PRIVATE :
+                      scope <= PlainEdit ? IS_DEFAULT : (InputScope)scope;
+        owner.select_all = !strcmp(input, ":select");
+        if (owner.select_all) {
+            input[0] = 0;
+        } else if (!strcmp(input, ":blur") || !strcmp(input, ":focus")) {
             CHECK(SUCCEEDED(input[1] == 'b' ? focus->OnKillThreadFocus() : focus->OnSetThreadFocus()));
             input[0] = 0;
         } else if (!strcmp(input, ":next") || !strcmp(input, ":toggle")) {
@@ -167,7 +201,8 @@ static int Test(HMODULE dll)
             CHECK(SetKeyboardState(state));
         }
         HRESULT hr = E_FAIL;
-        CHECK(ctx->RequestEditSession(tid, &owner, TF_ES_SYNC | TF_ES_READ, &hr) == S_OK);
+        DWORD access = owner.select_all ? TF_ES_READWRITE : TF_ES_READ;
+        CHECK(ctx->RequestEditSession(tid, &owner, TF_ES_SYNC | access, &hr) == S_OK);
         CHECK(hr == S_OK);
     }
     CHECK(SUCCEEDED(service->Deactivate()));
