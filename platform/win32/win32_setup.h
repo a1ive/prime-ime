@@ -22,6 +22,12 @@ extern "C" {
 #define PRIME_SETUP_MANIFEST ".prime-tsf-files"
 #define PRIME_SETUP_STATE "installed.ini"
 
+/* Read [windows] learning and optionally render a change. With out == NULL
+ * return the required size. Otherwise out needs len + PRIME_LEARNING_EXTRA
+ * bytes. The input and output do not overlap. */
+#define PRIME_LEARNING_EXTRA 32
+size_t prime_setup_learning(const char *ini, size_t len, bool *current, bool enable, char *out);
+
 /* Method IDs in package order or in the order used by a language profile. */
 #define PRIME_SETUP_METHODS 32
 #define PRIME_SETUP_ID PRIME_ID_MAX

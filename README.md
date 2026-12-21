@@ -149,7 +149,7 @@ Command-line options take precedence over `[display]` in `notepad.ini`, then `pr
 
 Extract `prime-win-x64`, put the files of `prime-win-x86` in an `x86\` subdirectory (32-bit applications need it) and those of `prime-win-arm64` in `arm64\`.
 
-**Double-click `PrimeSetup.exe`** to choose input methods, or run `PrimeSetup.exe --gui [directory]`. Setup requests administrator rights. The window displays the UTF-8 `name` from the `[method]` section of each `methods/<id>.ini`. If the name is missing or invalid, it displays the method ID. It shows each method’s size and the total size of the installed files, counting shared dictionaries once. On an existing installation, checked methods are kept or added and unchecked ones are removed when you choose **Apply changes**. **Reset** restores the initial selection. **Uninstall PRIME** requires confirmation.
+**Double-click `PrimeSetup.exe`** to choose input methods, or run `PrimeSetup.exe --gui [directory]`. Setup requests administrator rights. The window displays the UTF-8 `name` from the `[method]` section of each `methods/<id>.ini`. If the name is missing or invalid, it displays the method ID. It shows each method’s size and the total size of the installed files, counting shared dictionaries once. On an existing installation, checked methods are kept or added and unchecked ones are removed when you choose **Apply changes**. **Reset** restores the initial selection and learning setting. **Uninstall PRIME** requires confirmation.
 
 The installed copy manages its own directory. To add more methods, open the full package and specify the same directory if you used a custom location. From a terminal you can still install directly with a command such as
 
@@ -165,6 +165,9 @@ This installs Pinyin and Japanese in %ProgramFiles%\PRIME. Append a directory to
 | `PrimeSetup.exe install --methods=pinyin,japanese-lite` | Keep exactly Pinyin and the smaller Japanese dictionary |
 | `PrimeSetup.exe install --add=wubi86` | Add Wubi to the current selection |
 | `PrimeSetup.exe install --methods=wubi_pinyin` | Install only mixed input and both required dictionaries |
+| `PrimeSetup.exe --learning=on` | Enable learning for all users of this installation without reinstalling |
+| `PrimeSetup.exe --learning=off` | Disable learning and personalized ranking, keeping existing user files |
+| `PrimeSetup.exe install --learning=on` | Enable learning during installation or upgrade |
 | `PrimeSetup.exe list` | List installed method IDs |
 | `PrimeSetup.exe uninstall --methods=pinyin` | Remove Pinyin. Removing the last method uninstalls PRIME |
 | `PrimeSetup.exe uninstall` | Remove PRIME and its installed data |
@@ -181,7 +184,7 @@ PRIME remembers the last method you chose from the tray menu or with Ctrl+Shift+
 
 Reinstalling skips unchanged files; files in use are renamed to `*.old` and deleted at the next restart. Set `PRIME_TSF_LOG=<file>` to log to a file.
 
-**Windows learning is off by default.** To enable it, set `learning = true` in the `[windows]` section of the installed `prime.ini` and restart applications that use PRIME. The separate `[ime]` setting does not enable Windows learning. Desktop applications under your account share selections by input method without a background service. Input codes, chosen words and phrases are stored **unencrypted** in `%LOCALAPPDATA%\PRIME\user\<id>.dict`.
+**Windows learning is off by default.** In PrimeSetup, check **Enable learning and automatic candidate ranking for all users**. Changing only this checkbox updates `[windows] learning` in the installed `prime.ini` without copying dictionaries or registering DLLs. Restart applications that use PRIME after turning it on or off. Upgrades keep the setting unless you explicitly change it. The separate `[ime]` setting does not enable Windows learning. Desktop applications under your account share selections by input method without a background service. Input codes, chosen words and phrases are stored **unencrypted** in `%LOCALAPPDATA%\PRIME\user\<id>.dict`.
 
 PRIME suppresses personalization for recognized password, PIN and private fields, and when the scope query fails. Apps can omit privacy hints, so leave learning off if you cannot rely on an app to identify sensitive fields. AppContainer, low-integrity and elevated processes use only static dictionaries. To erase learned data, turn learning off, close applications using PRIME and remove the corresponding dictionary files from the user directory. Disabling learning or uninstalling PRIME leaves existing user files in place.
 

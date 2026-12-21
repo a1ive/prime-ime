@@ -918,6 +918,29 @@ static prime_setup_kind_t setup_kind(const char *s)
 
 static void test_setup(void)
 {
+    /* Only change the effective Windows setting. Keep BOM, case, quotes,
+     * inline comments, unrelated sections and line endings byte for byte. */
+    const char cfg[] = "\xef\xbb\xbf[ime]\r\nlearning=on\r\n[Windows]\r\nlearning=yes\r\n"
+                       "  LEARNING = off ; disabled\r\n[other]\r\nlearning=0";
+    const char expected[] = "\xef\xbb\xbf[ime]\r\nlearning=on\r\n[Windows]\r\nlearning=yes\r\n"
+                            "  LEARNING = true ; disabled\r\n[other]\r\nlearning=0";
+    char out[sizeof(cfg) + PRIME_LEARNING_EXTRA];
+    bool enabled;
+    size_t written = prime_setup_learning(cfg, strlen(cfg), &enabled, true, out);
+    CHECK(!enabled && written == strlen(expected) && !memcmp(out, expected, written));
+    const char quoted[] = "[windows]\nlearning=\"1\"\n";
+    written = prime_setup_learning(quoted, strlen(quoted), &enabled, false, out);
+    CHECK(enabled && written == strlen("[windows]\nlearning=\"false\"\n") &&
+          !memcmp(out, "[windows]\nlearning=\"false\"\n", written));
+    const char missing[] = "[windows]\n  enabled=true\n";
+    written = prime_setup_learning(missing, strlen(missing), &enabled, true, out);
+    CHECK(!enabled && written == strlen("[windows]\nlearning = true\n  enabled=true\n") &&
+          !memcmp(out, "[windows]\nlearning = true\n  enabled=true\n", written));
+    const char other[] = "[ime]\r\nlearning=on";
+    written = prime_setup_learning(other, strlen(other), &enabled, true, out);
+    CHECK(!enabled && written <= strlen(other) + PRIME_LEARNING_EXTRA);
+    CHECK(prime_setup_learning(out, written, &enabled, true, NULL) == written && enabled);
+
     CHECK(setup_kind("PrimeTsf.dll") == PRIME_SETUP_DLL);
     CHECK(setup_kind("primetsf.DLL") == PRIME_SETUP_DLL);
     CHECK(setup_kind("x86\\PrimeTsf.dll") == PRIME_SETUP_DLL);

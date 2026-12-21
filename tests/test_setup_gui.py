@@ -150,6 +150,9 @@ def exercise(setup, target):
         toggle(listing, 1)
         toggle(listing, 2)
         assert checked(listing) == [1, 2]
+        assert not send(item(hwnd, 114), 0xF0, 0, 0)  # BM_GETCHECK
+        click(hwnd, 114)
+        wait_for(proc, lambda: send(item(hwnd, 114), 0xF0, 0, 0))
         initial = label(hwnd, 108)
         assert not target.exists()
         click(hwnd, 1)
@@ -157,6 +160,23 @@ def exercise(setup, target):
     assert footprint(target) in initial, initial
     assert {p.name for p in (target / "dict").iterdir()} == {"japanese.dict", "pinyin.dict"}
     manifest = target / ".prime-tsf-files"
+    config = target / "prime.ini"
+    assert b"learning = true" in config.read_bytes()
+    assert (setup.parent / "prime.ini").read_bytes() == b"[windows]\n"
+    timestamp = manifest.stat().st_mtime_ns
+    with window(target / "PrimeSetup.exe") as (proc, hwnd, listing):
+        assert send(item(hwnd, 114), 0xF0, 0, 0)
+        click(hwnd, 114)
+        wait_for(proc, lambda: not send(item(hwnd, 114), 0xF0, 0, 0))
+        click(hwnd, 113)
+        wait_for(proc, lambda: send(item(hwnd, 114), 0xF0, 0, 0))
+        click(hwnd, 114)
+        wait_for(proc, lambda: not send(item(hwnd, 114), 0xF0, 0, 0))
+        config.write_bytes(config.read_bytes() + b"; preserve unrelated edits\n")
+        click(hwnd, 1)
+        finish(proc, hwnd)
+    assert config.read_bytes().endswith(b"learning = false\n; preserve unrelated edits\n")
+    assert manifest.stat().st_mtime_ns == timestamp
     before = manifest.read_bytes()
     # A second installation changed the manifest while the picker was open.
     with window(setup, target, expected=1) as (proc, hwnd, listing):
@@ -175,6 +195,11 @@ def exercise(setup, target):
         assert row_names(listing)[1] == "日本語 テスト"
         assert checked(listing) == [1, 2]
         assert not user.IsWindowEnabled(item(hwnd, 1))
+        # Learning alone needs neither the missing method nor an upgrade.
+        click(hwnd, 114)
+        wait_for(proc, lambda: user.IsWindowEnabled(item(hwnd, 1)))
+        click(hwnd, 114)
+        wait_for(proc, lambda: not user.IsWindowEnabled(item(hwnd, 1)))
         click(hwnd, 105)
         wait_for(proc, lambda: len(checked(listing)) == 4)
         assert not user.IsWindowEnabled(item(hwnd, 1))

@@ -122,12 +122,29 @@ def check_selection(package, target):
     (target / "dict").mkdir()
     foreign = target / "dict" / "wubi86.dict"
     shutil.copyfile(package / "dict" / foreign.name, foreign)
-    result = run("install", "--methods=pinyin,japanese")
+    run("--learning=on", expected=1)
+    run("uninstall", "--learning=off", expected=2)
+    run("list", "--learning=on", expected=2)
+    run("--learning=bad", expected=2)
+    run("--learning=on", "--learning=off", expected=2)
+    result = run("install", "--methods=pinyin,japanese", "--learning=on")
     assert foreign.read_bytes() == b"test"
     assert r"dict\wubi86.dict" not in manifest.read_text().splitlines()
     foreign.unlink()
     assert {s for s in result if s.startswith("Profile:")} == {"Profile: zh_CN", "Profile: ja_JP"}
     check({"pinyin", "japanese"})
+    assert b"learning = true" in config.read_bytes()
+    before = {p: p.stat().st_mtime_ns for p in target.rglob("*") if p.is_file() and p != config}
+    original = b"\xef\xbb\xbf[ime]\r\nlearning=true\r\n[windows]\r\nlearning = yes ; keep\r\n"
+    config.write_bytes(original)
+    # Deny replacement. Neither the original nor any temporary file may change the snapshot.
+    with config.open("rb"):
+        run("--learning=off", expected=1)
+    run("--learning=off", exe=target / "PrimeSetup.exe")
+    assert config.read_bytes() == original.replace(b"yes", b"false")
+    run("--learning=on")
+    assert config.read_bytes() == original.replace(b"yes", b"true")
+    assert all(p.stat().st_mtime_ns == tick for p, tick in before.items())
     config.write_bytes(b"[windows]\nzh_CN=wubi86\n")
     run("install", "--methods=pinyin", expected=1)
     config.write_bytes(b"[windows]\nzh_CN=custom\n[method_fallbacks]\ncustom=pinyin\n")

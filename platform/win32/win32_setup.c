@@ -4,6 +4,72 @@
 
 #include <string.h>
 
+typedef struct {
+    bool enabled;
+    prime_span_t value;
+    const char *first_key;
+} learning_setting_t;
+
+static bool learning_cb(void *user, prime_span_t section, prime_span_t key,
+                        prime_span_t value, unsigned line)
+{
+    (void)line;
+    learning_setting_t *s = user;
+    if (prime_span_eq(section, "windows")) {
+        if (!s->first_key)
+            s->first_key = key.ptr;
+        if (prime_span_eq(key, "learning")) {
+            /* The TSF reader uses the last valid value. Replace the last
+             * occurrence so even a previously invalid override takes effect. */
+            prime_span_bool(value, &s->enabled);
+            s->value = value;
+        }
+    }
+    return true;
+}
+
+size_t prime_setup_learning(const char *ini, size_t len, bool *current, bool enable, char *out)
+{
+    learning_setting_t s = { 0 };
+    prime_ini_parse(ini, len, learning_cb, &s, NULL);
+    *current = s.enabled;
+    if (enable == s.enabled) {
+        if (out)
+            memcpy(out, ini, len);
+        return len;
+    }
+
+    size_t start, end;
+    const char *replacement = enable ? "true" : "false";
+    if (s.value.ptr) {
+        start = (size_t)(s.value.ptr - ini);
+        end = start + s.value.len;
+    } else {
+        /* A missing option defaults to off. Add it before the first key,
+         * or append a section for files with no Windows settings. */
+        const char *lf = memchr(ini, '\n', len);
+        bool crlf = !lf || (lf > ini && lf[-1] == '\r');
+        if (s.first_key) {
+            start = (size_t)(s.first_key - ini);
+            while (start && ini[start - 1] != '\n')
+                start--;
+            replacement = crlf ? "learning = true\r\n" : "learning = true\n";
+        } else {
+            start = len;
+            replacement = crlf ? "\r\n[windows]\r\nlearning = true\r\n"
+                               : "\n[windows]\nlearning = true\n";
+        }
+        end = start;
+    }
+    size_t n = strlen(replacement);
+    if (out) {
+        memcpy(out, ini, start);
+        memcpy(out + start, replacement, n);
+        memcpy(out + start + n, ini + end, len - end);
+    }
+    return start + n + (len - end);
+}
+
 static char lower(char c)
 {
     return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;

@@ -16,6 +16,8 @@ static bool chinese;
 static bool updating;
 static bool busy;
 static bool uninstall;
+static bool learning;
+static bool setting_only;
 static prime_methods_t selected;
 static HFONT title_font, bold_font;
 
@@ -65,8 +67,12 @@ static void Update(HWND dlg)
     swprintf_s(text, ARRAYSIZE(text), TR("已选 %d / %d 项", "%d of %d selected"),
                selected.count, view->catalog.count);
     SetDlgItemTextW(dlg, IDC_SUMMARY, text);
-    uint64_t bytes;
-    bool ok = selected.count && SetupPreview(&selected, &bytes);
+    learning = IsDlgButtonChecked(dlg, IDC_LEARNING) == BST_CHECKED;
+    setting_only = view->tracked && learning != view->learning && !added && !removed;
+    uint64_t bytes = view->current;
+    bool ok = setting_only || (selected.count && SetupPreview(&selected, &bytes));
+    if (ok && learning != view->learning)
+        bytes = (uint64_t)((int64_t)bytes + view->learning_size_delta);
     FormatSize(current, view->current);
     if (ok)
         FormatSize(after, bytes);
@@ -80,7 +86,10 @@ static void Update(HWND dlg)
     SetDlgItemTextW(dlg, IDC_DISK_SIZE, text);
     const wchar_t *hint = TR("总大小包含程序和公共文件，共享词典只计算一次。",
                              "Includes program files. Shared dictionaries count once.");
-    if (!selected.count)
+    if (setting_only)
+        hint = TR("只更改学习设置。请在应用更改后重启使用 PRIME 的应用。",
+                  "Only the learning setting will change. Restart apps using PRIME afterward.");
+    else if (!selected.count)
         hint = TR("请至少选择一种输入法。", "Select at least one input method.");
     else if (!ok)
         hint = view->error;
@@ -109,6 +118,8 @@ static void SelectRows(HWND dlg, int command)
                            : command != IDC_NONE && (view->available[i] || installed);
         ListView_SetCheckState(list, i, checked);
     }
+    if (command == IDC_RESTORE)
+        CheckDlgButton(dlg, IDC_LEARNING, view->learning ? BST_CHECKED : BST_UNCHECKED);
     Update(dlg);
 }
 
@@ -147,6 +158,13 @@ static void InitDialog(HWND dlg)
     SetDlgItemTextW(dlg, IDC_ALL, TR("全选(&A)", "Select &all"));
     SetDlgItemTextW(dlg, IDC_NONE, TR("清空(&N)", "&None"));
     SetDlgItemTextW(dlg, IDC_RESTORE, TR("还原(&R)", "&Reset"));
+    SetDlgItemTextW(dlg, IDC_LEARNING,
+                    TR("启用输入学习和自动调频（所有用户）(&L)",
+                       "Enable &learning and automatic candidate ranking for all users"));
+    SetDlgItemTextW(dlg, IDC_PRIVACY,
+                    TR("输入编码和选词以明文保存在各用户的本机目录。关闭后保留已有记录。",
+                       "Input codes and selections are saved unencrypted in each user's local folder. "
+                       "Turning this off keeps existing records."));
     SetDlgItemTextW(dlg, IDC_REMOVE, TR("卸载 PRIME…", "Uninstall PRIME…"));
     ShowWindow(GetDlgItem(dlg, IDC_REMOVE), view->existing ? SW_SHOW : SW_HIDE);
     SetDlgItemTextW(dlg, IDOK, view->existing ? TR("应用更改", "Apply changes") : TR("安装", "Install"));
@@ -204,7 +222,7 @@ static void InitDialog(HWND dlg)
 
 static unsigned __stdcall ApplyWorker(void *param)
 {
-    int code = SetupApply(&selected, uninstall);
+    int code = SetupApply(&selected, uninstall, learning, setting_only);
     PostMessageW((HWND)param, WM_SETUP_DONE, (WPARAM)code, 0);
     return 0;
 }
@@ -222,7 +240,8 @@ static void Apply(HWND dlg, bool remove)
     }
     uninstall = remove;
     busy = true;
-    const int controls[] = { IDC_METHODS, IDC_ALL, IDC_NONE, IDC_RESTORE, IDC_REMOVE, IDOK, IDCANCEL };
+    const int controls[] = { IDC_METHODS, IDC_ALL, IDC_NONE, IDC_RESTORE, IDC_LEARNING,
+                             IDC_REMOVE, IDOK, IDCANCEL };
     for (size_t i = 0; i < ARRAYSIZE(controls); i++)
         EnableWindow(GetDlgItem(dlg, controls[i]), FALSE);
     SetDlgItemTextW(dlg, IDC_DISK_SIZE, remove ? TR("正在卸载…", "Uninstalling…")
@@ -256,6 +275,9 @@ static INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (busy)
             return TRUE;
         switch (LOWORD(wp)) {
+        case IDC_LEARNING:
+            Update(dlg);
+            return TRUE;
         case IDC_NONE:
         case IDC_ALL:
         case IDC_RESTORE:
@@ -264,7 +286,7 @@ static INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         case IDOK:
         case IDC_REMOVE:
             if (IsWindowEnabled(GetDlgItem(dlg, LOWORD(wp))) &&
-                (LOWORD(wp) == IDOK ? selected.count != 0 : view->existing))
+                (LOWORD(wp) == IDOK ? (setting_only || selected.count != 0) : view->existing))
                 Apply(dlg, LOWORD(wp) == IDC_REMOVE);
             return TRUE;
         case IDCANCEL:
@@ -282,6 +304,8 @@ static INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (!wp) {
             const wchar_t *message = uninstall
                 ? TR("PRIME 已卸载。个人词典已保留。", "PRIME removed. User dictionaries were kept.")
+                : setting_only ? TR("学习设置已保存。请重启正在使用 PRIME 的应用。",
+                                    "Learning setting saved. Restart apps using PRIME.")
                 : TR("安装完成。请重启正在使用输入法的应用，按 Win+空格 切换输入法。",
                      "Setup complete. Restart apps using PRIME and press Win+Space to switch keyboards.");
             wchar_t result[2600];

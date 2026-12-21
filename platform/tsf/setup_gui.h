@@ -16,6 +16,8 @@
 #define IDC_PROGRESS 111
 #define IDC_LOCATION 112
 #define IDC_RESTORE 113
+#define IDC_LEARNING 114
+#define IDC_PRIVACY 115
 
 #ifndef RC_INVOKED
 #include "win32_setup.h"
@@ -26,6 +28,9 @@ typedef struct {
     const wchar_t *arch;
     bool existing;
     bool in_place;
+    bool tracked;
+    bool learning;
+    int learning_size_delta;
     prime_methods_t catalog;
     prime_methods_t installed;
     uint64_t current;
@@ -39,6 +44,6 @@ typedef struct {
 
 int SetupDialog(const SetupView *view);
 bool SetupPreview(const prime_methods_t *selection, uint64_t *bytes);
-int SetupApply(const prime_methods_t *selection, bool uninstall);
+int SetupApply(const prime_methods_t *selection, bool uninstall, bool learning, bool setting_only);
 #endif
 #endif

@@ -371,13 +371,25 @@ static bool WriteAtomic(const wchar_t *path, const char *buf, size_t n, bool rep
     if (f == INVALID_HANDLE_VALUE)
         return Fail(L"cannot write %s: %s", path, ErrorText(GetLastError()));
     DWORD written;
-    bool ok = WriteFile(f, buf, (DWORD)n, &written, NULL) && written == n;
+    DWORD error = WriteFile(f, buf, (DWORD)n, &written, NULL) ? ERROR_SUCCESS : GetLastError();
     CloseHandle(f);
+    if (!error && written != n)
+        error = ERROR_WRITE_FAULT;
     DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
-    if (ok && MoveFileExW(temp, path, flags))
-        return true;
+    if (!error) {
+        /* A reader can briefly deny replacement between consecutive writes.
+         * Retry the rename only. Never truncate or delete the original. */
+        for (unsigned attempt = 0;; attempt++) {
+            if (MoveFileExW(temp, path, flags))
+                return true;
+            error = GetLastError();
+            if (attempt == 4 || (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED))
+                break;
+            Sleep(10u << attempt);
+        }
+    }
     DeleteFileW(temp);
-    return Fail(L"cannot write %s", path);
+    return Fail(L"cannot write %s: %s", path, ErrorText(error));
 }
 
 static bool WriteManifest(void)
@@ -732,6 +744,53 @@ static bool ReadMethod(const char *id, bool installed, char rel[REL_CAP],
     return true;
 }
 
+/* Preview the installed settings when available, otherwise the package. */
+static bool ReadLearning(void)
+{
+    wchar_t path[PATH_CAP];
+    if (!TargetPath("prime.ini", path))
+        return false;
+    if ((Find(&g_owned, "prime.ini") < 0 || !IsFile(path)) && !PackageFile("prime.ini", path))
+        return Fail(L"missing prime.ini");
+    char *data;
+    size_t len;
+    if (!ReadAll(path, &data, &len))
+        return false;
+    size_t after = prime_setup_learning(data, len, &g_view.learning, true, NULL);
+    if (g_view.learning)
+        after = prime_setup_learning(data, len, &g_view.learning, false, NULL);
+    g_view.learning_size_delta = (int)after - (int)len;
+    HeapFree(GetProcessHeap(), 0, data);
+    return true;
+}
+
+/* Read again at apply time to preserve unrelated edits made with the dialog open.
+ * Only a manifest-owned file may be replaced, never the source package. */
+static bool SetLearning(bool enable)
+{
+    wchar_t path[PATH_CAP];
+    if (Find(&g_owned, "prime.ini") < 0)
+        return Fail(L"No installed prime.ini in %s.", g_target);
+    char *data;
+    size_t len;
+    if (!TargetPath("prime.ini", path) || !ReadAll(path, &data, &len))
+        return false;
+    char *buf = HeapAlloc(GetProcessHeap(), 0, len + PRIME_LEARNING_EXTRA);
+    if (!buf) {
+        HeapFree(GetProcessHeap(), 0, data);
+        return Fail(L"Not enough memory to update prime.ini.");
+    }
+    bool current;
+    size_t n = prime_setup_learning(data, len, &current, enable, buf);
+    bool ok = n < (1 << 20) ? (current == enable || WriteAtomic(path, buf, n, true))
+                             : Fail(L"Updated prime.ini is too large.");
+    HeapFree(GetProcessHeap(), 0, buf);
+    HeapFree(GetProcessHeap(), 0, data);
+    if (ok)
+        Print(L"Learning for all users: %s. Restart apps using PRIME.", enable ? L"on" : L"off");
+    return ok;
+}
+
 static bool PlanMethods(const prime_methods_t *methods, bool removing)
 {
     for (int i = 0; i < methods->count; i++) {
@@ -861,7 +920,7 @@ static bool PrepareInstall(const prime_methods_t *methods, bool removing,
     return true;
 }
 
-static int Install(const prime_methods_t *methods, bool removing)
+static int Install(const prime_methods_t *methods, bool removing, int learning)
 {
     prime_setup_plan_t plan;
     wchar_t path[PATH_CAP];
@@ -892,7 +951,7 @@ static int Install(const prime_methods_t *methods, bool removing)
                 return 1;
         }
     }
-    if (!WriteSelection(methods))
+    if ((learning >= 0 && !SetLearning(learning != 0)) || !WriteSelection(methods))
         return 1;
     for (int i = 0; i < g_install.count; i++) {
         const char *rel = g_install.rel[i];
@@ -989,21 +1048,23 @@ bool SetupPreview(const prime_methods_t *selection, uint64_t *bytes)
 }
 
 static WIN32_FILE_ATTRIBUTE_DATA g_before;
-static bool g_tracked;
 
-int SetupApply(const prime_methods_t *selection, bool uninstall)
+int SetupApply(const prime_methods_t *selection, bool uninstall, bool learning, bool setting_only)
 {
     g_view.error[0] = g_view.warning[0] = 0;
     /* Do not apply an obsolete selection after another setup changed the target. */
     WIN32_FILE_ATTRIBUTE_DATA now;
     if (!CheckOrdinary(g_target) || !CheckOrdinary(g_manifest) ||
-        g_tracked != IsFile(g_manifest) ||
-        (g_tracked && (!GetFileAttributesExW(g_manifest, GetFileExInfoStandard, &now) ||
-                       CompareFileTime(&now.ftLastWriteTime, &g_before.ftLastWriteTime)))) {
+        g_view.tracked != IsFile(g_manifest) ||
+        (g_view.tracked && (!GetFileAttributesExW(g_manifest, GetFileExInfoStandard, &now) ||
+                            CompareFileTime(&now.ftLastWriteTime, &g_before.ftLastWriteTime)))) {
         Fail(L"The installation changed. Reopen PRIME Setup.");
         return 1;
     }
-    int result = uninstall ? Uninstall() : Install(selection, g_view.in_place);
+    if (!uninstall && setting_only)
+        return SetLearning(learning) ? 0 : 1;
+    int change = learning == g_view.learning ? -1 : (int)learning;
+    int result = uninstall ? Uninstall() : Install(selection, g_view.in_place, change);
     g_view.restart = g_in_use != 0;
     return result;
 }
@@ -1012,7 +1073,7 @@ static int ShowSetup(bool tracked)
 {
     g_view.target = g_target;
     g_view.arch = ArchName(g_arch);
-    g_tracked = tracked;
+    g_view.tracked = tracked;
     if (tracked && !GetFileAttributesExW(g_manifest, GetFileExInfoStandard, &g_before)) {
         Fail(L"cannot inspect %s", g_manifest);
         return 1;
@@ -1021,7 +1082,7 @@ static int ShowSetup(bool tracked)
     prime_setup_plan(g_arch, &plan);
     g_view.existing = tracked || Find(&g_owned, plan.dll) >= 0;
     g_view.in_place = tracked && !lstrcmpiW(g_package, g_target);
-    if (g_view.existing && !InstalledMethods(&g_view.installed))
+    if (!ReadLearning() || (g_view.existing && !InstalledMethods(&g_view.installed)))
         return 1;
     prime_methods_t package = { 0 };
     if (!Inventory(g_view.in_place ? &g_owned : &g_data, &package) ||
@@ -1064,6 +1125,8 @@ static void Usage(void)
           L"%%ProgramFiles%%\\PRIME)\r\n"
           L"  PrimeSetup install --methods=pinyin,japanese [directory]   select exactly\r\n"
           L"  PrimeSetup install --add=wubi86 [directory]                add methods\r\n"
+          L"  PrimeSetup --learning=on|off [directory]   change learning for all users\r\n"
+          L"  Also accepted with install. Input codes and selections are stored unencrypted.\r\n"
           L"  PrimeSetup list [directory]                show installed method IDs\r\n"
           L"  PrimeSetup uninstall --methods=pinyin [directory]          remove methods\r\n"
           L"  PrimeSetup uninstall [directory]           remove PRIME\r\n\r\n"
@@ -1098,6 +1161,7 @@ static void PauseIfOwnConsole(void)
 static int Run(int argc, wchar_t **argv)
 {
     bool uninstall = false, list = false, add = false;
+    int learning = -1; /* leave the package or existing setting intact */
     prime_methods_t requested = { 0 };
     const wchar_t *target = g_gui && argc == 3 ? argv[2] : NULL;
     for (int i = 1; !g_gui && i < argc; i++) {
@@ -1115,6 +1179,15 @@ static int Run(int argc, wchar_t **argv)
         }
         if (i == 1 && lstrcmpiW(a, L"list") == 0) {
             list = true;
+            continue;
+        }
+        if (!_wcsnicmp(a, L"--learning=", 11)) {
+            if (list || uninstall || learning >= 0 ||
+                (lstrcmpiW(a + 11, L"on") && lstrcmpiW(a + 11, L"off"))) {
+                Usage();
+                return 2;
+            }
+            learning = !lstrcmpiW(a + 11, L"on");
             continue;
         }
         if (!_wcsnicmp(a, L"--methods=", 10) || !_wcsnicmp(a, L"--add=", 6)) {
@@ -1146,7 +1219,8 @@ static int Run(int argc, wchar_t **argv)
     FindRegsvr(wow_process);
 
     bool have_package = FindPackage();
-    if (g_gui && !target && have_package) {
+    bool setting_only = learning >= 0 && !requested.count && lstrcmpiW(argv[1], L"install");
+    if ((g_gui || setting_only) && !target && have_package) {
         wchar_t local[PATH_CAP];
         if (Join(local, g_package, PRIME_SETUP_MANIFEST) && IsFile(local))
             target = g_package;
@@ -1179,6 +1253,9 @@ static int Run(int argc, wchar_t **argv)
     if (!Join(g_manifest, g_target, PRIME_SETUP_MANIFEST) || !CheckOrdinary(g_target) ||
         !CheckOrdinary(g_manifest))
         return 1;
+
+    if (setting_only)
+        return ReadManifest() && SetLearning(learning != 0) ? 0 : 1;
 
     /* The package is needed to install, and to recognise earlier installs. */
     if (!have_package && !uninstall && !list) {
@@ -1241,7 +1318,7 @@ static int Run(int argc, wchar_t **argv)
             Fail(L"upgrading a legacy installation requires the full package");
             return 1;
         }
-        return Install(&keep, !legacy);
+        return Install(&keep, !legacy, -1);
     }
     if (add) {
         for (int i = 0; i < requested.count; i++) {
@@ -1256,7 +1333,7 @@ static int Run(int argc, wchar_t **argv)
     } else if ((!tracked || !methods.count) && !Inventory(&g_data, &methods)) {
         return 1;
     }
-    return Install(&methods, false);
+    return Install(&methods, false, learning);
 }
 
 int wmain(int argc, wchar_t **argv)

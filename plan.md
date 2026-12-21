@@ -264,6 +264,7 @@ SDL3 提供显示、键盘、鼠标，可直接映射真实的半角/全角、�
 
 - `DllRegisterServer` 注册 COM 类（Apartment），每种语言一个 profile（zh-CN、zh-TW、zh-HK、ja-JP、ko-KR），共用一个 CLSID。分类为 `GUID_TFCAT_TIP_KEYBOARD`、`TIPCAP_IMMERSIVESUPPORT`、`TIPCAP_SYSTRAYSUPPORT`、`TIPCAP_INPUTMODECOMPARTMENT`、`TIPCAP_UIELEMENTENABLED`、`DISPLAYATTRIBUTEPROVIDER`。
 - 安装程序 `PrimeSetup.exe`（C + Win32）不依赖 PowerShell：Windows 7 的 PowerShell 2.0 太旧，WinPE 默认没有。安装包与安装目录布局相同（x64 在顶层，x86、ARM64 在 `x86\`、`arm64\`），文件放在 `%ProgramFiles%\PRIME`，用 regsvr32 注册本机架构和 x86 的 DLL。没有变化的文件跳过；正在使用的文件先改名为 `*.old` 再复制，旧文件在重启时删除。
+- PrimeSetup 的“启用输入学习和自动调频”控制本安装所有账户的 `[windows] learning`，用户词典仍按账户隔离。单改开关或执行 `PrimeSetup --learning=on|off [目录]` 时只原子替换清单内的 `prime.ini`，不重新安装或注册。`install` 也可带同一参数，未指定时升级保留配置。关闭不删除记录，重启使用 PRIME 的应用后生效。
 - 原生 Win32 安装窗口与命令行共用文件预检、安装与卸载。预检从 `methods/<id>.ini` 的 `[method]` 读取 `name` 作为显示名称，缺失或无效时显示 ID。仅安装目录中存在的方法从该目录读取名称，仍标为不可用。单独打开控制台且输入输出未重定向时，无参数启动打开窗口；终端中可用 `PrimeSetup --gui [目录]`。安装目录内的副本默认管理本目录。首次打开默认勾选可用方法，已有安装预选原有方法。取消勾选表示移除，清空选择不执行卸载，完全卸载需单独确认。
 - 空间预览按计划中唯一文件的逻辑长度求和，包括实际保留的 `prime.ini`、本机和适用的 x86 程序、公共数据、`installed.ini` 与清单。单项大小包括方法配置与词典。文件系统分配单元、重启前保留的旧文件和安装过程的临时空间不计入。
 - 选择性安装以方法 ID 为单位。`install --methods=...` 指定完整集合，`install --add=...` 取并集，`uninstall --methods=...` 取差集，移除最后一个方法时完全卸载。`list` 列出已装方法。无参数新装包括所有方法，升级保留选择和原有 `prime.ini`。安装前按 `methods/<id>.ini` 解析词典依赖，韩文无需词典，多个方法引用同一词典时只保留一份。
