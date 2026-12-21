@@ -560,16 +560,6 @@ bool TextService::FocusContext(Ref<ITfContext> &out)
            SUCCEEDED(dm->GetTop(out.put())) && out;
 }
 
-STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr *, ITfDocumentMgr *)
-{
-    /* Commit what is shown into the document that loses the focus, as the
-     * LVGL front end does when its target changes. */
-    FinishComposition(true);
-    SaveUsers(engine_);
-    EndCandidates();
-    return S_OK;
-}
-
 STDMETHODIMP TextService::OnSetThreadFocus()
 {
     thread_blurred_ = false;

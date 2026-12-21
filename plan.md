@@ -236,7 +236,7 @@ SDL3 提供显示、键盘、鼠标，可直接映射真实的半角/全角、�
 **组字与候选窗**
 
 - 文本修改都在 edit session 中进行，`COMMIT` 时 peek → 插入成功后 consume。preedit 内嵌显示，三种文节状态各对应一种显示属性。Core 用 UTF-8 字节偏移，TSF 用 UTF-16，转换只在前端边界进行。
-- 焦点离开、切换 profile 或停用时按显示的内容提交；组字立即脱离，由单独的 edit session 在原文档中结束。
+- 焦点转入其他编辑上下文、切换 profile 或停用时，组字立即脱离，由单独的 edit session 在原文档中按显示内容提交。组字期间文档焦点变为空时先隐藏候选，若下次异步编辑前焦点回到原上下文则继续组字，否则提交原文档中的组字。
 - 韩语 profile 把组字音节设为 interim character，否则经 CUAS 的 IMM 程序会在每次更新后结束组字。
 - 候选窗是不抢焦点的 popup（`WS_EX_NOACTIVATE`），GDI 双缓冲，按显示器 DPI 缩放，位置取自 `GetTextExt`。字体用系统 UI 字体，缺字由字体链接处理。
 - [UILess](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview) 使用 `ITfUIElementMgr` 协商显示。普通线程和 `UIELEMENTENABLEDONLY` 线程都先调用 `BeginUIElement`。宿主接管时隐藏候选窗，以 `UpdateUIElement` 通知变化，首次通知包含全部字段。宿主可随时用 `Show` 切换。仅 UIElement 线程不添加语言栏按钮，不打开方法菜单，也不回退到未经协商的候选窗。

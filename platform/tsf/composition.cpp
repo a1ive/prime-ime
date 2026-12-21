@@ -66,6 +66,7 @@ public:
     FinishSession *next = nullptr;
     bool closing = false;
     bool done = false;
+    bool focus_pending = false;
 
     bool queued = false;
     void ReleaseComposition()
@@ -325,6 +326,33 @@ bool TextService::PrepareUser(ITfContext *pic)
     return true;
 }
 
+STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr *focus, ITfDocumentMgr *)
+{
+    if (focus && target_) {
+        Ref<ITfContext> top;
+        if (SUCCEEDED(focus->GetTop(top.put())) && target_ && target_->pic == top.get()) {
+            /* The queued edit will refresh the list at the new caret. */
+            target_->focus_pending = false;
+            return S_OK;
+        }
+    }
+    /* Excel 2007 reports document -> NULL -> same document when a key
+     * opens the cell editor. Hide the list immediately, but give the
+     * original context until the next asynchronous edit to regain focus. */
+    if (!focus && target_ && composition_ && !composition_written_) {
+        if (!target_->focus_pending) {
+            target_->focus_pending = true;
+            if (!RequestSync())
+                FinishComposition(true);
+        }
+    } else {
+        FinishComposition(true);
+    }
+    SaveUsers(engine_);
+    EndCandidates();
+    return S_OK;
+}
+
 STDMETHODIMP TextService::OnPopContext(ITfContext *pic)
 {
     if (target_ && target_->pic == pic) {
@@ -368,16 +396,18 @@ HRESULT TextService::CandidateAction(CandidateElement *source, UINT index, Candi
     return status == PRIME_OK ? S_OK : E_FAIL;
 }
 
-void TextService::RequestSync()
+bool TextService::RequestSync()
 {
-    if (!target_ || client_id_ == TF_CLIENTID_NULL || syncing_)
-        return;
+    if (!target_ || client_id_ == TF_CLIENTID_NULL || (syncing_ && !target_->focus_pending))
+        return false;
     EditSession *es = new (std::nothrow) EditSession(this, target_);
     if (!es)
-        return;
-    HRESULT hr;
-    target_->pic->RequestEditSession(client_id_, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
+        return false;
+    HRESULT result = E_FAIL;
+    DWORD timing = target_->focus_pending ? TF_ES_ASYNC : TF_ES_ASYNCDONTCARE;
+    HRESULT hr = target_->pic->RequestEditSession(client_id_, es, timing | TF_ES_READWRITE, &result);
     es->Release();
+    return SUCCEEDED(hr) && SUCCEEDED(result);
 }
 
 void TextService::Apply(uint32_t r)
@@ -513,6 +543,10 @@ HRESULT TextService::Sync(TfEditCookie ec, FinishSession *target)
 {
     if (target_ != target || !ctx_ || syncing_ || retrying_)
         return S_OK;
+    if (target->focus_pending) {
+        FinishComposition(true);
+        return S_OK;
+    }
     syncing_ = true;
     HRESULT hr = SyncDocument(ec, target->pic);
     syncing_ = false;
@@ -658,7 +692,8 @@ HRESULT TextService::SyncDocument(TfEditCookie ec, ITfContext *pic)
 
     /* 3. Host-rendered lists don't need a caret rectangle. */
     RECT rc;
-    if (cands->count && composition_ && !thread_blurred_ && !deactivate_pending_)
+    if (cands->count && composition_ && !target_->focus_pending && !thread_blurred_ &&
+        !deactivate_pending_)
         PublishCandidates(pic, *cands, CompositionRect(ec, pic, &rc) ? &rc : nullptr);
     else
         EndCandidates();

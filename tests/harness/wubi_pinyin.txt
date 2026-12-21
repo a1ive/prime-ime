@@ -11,6 +11,8 @@ wqvb2 -> 您好
 wqvb4 -> 我区别
 khlg{Space} -> 中国
 zhongguo{Space} -> 中国
+pinyin -> | pin yin | 拼音
+pinyin{Space} -> 拼音
 ni -> | ni | 你 悄 拟
 shi -> | shi | 是 椒 时
 ni2shi2 -> 悄椒

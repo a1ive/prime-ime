@@ -274,7 +274,7 @@ private:
     bool ProcessKeyDown(ITfContext *pic, WPARAM wp, LPARAM lp);
     bool ProcessKeyUp(ITfContext *pic, WPARAM wp, LPARAM lp);
     void Apply(uint32_t result);
-    void RequestSync();
+    bool RequestSync();
     bool BindTarget(ITfContext *pic);
     bool PrepareUser(ITfContext *pic);
     bool RetryFinishes(ITfContext *pic);

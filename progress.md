@@ -173,6 +173,8 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 
 ## M10：Windows TSF 前端
 
+Excel 2007 首键修复。用五笔拼音在空白单元格直接输入 `pinyin`，首键开始组字后，Excel 会短暂清空文档焦点再回到原上下文。旧版此时提交了 `p`。按 F2 先进入编辑时输入正常。修复后，焦点为空时先隐藏候选，等异步编辑时再判断是否结束组字。实机使用 x86 诊断版确认直接输入能选到「拼音」，Esc 取消后单元格无残留。打包版 x86 和 x64 的 `tsf_uiless` 回归覆盖焦点恢复、焦点持续为空和切换到其他文档，x64 经典记事本验证空格上屏「拼音」。
+
 | 部分 | 实现 |
 |---|---|
 | DLL | `platform/tsf/`：x64 约 300 KB，只导入 kernel32、user32、gdi32、advapi32、ole32、oleaut32（加 ntdll）；五个 profile：zh-CN（拼音、五笔、五笔拼音）、zh-TW（注音、倉頡）、zh-HK（粤拼、倉頡、速成）、ja-JP、ko-KR |

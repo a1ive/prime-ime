@@ -128,6 +128,13 @@ static HWND Popup()
     return w;
 }
 
+static void DrainMessages()
+{
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        DispatchMessageW(&msg);
+}
+
 static int Test(HMODULE dll, DWORD flags)
 {
     Host host;
@@ -237,6 +244,33 @@ static int Test(HMODULE dll, DWORD flags)
     host.allow = FALSE;
     CHECK(focus->OnSetThreadFocus() == S_OK && host.begins == host.ends + 1);
     CHECK(send("\x1b") && host.begins == host.ends);
+    /* Excel 2007 briefly clears document focus when the first letter
+     * opens a cell for editing. The same context then regains focus. */
+    Ref<ITfThreadMgrEventSink> docs;
+    CHECK(SUCCEEDED(service->QueryInterface(IID_ITfThreadMgrEventSink, docs.put_void())));
+    CHECK(send("P") && host.begins == host.ends + 1);
+    CHECK(docs->OnSetFocus(nullptr, doc.get()) == S_OK && host.begins == host.ends);
+    CHECK(docs->OnSetFocus(doc.get(), nullptr) == S_OK);
+    DrainMessages();
+    CHECK(host.begins == host.ends + 1);
+    CHECK(send("INYIN") && Label(host.list.get(), 0, L"拼音"));
+    CHECK(send("\x1b") && host.Text(tid, L"事时"));
+    /* Switching documents or staying unfocused must finish the old preedit. */
+    Ref<ITfDocumentMgr> other;
+    Ref<ITfContext> other_ctx;
+    CHECK(SUCCEEDED(tm->CreateDocumentMgr(other.put())));
+    CHECK(SUCCEEDED(other->CreateContext(tid, 0, nullptr, other_ctx.put(), &ec)));
+    CHECK(SUCCEEDED(other->Push(other_ctx.get())));
+    for (int i = 0; i < 2; ++i) {
+        CHECK(send("P") && docs->OnSetFocus(nullptr, doc.get()) == S_OK);
+        if (i)
+            CHECK(docs->OnSetFocus(other.get(), nullptr) == S_OK);
+        DrainMessages();
+        CHECK(docs->OnSetFocus(doc.get(), i ? other.get() : nullptr) == S_OK);
+        CHECK(host.begins == host.ends && send("SHI") && Label(host.list.get(), 0, L"是"));
+        CHECK(send("\x1b") && host.Text(tid, i ? L"事时pp" : L"事时p"));
+    }
+    other->Pop(TF_POPF_ALL);
     /* A partial selection closes the old list before opening the next one.
      * A retained interface must not be able to select into the new list. */
     CHECK(send("ZHONGGUOREN") && Label(host.list.get(), 1, L"中国"));
@@ -245,11 +279,11 @@ static int Test(HMODULE dll, DWORD flags)
     CHECK(first->SetSelection(1) == S_OK && first->Finalize() == S_OK);
     CHECK(host.begins == host.ends + 1 && Label(host.list.get(), 0, L"人"));
     CHECK(FAILED(first->Finalize()) && FAILED(first->SetSelection(0)));
-    CHECK(host.list->Finalize() == S_OK && host.Text(tid, L"事时中国人"));
+    CHECK(host.list->Finalize() == S_OK && host.Text(tid, L"事时pp中国人"));
     CHECK(select(L"{F6C738B5-C0A7-4A12-B077-02A83E626A64}"));
     CHECK(send("NIHONGO ") && Label(host.list.get(), 0, L"日本語"));
     CHECK(host.list->SetSelection(1) == S_OK && host.list->Finalize() == S_OK);
-    CHECK(host.Text(tid, L"事时中国人ニホンゴ"));
+    CHECK(host.Text(tid, L"事时pp中国人ニホンゴ"));
     CHECK(send("NIHONGO "));
     host.deactivate = service.get();
     CHECK(send(" ") && host.valid && host.begins == host.ends && !Popup());
