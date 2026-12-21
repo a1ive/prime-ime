@@ -24,7 +24,7 @@ A small, portable, fully offline input method engine for Chinese, Japanese and K
 - Japanese conversion follows Mozc: a Viterbi decoder over the Mozc dictionary with part-of-speech connection costs and Mozc's segment boundary rules. On 308 sentences of Mozc's own evaluation set, the full dictionary gets 280 right (the unquantized reference gets 281). For slow firmware, a *lite* dictionary (38 MiB instead of 67 MiB) can replace it: list `japanese-lite` in place of `japanese` in `prime.ini`.
 - Pinyin converts 97 of the 98 sentences of `tests/harness/pinyin_eval.txt`.
 - New table-based (shape) or phonetic methods are a `methods/<id>.ini` file and a dictionary build rule; no C code.
-- Optional learning: candidates you pick are ranked first next time (off by default, because it writes to the ESP).
+- Optional learning ranks candidates by frequency and recency. It is off by default because it writes to the ESP.
 
 **UEFI**
 
@@ -124,7 +124,9 @@ The following settings are under `[mixed]` in [wubi_pinyin.ini](methods/mixed/wu
 
 Each label accepts up to 15 UTF-8 bytes, for example `五笔`, `拼音` and `已学`. Omit a label or leave it empty to hide that source label. Reverse codes and Wubi completion hints remain available independently.
 
-Learning is off by default. Enable `learning = true` in `prime.ini` under `[windows]` for TSF or `[ime]` for UEFI and SDL. Mixed input uses a separate `wubi_pinyin.dict` user file. Private input ignores learned preferences.
+Learning is off by default. Repeated choices for the same input carry more weight than one recent correction. Ties favor the latest choice, and the frequency bonus declines as you choose other words. Wubi learns only exact matches with multiple candidates. Mixed input reinforces learned first choices but skips ordinary defaults so they do not vote on Smart ordering. Learning does not change sentence decoding.
+
+Enable `learning = true` in `prime.ini` under `[windows]` for TSF or `[ime]` for UEFI and SDL. Mixed input uses a separate `wubi_pinyin.dict` user file. Private input ignores learned preferences.
 
 #### Notepad display settings
 

@@ -117,14 +117,15 @@ static uint32_t publish(prime_context_t *c, jp_frame_t *f)
     return DONE;
 }
 
-/* Learn the segments of a converted frame the user picked. */
+/* Count the confirmed focus and explicit choices, not untouched neighbours. */
 static void learn_segments(prime_context_t *c, const jp_frame_t *f)
 {
     for (unsigned i = 0; i < f->count; ++i) {
         const jp_segment_t *s = &f->segments[i];
         char key[PRIME_USER_MAX_KEY];
         size_t klen;
-        if (s->chosen && (klen = jp_reading_utf8(f, s->begin, s->end, key, sizeof(key))))
+        if ((s->chosen || i == f->focus) &&
+            (klen = jp_reading_utf8(f, s->begin, s->end, key, sizeof(key))))
             prime_ctx_learn(c, key, klen, f->text.data + s->word.offset, s->word.size, NULL, 0);
     }
 }

@@ -102,6 +102,14 @@ jiqiren -> | ji qi ren | 极其人 机器人 极其 机器
 # Longer input: the learned phrase leads the words of its length (the
 # sentence itself is still the best path through the dictionary).
 jiqirenmen -> | ji qi ren men | 机器人们 极其人 机器人 极其
+# A single correction loses to repeated confirmations. A tie favours recency.
+shi1shi{Space}shi2 -> 事事是
+shi -> | shi | 事 是 时
+shi2shi2 -> 是是
+shi -> | shi | 是 事 时
+@forget
+shi1shi1shi3 -> 是是事
+shi -> | shi | 是 事 时
 @forget
 shi -> | shi | 是 时 事
 jiqiren -> | ji qi ren | 机器人 机器 极其

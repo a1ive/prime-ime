@@ -47,6 +47,8 @@ kyouhawatashihagenkidesu{Space}{Right}{F7}{Enter} -> 今日はワタシハ元気
 kisha{Space}3{Enter} -> 汽車
 kisha{Space} -> | 汽車 | 汽車 記者 貴社
 kisha{Space}{Enter} -> 汽車
+kisha{Space}2{Enter} -> 記者
+kisha{Space} -> | 汽車 | 汽車 記者 貴社
 # Learning is per segment reading: きしゃが is another bunsetsu.
 kishaga{Space} -> | 記者が
 @forget

@@ -5,8 +5,8 @@
  * Each method has one, shared by all contexts of the engine: entries map an
  * engine-defined key (table: the code; phonetic: the input letters;
  * Japanese: the reading) to the text the user chose, with a use count and
- * the per-dictionary clock at the last use. Lookups list the texts of a key
- * most recent first; engines move them to the front of their candidates.
+ * the per-dictionary clock at the last use. Lookups rank texts by frequency
+ * and recency within a key; engines move them to the front of their candidates.
  *
  * It is saved to user/<id>.dict through host.write_file, which replaces the
  * file through a temporary copy (user/<id>.dict.tmp). Saves are throttled
@@ -298,24 +298,53 @@ bool prime_user_learn(prime_engine_t *e, prime_user_dict_t *u, const char *key, 
     return true;
 }
 
-/* Insert a hit keeping out[] sorted by tick, most recent first. */
-static void add_hit(prime_user_hit_t *out, uint32_t *n, uint32_t max, const prime_user_entry_t *x)
+/* Approximate 8 * log2(uses) by linear interpolation between powers
+ * of two. Cap the influence of large (including legacy) counts, not the
+ * stored count. Lose one doubling per 64 subsequent learning events and
+ * give the last few picks a small bonus. No wall clock or floating point. */
+static uint32_t user_score(uint32_t uses, uint32_t age)
 {
+    if (uses > 64)
+        uses = 64;
+    uint32_t base = 1, score = 0;
+    while (base * 2 <= uses) {
+        base *= 2;
+        score += 8;
+    }
+    score += (uses - base) * 8 / base;
+    if (age < 3)
+        score += 4u >> age;
+    return score > age / 8 ? score - age / 8 : 0;
+}
+
+/* Keep full input ahead of shorter prefixes even when the hit list fills. */
+static bool outranks(const prime_user_hit_t *a, const prime_user_hit_t *b)
+{
+    if (a->key_len != b->key_len)
+        return a->key_len > b->key_len;
+    if (a->score != b->score)
+        return a->score > b->score;
+    return a->tick > b->tick;
+}
+
+static void add_hit(prime_user_hit_t *out, uint32_t *n, uint32_t max,
+                    const prime_user_entry_t *x, uint32_t age)
+{
+    prime_user_hit_t hit = { entry_text(x), x->text_len, x->key_len, x->tick,
+                             user_score(x->uses, age) };
     uint32_t pos = *n;
-    if (pos == max && out[pos - 1].tick >= x->tick)
-        return;
-    if (pos < max)
-        (*n)++;
-    else
+    if (pos == max) {
+        if (!outranks(&hit, &out[pos - 1]))
+            return;
         pos--;
-    while (pos > 0 && out[pos - 1].tick < x->tick) {
+    } else {
+        (*n)++;
+    }
+    while (pos && outranks(&hit, &out[pos - 1])) {
         out[pos] = out[pos - 1];
         pos--;
     }
-    out[pos].text = entry_text(x);
-    out[pos].text_len = x->text_len;
-    out[pos].key_len = x->key_len;
-    out[pos].tick = x->tick;
+    out[pos] = hit;
 }
 
 static const prime_user_dict_t *active_user(const prime_context_t *c)
@@ -336,7 +365,7 @@ uint32_t prime_ctx_user_lookup(const prime_context_t *c, const char *key, size_t
     for (uint32_t i = 0; i < u->count; i++) {
         const prime_user_entry_t *x = u->v[i];
         if (x->key_len == klen && memcmp(entry_key(x), key, klen) == 0)
-            add_hit(out, &n, max, x);
+            add_hit(out, &n, max, x, u->clock - x->tick);
     }
     return n;
 }
@@ -351,7 +380,7 @@ uint32_t prime_ctx_user_prefixes(const prime_context_t *c, const char *s, size_t
     for (uint32_t i = 0; i < u->count; i++) {
         const prime_user_entry_t *x = u->v[i];
         if (x->key_len <= len && memcmp(entry_key(x), s, x->key_len) == 0)
-            add_hit(out, &n, max, x);
+            add_hit(out, &n, max, x, u->clock - x->tick);
     }
     return n;
 }

@@ -89,33 +89,36 @@ def test(exe, dll, root):
         assert path.read_bytes() == old
         assert a("SHI1")[1].endswith("事")
         assert b("SHI2")[1].endswith("是")
-        assert a("SHI1")[1].endswith("是")  # reload at the next composition
-        assert entries(path) == (3, {("shi", "事"): (2, 2), ("shi", "是"): (3, 1)})
+        assert a("SHI1")[1].endswith("事")  # frequency beats a single correction
+        assert entries(path) == (5, {("shi", "事"): (5, 4), ("shi", "是"): (4, 1)})
         # Deny replacement, then retry without double counting.
         old = path.read_bytes()
         with path.open("rb"):
-            assert a("SHI2")[1].endswith("事")
+            assert a("SHI2")[1].endswith("是")
             assert path.read_bytes() == old
-        a("SHI1")
-        assert entries(path) == (4, {("shi", "事"): (4, 3), ("shi", "是"): (3, 1)})
+        a(":blur")
+        a(":focus")
+        assert entries(path) == (6, {("shi", "事"): (5, 4), ("shi", "是"): (6, 2)})
         # Both writers lose the file lock, then retry in parallel.
         a("SHI")
         b("SHI")
         with (users / "pinyin.dict.lock").open("rb"):
             assert a("2")[1].endswith("是")
             assert b("2")[1].endswith("是")
-            assert entries(path)[0] == 4
+            assert entries(path)[0] == 6
         with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(lambda send: send("SHI1"), (a, b)))
-        a("SHI1")
-        b("SHI1")
-        assert entries(path) == (6, {("shi", "事"): (4, 3), ("shi", "是"): (6, 3)})
+            list(pool.map(lambda send: send(":blur"), (a, b)))
+        for send in (a, b):
+            send(":blur")  # retry a contended lock without another selection
+            send(":focus")
+        assert entries(path) == (8, {("shi", "事"): (5, 4), ("shi", "是"): (8, 4)})
+        assert b("SHI1")[1].endswith("是")  # ties favour the latest across processes
         path.unlink()
         assert b("SHI3")[1].endswith("事")
         assert entries(path) == (1, {("shi", "事"): (1, 1)})
         path.unlink()
         assert b("SHI1")[1].endswith("是")
-    assert not path.exists()
+    assert entries(path) == (1, {("shi", "是"): (1, 1)})
     path.write_bytes(b"damaged")
     with host() as send:
         send("SHI3")
@@ -133,7 +136,8 @@ def test(exe, dll, root):
         with host() as send:
             assert send(code + "1")[1] == picked
             assert send(code + "1", 61)[1] == picked + "是"
-        assert entries(users / (method + ".dict")) == (1, {(code.lower(), picked): (1, 1)})
+        assert entries(users / (method + ".dict")) == (
+            3, {(code.lower(), "是"): (1, 1), (code.lower(), picked): (3, 2)})
     assert path.read_bytes() == b"damaged"
 
     # An exact mixed pick survives a process restart without touching the
@@ -147,7 +151,7 @@ def test(exe, dll, root):
         with host() as send:
             assert send("NI1")[1] == "悄"
             assert send("NI1", 61)[1] == "悄你"
-        assert entries(users / "wubi_pinyin.dict") == (1, {("ni", "悄"): (1, 1)})
+        assert entries(users / "wubi_pinyin.dict") == (2, {("ni", "悄"): (2, 2)})
         with host() as send:
             assert send("SHI2WO2")[1] == "椒伙"
         with host() as send:

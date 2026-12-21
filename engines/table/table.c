@@ -232,7 +232,7 @@ static bool complete_cb(void *user, uint32_t key, uint32_t key_node, uint32_t de
     return true;
 }
 
-/* Learned texts of the code first, the most recent in front. Only exact
+/* Learned texts of the code first, in user score order. Only exact
  * matches move: learning reorders the table, it adds nothing to it. */
 static void promote_learned(prime_context_t *c, uint32_t exact)
 {
@@ -330,9 +330,10 @@ static uint32_t clear(prime_context_t *c)
 static uint32_t commit_candidate(prime_context_t *c, uint32_t index)
 {
     const prime_cand_t *k = &c->cands[index];
-    /* Learn a pick over the first candidate of the code (not completions,
-     * which are shortcuts to another code). */
-    if (index > 0 && k->node == PRIME_DICT_NODE_NONE)
+    /* Only ambiguous exact matches need ranking. Ignore completions and
+     * unambiguous codes (including automatic commits). */
+    if (k->node == PRIME_DICT_NODE_NONE && c->cand_count > 1 &&
+        c->cands[1].node == PRIME_DICT_NODE_NONE)
         prime_ctx_learn(c, T(c)->input, T(c)->input_len, k->text, k->text_len, NULL, 0);
     prime_ctx_commit_append(c, k->text, k->text_len);
     return clear(c);

@@ -81,10 +81,15 @@ ni -> | ni | 你 悄
 wqvb2 -> 您好
 wqvb -> | wqvb | 您好 你好
 wqvb{Space} -> 您好
+wqvb2 -> 你好
+wqvb -> | wqvb | 您好 你好
 wqv4 -> 你好
 wqv{Space} -> 我去
 @forget
 wqvb{Space} -> 你好
+# Ordinary defaults do not vote on other codes.
+ni1shi1wo1 -> 你是我
+jd -> | jd | 晨 觉得
 # Use distinct corrections, never let a single repeated code set the bias.
 ni2shi2 -> 悄椒
 hao -> | hao | 好 虚

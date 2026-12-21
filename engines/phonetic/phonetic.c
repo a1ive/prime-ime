@@ -778,8 +778,9 @@ static void add_unique(prime_context_t *c, const char *text, uint32_t len, uint3
 
 /*
  * Learned words and phrases that start the remaining input and end where a
- * syllable of the graph starts (or at the end of the input), most recent
- * first. Returns their number; ends[i] is the input position each covers.
+ * syllable of the graph starts (or at the end of the input), highest user
+ * score first within each length. Returns their number; ends[i] is the
+ * input position each covers.
  */
 static uint32_t learned_words(prime_context_t *c, uint32_t first, uint32_t *ends)
 {
@@ -1021,9 +1022,14 @@ static uint32_t ph_select(prime_context_t *c, uint32_t index)
     uint32_t end = k->node;
     if (end <= s->consumed || end > s->len || s->nundo >= PH_MAX_INPUT)
         return 0;
-    /* Learn a pick over the first candidate, and a phrase made of several
-     * picks. Recorded now, applied only if the call succeeds. */
-    if (index > 0 && (!s->mixed || s->mixed->source[index] != MIX_PREDICT))
+    /* Count confirmations too. A mixed default must not create a Smart
+     * preference vote. Only reinforce an already learned first choice. */
+    bool learn = k->text != s->sentence.data || s->sentence_quality != MIX_RAW;
+    if (s->mixed) {
+        uint8_t source = s->mixed->source[index];
+        learn = source == MIX_USER || (index && source != MIX_PREDICT && source != MIX_LITERAL);
+    }
+    if (learn)
         learn_input(c, s->consumed, end, k->text, k->text_len, NULL, 0);
     if (end == s->len && s->nundo > 0)
         learn_input(c, 0, end, s->selected.data, s->selected.len, k->text, k->text_len);
@@ -1156,6 +1162,7 @@ static void extend_code(prime_context_t *c, char ch)
     const mixed_opts_t *o = &opts(c)->mixed;
     const char *text = NULL;
     uint32_t len = 0, index = c->highlight;
+    bool learned = false;
     if (s->mixed && o->smart_overflow && !s->consumed && s->len == 4 &&
         o->max_length == 4 && s->graph_type >= PH_ABBREV && index < c->cand_count &&
         prime_dict_label(&c->method->table_file->dict, (unsigned char)ch)) {
@@ -1163,9 +1170,11 @@ static void extend_code(prime_context_t *c, char ch)
         len = k->text_len;
         if (s->mixed->source[index] == MIX_EXACT)
             text = k->text;
-        else if (s->mixed->source[index] == MIX_USER && k->node == s->len)
+        else if (s->mixed->source[index] == MIX_USER && k->node == s->len) {
+            learned = true;
             text = prime_mixed_table_hit(&c->method->table_file->dict, s->input, s->len,
                                          k->text, len);
+        }
     }
     if (!append(s, ch, false))
         return;
@@ -1175,7 +1184,7 @@ static void extend_code(prime_context_t *c, char ch)
         return;
     if (!prime_ctx_commit_append(c, text, len))
         return;
-    if (index)
+    if (index || learned)
         learn_input(c, 0, 4, text, len, NULL, 0);
     ph_reset(c);
     append(s, ch, false);

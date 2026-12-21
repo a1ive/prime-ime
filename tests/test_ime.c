@@ -2051,8 +2051,9 @@ static void test_shared_user(const prime_host_t *host, const prime_keymap_t *km,
     CHECK(!prime_engine_user_dirty(a) && !prime_engine_user_dirty(b));
     CHECK(b->methods[0]->user.clock == 3 && b->methods[0]->user.v[0]->uses == 2);
     run(y, km, "a");
-    CHECK_STR(page(y), "工 戈 式~a");
-    CHECK_STR(run(y, km, "a2"), "戈");
+    /* Two independent picks beat a single, more recent correction. */
+    CHECK_STR(page(y), "戈 工 式~a");
+    CHECK_STR(run(y, km, "a1"), "戈");
     CHECK(prime_engine_merge_user(b, 0, NULL, 0, &two, &n2) == PRIME_OK && !two);
     CHECK(!prime_engine_user_dirty(b) && !b->methods[0]->user.count);
     CHECK(prime_engine_clear_user(a, 0) == PRIME_OK);
@@ -2094,8 +2095,7 @@ void test_learning(void)
     prime_context_set_enabled(ctx, true, NULL);
     prime_context_set_enabled(other, true, NULL);
 
-    /* Table: a pick over the first candidate of a code moves it to the
-     * front, the most recent first; completions are not learned. */
+    /* Ties favour the latest choice. Completions are not learned. */
     run(ctx, &km, "a");
     CHECK_STR(page(ctx), "工 戈 式~a");
     CHECK_STR(run(ctx, &km, "a2"), "戈");
@@ -2212,6 +2212,18 @@ void test_learning(void)
     prime_context_set_method(ctx, 1);
     run(ctx, &km, "xian");
     CHECK_STR(page(ctx), "西安 先 西");
+    /* Cap even extreme legacy counts. After enough unrelated selections a
+     * new choice wins. Long keys survive a full set of frequent prefixes. */
+    prime_user_dict_t *freq = &e->methods[1]->user;
+    CHECK(prime_user_learn(e, freq, S("abc"), S("old")));
+    freq->v[freq->count - 1]->uses = UINT32_MAX;
+    CHECK(prime_user_learn(e, freq, S("abc"), S("new")));
+    prime_user_hit_t hit;
+    CHECK(prime_ctx_user_lookup(ctx, S("abc"), &hit, 1) == 1 && !memcmp(hit.text, "old", 3));
+    for (int i = 0; i < 384; i++)
+        CHECK(prime_user_learn(e, freq, S("a"), S("short")));
+    CHECK(prime_ctx_user_lookup(ctx, S("abc"), &hit, 1) == 1 && !memcmp(hit.text, "new", 3));
+    CHECK(prime_ctx_user_prefixes(ctx, S("abc"), &hit, 1) == 1 && hit.key_len == 3);
     /* Forget: saved as an empty dictionary. */
     CHECK(prime_engine_clear_user(e, 1) == PRIME_OK && prime_engine_user_dirty(e));
     run(ctx, &km, "xian");
@@ -2285,13 +2297,18 @@ void test_learning(void)
     run(ctx, &km, "ai ");
     CHECK_STR(preedit(ctx), "AY");
     CHECK(strncmp(page(ctx), "A X", 3) == 0);
-    /* Accepting the learned conversion keeps it; picking X again replaces
-     * it as the most recent. */
+    /* Confirming the first option counts. One correction cannot displace it. */
     CHECK_STR(run(ctx, &km, "ai {Enter}"), "AY");
+    CHECK_STR(run(ctx, &km, "ai 2{Enter}"), "XY");
+    run(ctx, &km, "ai ");
+    CHECK_STR(preedit(ctx), "AY");
     CHECK_STR(run(ctx, &km, "ai 2{Enter}"), "XY");
     run(ctx, &km, "ai ");
     CHECK_STR(preedit(ctx), "XY");
     /* F7 is a choice too. */
+    CHECK_STR(run(ctx, &km, "ai {F7}{Enter}"), "アY");
+    run(ctx, &km, "ai ");
+    CHECK_STR(preedit(ctx), "XY");
     CHECK_STR(run(ctx, &km, "ai {F7}{Enter}"), "アY");
     run(ctx, &km, "ai ");
     CHECK_STR(preedit(ctx), "アY");

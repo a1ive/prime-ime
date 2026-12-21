@@ -2,7 +2,7 @@
 
 设计见 [plan.md](plan.md)。本文按阶段记录实现、与设计不同的决定、关键测量和尚未解决的问题；逐项测试记录见 git 历史。
 
-## 概况（2026-12-20）
+## 概况（2026-12-21）
 
 - M0–M7 完成，M9 完成韩文两套式、五种双拼方案，M10 完成第一、二步。M8（实机兼容性与发布）未开始。
 - `scripts/build.ps1 sdl -Test`：29 组 CTest（主机单元测试、安装、方法发现、Notepad、字体、各方法的 harness 回归用例等）全部通过。
@@ -10,6 +10,9 @@
 - `uefi-x64`、`uefi-aa64`、`win-x64`、`win-x86`、`win-arm64` 构建无警告。
 - 只在 QEMU（OVMF / AAVMF）和一台 Windows 11 x64 上验证过，没有在实体固件上运行。
 
+## 自动调频和 Windows 学习开关（2026-12-21）
+
+- 复用 `PRIMEUSR` v1 的使用次数和逻辑时钟，同码学习结果按有上限的对数词频、近期奖励和衰减排序。旧记录无需迁移。形码只记录重码的精确匹配，音码记录首选确认和分次选择组成的词组，日语记录焦点文节与显式选择。混输重复确认已学首选会累加次数，普通默认首选不新增 Smart 偏好票。静态词典和整句解码不变。
 ## 混输候选来源标识（2026-12-20）
 
 - `[mixed]` 下的 `table_label`、`phonetic_label` 和 `user_label` 分别控制形码、音码和学习候选的标识。随附配置为「五」「拼」「习」，`show_source` 默认关闭。单项可留空，最长 15 个 UTF-8 字节。
@@ -129,7 +132,7 @@ rime-essay 与 rime-essay-simp：前者活跃维护、44 万词、19.0 MB、评�
 
 - `protocol/prime_protocol.h`（GUID `06fd260f-8dd6-4c26-8849-d28b49b26668`，Revision 1.0）、`protocol/service.c`（静态断言保证数值和 1.0 结构体大小与 Core 一致）、`protocol/driver.c`（PrimeDxe.efi 约 115 KB，从自身目录读 prime.ini，有 Context 时拒绝卸载，ExitBootServices 后返回 `EFI_UNSUPPORTED`）、`protocol/client.c`（`[ime] driver = auto / resident / off`）。应用经客户端使用 IME，SDL 版也一样，因此 SDL 构建同样需要 EDK2 头文件。
 - 客户端加载驱动时传 `quiet`，驱动不写 ConOut，以免覆盖图形画面。
-- `core/userdict.c`：每个方法一个，所有 Context 共享；记录用户选的非首选候选（形码：编码 → 字；音码：输入 → 词，多次选择组成的整句另记为词组；日语：文节读音 → 文本），下次排在前面，最多 4096 条，LRU 淘汰。学习不影响 Viterbi 的整句结果。
+- `core/userdict.c`：每个方法一个，所有 Context 共享；记录选词次数和最近使用次序（形码：编码 → 字；音码：输入 → 词，多次选择组成的整句另记为词组；日语：文节读音 → 文本），按调频得分排序，最多 4096 条，LRU 淘汰。学习不影响 Viterbi 的整句结果。
 - 保存：`user/<id>.dict` 先写 `.tmp` 再改名，节流（默认 30 s）在协议调用内进行；只读介质上失败时修改留在内存，过一个间隔再试；从 `.tmp` 恢复后先提升为主文件。
 - QEMU：先运行 Notepad 加载驱动，之后的 Keyboard Inspector 找到常驻驱动，打开拼音用时 3 ms（进程内引擎 328 ms）。`PrimeTest.efi learn` 在两种架构上 32 项通过。
 

@@ -64,7 +64,7 @@ wq{Ctrl+.}, -> 你,
 {Ctrl+.}wq.{Ctrl+.}wq. -> 你.你。
 
 # Learning ([ime] learning, plan.md §6): a pick over the first candidate of
-# a code leads the code's candidates next time, the most recent first.
+# a code leads the code's candidates next time, recency breaks ties.
 @learning on
 yyyy3 -> 文言
 yyyy -> | yyyy | 文言 言 方言
@@ -72,6 +72,8 @@ yyyy2 -> 言
 yyyy -> | yyyy | 言 文言 方言
 wqvb2 -> 您好
 wqvb{Space} -> 您好
+wqvb2 -> 你好
+wqvb -> | wqvb | 您好 你好
 # Completions are shortcuts to a longer code: not learned.
 pw2 -> 空间
 pw -> | pw | 空 空间 窗

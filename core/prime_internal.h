@@ -104,7 +104,7 @@ typedef struct prime_user_hit {
     const char *text;
     uint32_t text_len;
     uint32_t key_len;
-    uint32_t tick;
+    uint32_t tick, score;
 } prime_user_hit_t;
 
 /* Parse / serialize the user/<id>.dict format (see core/userdict.c). The
@@ -316,10 +316,10 @@ bool prime_ctx_set_comment(prime_context_t *c, uint32_t index, const char *s, si
 void prime_ctx_learn(prime_context_t *c, const char *key, size_t key_len, const char *text1,
                      size_t len1, const char *text2, size_t len2);
 bool prime_ctx_learning(const prime_context_t *c);
-/* Learned texts of key, most recent first. */
+/* Learned texts of key, highest score first. */
 uint32_t prime_ctx_user_lookup(const prime_context_t *c, const char *key, size_t key_len,
                                prime_user_hit_t *out, uint32_t max);
-/* Learned entries whose key is a prefix of s[0..n), most recent first. */
+/* Learned entries whose key is a prefix of s[0..n), longest then highest score first. */
 uint32_t prime_ctx_user_prefixes(const prime_context_t *c, const char *s, size_t n,
                                  prime_user_hit_t *out, uint32_t max);
 

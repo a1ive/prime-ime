@@ -278,7 +278,7 @@ bool jp_apply_learned(prime_context_t *c, jp_frame_t *f)
     return true;
 }
 
-/* Learned texts of the reading first, the most recent in front. */
+/* Learned texts of the reading first, in user score order. */
 static void promote_learned(prime_context_t *c, jp_frame_t *f, const jp_segment_t *s)
 {
     char key[PRIME_USER_MAX_KEY];
