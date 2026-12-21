@@ -31,7 +31,10 @@ static bool AllowsLearning(IUnknown *value)
 
 class ScopeSession final : public ITfEditSession {
 public:
-    explicit ScopeSession(ITfContext *pic) : pic_(pic) { pic_->AddRef(); }
+    ScopeSession(ITfContext *pic, bool plain_edit) : pic_(pic), plain_edit_(plain_edit)
+    {
+        pic_->AddRef();
+    }
     STDMETHODIMP QueryInterface(REFIID iid, void **out) override
     {
         if (!out)
@@ -68,7 +71,10 @@ public:
         VariantInit(&v);
         hr = prop->GetValue(ec, sel.range, &v);
         BOOL empty = FALSE;
-        bool ordinary = hr == S_FALSE && v.vt == VT_EMPTY &&
+        /* Classic Notepad's Edit reports an absent scope as S_OK/VT_EMPTY.
+         * Accept this only at a caret in a verified non-password Edit.
+         * An empty value over a selection can span conflicting scopes. */
+        bool ordinary = (hr == S_FALSE || (hr == S_OK && plain_edit_)) && v.vt == VT_EMPTY &&
                         sel.range->IsEmpty(ec, &empty) == S_OK && empty;
         sel.range->Release();
         if (hr == S_OK && v.vt == VT_UNKNOWN)
@@ -81,6 +87,7 @@ private:
     ~ScopeSession() { pic_->Release(); }
     LONG refs_ = 1;
     ITfContext *pic_;
+    bool plain_edit_;
 };
 
 bool CheckInputScope(ITfContext *pic, TfClientId tid)
@@ -89,15 +96,21 @@ bool CheckInputScope(ITfContext *pic, TfClientId tid)
         return false;
     Ref<ITfContextView> view;
     HWND hwnd = nullptr;
+    bool plain_edit = false;
     if (SUCCEEDED(pic->GetActiveView(view.put())) && view &&
         SUCCEEDED(view->GetWnd(&hwnd)) && hwnd) {
         wchar_t name[64];
-        if (GetClassNameW(hwnd, name, 64) &&
-            (!_wcsicmp(name, L"Edit") || !_wcsnicmp(name, L"RichEdit", 8)) &&
-            (GetWindowLongW(hwnd, GWL_STYLE) & ES_PASSWORD))
-            return false;
+        if (GetClassNameW(hwnd, name, 64)) {
+            bool edit = !_wcsicmp(name, L"Edit");
+            if (edit || !_wcsnicmp(name, L"RichEdit", 8)) {
+                LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+                if (style & ES_PASSWORD)
+                    return false;
+                plain_edit = edit && style != 0;
+            }
+        }
     }
-    ScopeSession *session = new (std::nothrow) ScopeSession(pic);
+    ScopeSession *session = new (std::nothrow) ScopeSession(pic, plain_edit);
     if (!session)
         return false;
     HRESULT result = E_FAIL;

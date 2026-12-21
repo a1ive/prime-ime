@@ -76,6 +76,16 @@ def test(exe, dll, root):
         send("SH", 61)
         assert send("I2")[1].endswith("时")  # finish a private composition
     assert not users.exists()
+    # VT_EMPTY at a plain Edit caret is common in classic Notepad. A
+    # password control or an unknown provider must still fail closed.
+    for scope in (-101, -102):
+        with host() as send:
+            assert send("SHI3", scope)[1] == "事"
+        assert not users.exists()
+    with host() as send:
+        assert send("SHI3SHI1", -100)[1] == "事事"
+    assert entries(path) == (2, {("shi", "事"): (2, 2)})
+    path.unlink()
     with host() as a, host() as b:
         # Both build a candidate list from the same empty snapshot.
         a("SHI")

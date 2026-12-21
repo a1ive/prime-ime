@@ -17,6 +17,9 @@ public:
     ITfContext *context = nullptr;
     InputScope scope = IS_DEFAULT;
     unsigned queries = 0;
+    HWND edit = nullptr;
+    bool no_scope = false;
+    ~Owner() { if (edit) DestroyWindow(edit); }
 
     STDMETHODIMP QueryInterface(REFIID iid, void **out) override
     {
@@ -35,12 +38,14 @@ public:
     STDMETHODIMP GetTextExt(LONG, LONG, RECT *, BOOL *) override { return E_NOTIMPL; }
     STDMETHODIMP GetScreenExt(RECT *) override { return E_NOTIMPL; }
     STDMETHODIMP GetStatus(TF_STATUS *s) override { *s = {}; return S_OK; }
-    STDMETHODIMP GetWnd(HWND *w) override { *w = nullptr; return S_OK; }
+    STDMETHODIMP GetWnd(HWND *w) override { *w = edit; return S_OK; }
     STDMETHODIMP GetAttribute(REFGUID id, VARIANT *v) override
     {
         VariantInit(v);
         if (!IsEqualGUID(id, GUID_PROP_INPUTSCOPE))
             return S_FALSE;
+        if (no_scope)
+            return S_OK; /* Classic Edit can supply VT_EMPTY. */
         v->vt = VT_UNKNOWN;
         v->punkVal = static_cast<ITfInputScope *>(this);
         return S_OK;
@@ -127,6 +132,18 @@ static int Test(HMODULE dll)
         int scope;
         char input[32];
         CHECK(sscanf(line, "%d %31s", &scope, input) == 2);
+        /* Test-only scope codes for controls with no explicit input scope. */
+        owner.no_scope = scope == -100 || scope == -101 || scope == -102;
+        if (owner.edit) {
+            DestroyWindow(owner.edit);
+            owner.edit = nullptr;
+        }
+        if (scope == -100 || scope == -101) {
+            DWORD style = WS_POPUP | (scope == -101 ? ES_PASSWORD : 0);
+            owner.edit = CreateWindowW(L"Edit", nullptr, style, 0, 0, 100, 30, nullptr,
+                                       nullptr, GetModuleHandleW(nullptr), nullptr);
+            CHECK(owner.edit);
+        }
         owner.scope = (InputScope)scope;
         if (!strcmp(input, ":blur") || !strcmp(input, ":focus")) {
             CHECK(SUCCEEDED(input[1] == 'b' ? focus->OnKillThreadFocus() : focus->OnSetThreadFocus()));
