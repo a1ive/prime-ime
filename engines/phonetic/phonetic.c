@@ -30,6 +30,8 @@
  *   completion            = true    ; the last, unfinished syllable may be
  *                                   ; any syllable it starts (zhongg -> 中国)
  *   correction            = true    ; accept the SYLL alternative spellings
+ *   fuzzy                 = false   ; full pinyin only, [fuzzy_*] rules
+ *   fuzzy_penalty         = 1100     ; charged per substitution
  *   abbreviation_penalty  = 1151    ; costs added per syllable (500 * -ln p:
  *   completion_penalty    = 1498    ; p = 0.1 and 0.05 as in Rime; corrections
  *   correction_penalty    = 500     ; such as lue / nue are ordinary typing)
@@ -60,6 +62,7 @@
 
 #include "prime_internal.h"
 #include "double_pinyin.h"
+#include "fuzzy_pinyin.h"
 #include "../mixed/mixed.h"
 #include "prime_utf8.h"
 
@@ -91,6 +94,9 @@ typedef struct ph_opts {
     bool code_char[128];
     bool double_pinyin;
     dp_map_t *pairs;
+    bool fuzzy;
+    uint32_t fuzzy_penalty;
+    fuzzy_map_t *fuzzy_map;
 
     bool delimiter[128];  /* typed keys that separate syllables, as ' does */
     bool space_delimiter; /* Space right after a syllable separates it */
@@ -208,6 +214,7 @@ static void ph_method_fini(prime_method_t *m)
         return;
     prime_free(m->engine, o->mixed.reverse);
     prime_free(m->engine, o->pairs);
+    prime_free(m->engine, o->fuzzy_map);
     prime_free(m->engine, o->syl);
     prime_free(m->engine, o->syl_len);
     prime_free(m->engine, o->sp);
@@ -239,6 +246,7 @@ static prime_status_t ph_method_init(prime_method_t *m)
     o->abbreviation = true;
     o->completion = true;
     o->correction = true;
+    o->fuzzy_penalty = 1100;
     o->abbrev_penalty = 1151;     /* 500 * ln 10 */
     o->completion_penalty = 1498; /* 500 * ln 20 */
     o->correction_penalty = 500;  /* 500 * ln 2.7: lue / nue are common */
@@ -306,8 +314,11 @@ static bool ph_method_option(prime_method_t *m, prime_span_t key, prime_span_t v
         return prime_span_bool(value, &o->completion);
     if (prime_span_eq(key, "correction"))
         return prime_span_bool(value, &o->correction);
+    if (prime_span_eq(key, "fuzzy"))
+        return prime_span_bool(value, &o->fuzzy);
     uint32_t *penalty = prime_span_eq(key, "abbreviation_penalty") ? &o->abbrev_penalty
                         : prime_span_eq(key, "completion_penalty") ? &o->completion_penalty
+                        : prime_span_eq(key, "fuzzy_penalty") ? &o->fuzzy_penalty
                         : prime_span_eq(key, "correction_penalty") ? &o->correction_penalty
                                                                    : NULL;
     if (penalty) {
@@ -363,8 +374,20 @@ static bool ph_method_option(prime_method_t *m, prime_span_t key, prime_span_t v
 static prime_status_t ph_method_configure(prime_method_t *m, prime_span_t ini)
 {
     ph_opts_t *o = m->data;
-    if (!o->double_pinyin)
-        return PRIME_OK;
+    if (!o->double_pinyin) {
+        if (!o->fuzzy || strcmp(m->id, "pinyin") || m->table_file)
+            return PRIME_OK;
+        prime_status_t st = fuzzy_build(m, ini, o->syl, o->syl_len, o->fuzzy_penalty,
+                                        &o->fuzzy_map);
+        if (st == PRIME_OK && o->fuzzy_map) {
+            for (uint32_t i = 0; i < o->fuzzy_map->count; i++) {
+                const fuzzy_entry_t *e = &o->fuzzy_map->entries[i];
+                for (uint32_t k = 0; k < e->len; k++)
+                    o->code_char[(unsigned char)e->spelling[k]] = true;
+            }
+        }
+        return st;
+    }
     prime_status_t st = dp_build(m, ini, o->syl, o->syl_len, PH_MAX_TOKENS, &o->pairs);
     if (st != PRIME_OK)
         return st;
@@ -514,6 +537,34 @@ static void build_pairs(const ph_opts_t *o, ph_state_t *s)
     }
 }
 
+/* Reserve the existing per-position budget for ordinary tokens first.
+ * A fuzzy spelling consumes the typed bytes, even if the label is longer. */
+static void add_fuzzy(const fuzzy_map_t *map, ph_state_t *s, uint32_t pos)
+{
+    const char *p = s->input + pos;
+    uint32_t first = s->ntok[pos];
+    for (uint32_t n = 1; n <= map->max_len && pos + n <= s->len; n++) {
+        if (p[n - 1] == PH_DELIMITER)
+            break;
+        const fuzzy_entry_t *e = fuzzy_lookup(map, p, n);
+        for (; e < map->entries + map->count && e->len == n && !memcmp(e->spelling, p, n); e++) {
+            /* Keep the cheapest alternatives first, longest spelling on ties. */
+            uint32_t i = first;
+            while (i < s->ntok[pos] && (s->tok[pos][i].penalty < e->penalty ||
+                   (s->tok[pos][i].penalty == e->penalty && s->tok[pos][i].end >= pos + n)))
+                i++;
+            if (i == PH_MAX_TOKENS)
+                continue;
+            if (s->ntok[pos] < PH_MAX_TOKENS)
+                s->ntok[pos]++;
+            for (uint32_t j = s->ntok[pos] - 1; j > i; j--)
+                s->tok[pos][j] = s->tok[pos][j - 1];
+            s->tok[pos][i] = (ph_token_t){ (uint8_t)(pos + n), e->label, e->label,
+                                           e->penalty, PH_FULL, MIX_CORRECTED };
+        }
+    }
+}
+
 static void build_graph(const ph_opts_t *o, ph_state_t *s)
 {
     memset(s->ntok, 0, sizeof(s->ntok));
@@ -562,6 +613,8 @@ static void build_graph(const ph_opts_t *o, ph_state_t *s)
                           abbrev ? MIX_ABBREV : MIX_COMPLETED);
             }
         }
+        if (o->fuzzy_map)
+            add_fuzzy(o->fuzzy_map, s, pos);
     }
     prune_graph(s);
 }

@@ -163,6 +163,7 @@ add_library(prime STATIC
   core/utf8.c
   engines/phonetic/phonetic.c
   engines/phonetic/double_pinyin.c
+  engines/phonetic/fuzzy_pinyin.c
   engines/mixed/mixed.c
   engines/mixed/reverse.c
   engines/japanese/japanese.c
