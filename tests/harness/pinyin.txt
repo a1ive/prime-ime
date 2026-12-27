@@ -24,6 +24,10 @@ changcheng{Space} -> 长城
 # t2s per reading: 乾 qian stays 乾 (乾隆), 乾 gan becomes 干.
 qianlong{Space} -> 乾隆
 
+# Exact readings stay first with the shipped fuzzy pairs and penalty.
+zong{Space} -> 总
+xingren{Space} -> 行人
+
 # Syllable boundaries: the best path, or the typed separator.
 xian -> | xian | 先
 xi'an -> | xi'an | 西安

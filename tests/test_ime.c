@@ -1577,12 +1577,83 @@ static void test_double_pinyin(void)
     free(py);
 }
 
+static void test_fuzzy_pinyin(void)
+{
+    static const char data[] =
+        "zhang\t张\t1000\nzang\t脏\t1000\nzhan\t站\t1100\nzan\t赞\t500\n"
+        "zhong\t中\t800\nguo\t国\t700\nren\t人\t900\nzhong guo\t中国\t1000\n"
+        "zhong guo ren\t中国人\t1600\nni\t你\t900\nli\t里\t1000\nri\t日\t1100\n"
+        "hua\t花\t1000\nfa\t发\t1100\nhuang\t黄\t800\nhuan\t换\t900\n"
+        "jiang\t江\t700\njian\t见\t800\n";
+    static const char ini[] =
+        "[method]\nid=pinyin\nengine=phonetic\n[phonetic]\n"
+        "abbreviation=false\ncompletion=false\ncorrection=false\nfuzzy=true\nfuzzy_penalty=400\n"
+        "[fuzzy_initial]\nzh=z\nl=n r\nh=f\n[fuzzy_final]\nang=an\n"
+        "[fuzzy_syllable]\nfa=hua\nhua=fa\nfang=huang\n";
+    int allocs = 0;
+    prime_host_t host = { &allocs, t_alloc, t_free, NULL, NULL, t_log };
+    prime_engine_t *e;
+    prime_context_t *ctx;
+    prime_keymap_t km;
+    prime_keymap_load_default(&km, "sdl");
+    size_t size;
+    void *dict = build_phonetic(data, &size, NULL);
+    CHECK(prime_engine_create(&host, &e) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=pinyin\nengine=phonetic\n[phonetic]\n"
+                                       "fuzzy=true\n[fuzzy_final]\nan=a*\n"),
+                                  dict, size) == PRIME_E_FORMAT);
+    CHECK(prime_engine_add_method(e, S(ini), dict, size) == PRIME_OK);
+    CHECK(prime_engine_add_method(e, S("[method]\nid=other\nengine=phonetic\n[phonetic]\n"
+                                       "fuzzy=true\n[fuzzy_initial]\nzh=z\n"),
+                                  dict, size) == PRIME_OK);
+    CHECK(prime_context_create(e, &ctx) == PRIME_OK);
+    prime_context_set_enabled(ctx, true, NULL);
+
+    /* Two changes cost 800, one costs 400. Preserve the raw input boundaries. */
+    run(ctx, &km, "zhang");
+    CHECK_STR(page(ctx), "张 赞 脏 站");
+    run(ctx, &km, "zan");
+    CHECK_STR(page(ctx), "赞 脏 站 张");
+    run(ctx, &km, "zongguoren");
+    CHECK_STR(preedit(ctx), "zong guo ren");
+    CHECK_STR(page(ctx), "中国人 中国 中");
+    CHECK_STR(run(ctx, &km, "zong'guoren2 "), "中国人");
+    CHECK_STR(run(ctx, &km, "zongguoren{Enter}"), "zongguoren");
+    run(ctx, &km, "zo'ng");
+    CHECK(!strstr(page(ctx), "中"));
+
+    /* Alternatives are independent, and finals match the entire written final. */
+    run(ctx, &km, "ni");
+    CHECK_STR(page(ctx), "你 里");
+    run(ctx, &km, "li");
+    CHECK_STR(page(ctx), "里 你 日");
+    run(ctx, &km, "jiang");
+    CHECK_STR(page(ctx), "江");
+    run(ctx, &km, "huang");
+    CHECK_STR(page(ctx), "黄");
+    run(ctx, &km, "fa");
+    CHECK_STR(page(ctx), "发 花");
+    run(ctx, &km, "hua");
+    CHECK_STR(page(ctx), "花 发");
+    CHECK_STR(run(ctx, &km, "fuang "), "黄");
+    CHECK_STR(run(ctx, &km, "fang "), "黄");
+
+    CHECK(prime_context_set_method(ctx, 1) == PRIME_OK);
+    run(ctx, &km, "zhang");
+    CHECK_STR(page(ctx), "张");
+    prime_context_destroy(ctx);
+    CHECK(prime_engine_destroy(e) == PRIME_OK);
+    CHECK(!allocs);
+    free(dict);
+}
+
 void test_phonetic(void)
 {
     test_phonetic_dict();
     test_phonetic_corruption();
     test_mixed();
     test_double_pinyin();
+    test_fuzzy_pinyin();
 
     int allocs = 0;
     prime_host_t host = { &allocs, t_alloc, t_free, NULL, NULL, t_log };

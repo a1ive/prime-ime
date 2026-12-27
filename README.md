@@ -84,6 +84,14 @@ Applications load `PrimeDxe.efi` from their own directory the first time and lea
 
 Japanese example: type `nihongo`, press Space to get 日本語, Enter to commit. Zhuyin uses the Dachen layout, with tones on 6 3 4 7 and Space for the first tone.
 
+#### Fuzzy full pinyin
+
+Set `fuzzy = true` under `[phonetic]` in [pinyin.ini](methods/pinyin/pinyin.ini) and reload PRIME. The preset accepts `zongguoren` for 中国人 and `beijin` for 北京. It is off by default and applies only to standalone full pinyin (`id = pinyin`). Double pinyin and Wubi + Pinyin keep their own behavior.
+
+- Edit `[fuzzy_initial]` for initials such as `zh = z`, `[fuzzy_final]` for finals such as `ang = an`, and `[fuzzy_syllable]` for whole readings such as `fa = hua`. Remove the leading `;` to enable an extra pair. Use lowercase letters and up to 128 pairs.
+- Pairs work both ways. In `l = n r`, both `n` and `r` match `l`, but they do not match each other. Finals use the full written ending after the initial (including y/w as initials), so `iang = ian` and `uang = uan` are independent of `ang = an`.
+- One initial and one final can change together. Each change adds `fuzzy_penalty` (default 1100) to the conversion cost. A whole-syllable rule costs one change and never chains. Raise the penalty to favor exact spellings. Abbreviations, completions and spelling corrections do not generate further variants.
+
 #### Double pinyin
 
 Select a layout from the table below. Type two keys per syllable and press Space to convert. The preedit shows the keys you typed. A final single key offers completions. An apostrophe starts a new pair. Enter commits the raw keys. Each layout has its own learned words.
